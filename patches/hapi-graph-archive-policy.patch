@@ -1,0 +1,99 @@
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -231,2 +231,3 @@
+                 if (session) {
++                    if (session.metadata?.lifecycleState === 'archived') this.scheduleGraphArchiveReconciliation(session.namespace)
+                     // CLI reconnect replays ACKs with a fresh receipt timestamp.
+@@ -279,2 +280,3 @@
+         this.reloadAll()
++        for (const namespace of new Set(this.getSessions().map(session => session.namespace))) this.scheduleGraphArchiveReconciliation(namespace)
+         // Only sessions present at startup expire. New sessions in this hub lifetime
+@@ -292,2 +294,3 @@
+     stop(): void {
++        this.graphArchiveStopped = true
+         if (this.temporaryExpiryTimer) { clearInterval(this.temporaryExpiryTimer); this.temporaryExpiryTimer = null }
+@@ -371,3 +374,30 @@
+     onNodeGraphChanged(listener: (namespace: string) => void): void { this.nodeGraphListeners.push(listener) }
+-    nodeGraphChanged(namespace: string): void { for (const listener of this.nodeGraphListeners) listener(namespace) }
++    nodeGraphChanged(namespace: string): void {
++        this.scheduleGraphArchiveReconciliation(namespace)
++        for (const listener of this.nodeGraphListeners) listener(namespace)
++    }
++
++    /** Graph membership is independent of controller liveness or management. */
++    private readonly graphArchiveScheduled = new Set<string>()
++    private graphArchiveStopped = false
++    private scheduleGraphArchiveReconciliation(namespace: string): void {
++        if (this.graphArchiveStopped || this.graphArchiveScheduled.has(namespace)) return
++        this.graphArchiveScheduled.add(namespace)
++        queueMicrotask(() => {
++            this.graphArchiveScheduled.delete(namespace)
++            if (this.graphArchiveStopped) return
++            void this.reconcileGraphArchives(namespace).catch(error => console.error('[node-graph] Archive reconciliation failed:', error))
++        })
++    }
++
++    async reconcileGraphArchives(namespace: string): Promise<void> {
++        // Include inactive workspaces; switching previews must not change archive state.
++        const ids = new Set(this.nodeGraph.workspaces(namespace).flatMap(w => this.nodeGraph.members(namespace, w.id)))
++        for (const id of ids) {
++            const session = this.sessionCache.getSessionByNamespace(id, namespace)
++            if (session?.metadata?.lifecycleState !== 'archived') continue
++            if (!this.nodeGraph.workspaces(namespace).some(w => this.nodeGraph.members(namespace, w.id).includes(id))) continue
++            await this.sessionCache.clearSessionArchiveMetadata(id)
++        }
++    }
+ 
+--- a/hub/src/sync/archiveInactive.test.ts
++++ b/hub/src/sync/archiveInactive.test.ts
+@@ -29 +29,50 @@
+ })
++
++
++describe('node graph archive reconciliation', () => {
++    it('unarchives graph members without resuming them, including paused chats', async () => {
++        const store = new Store(':memory:')
++        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
++        const inside = engine.getOrCreateSession('inside-archive', { path: '/tmp', host: 'localhost', flavor: 'codex' }, null, 'default')
++        const outside = engine.getOrCreateSession('outside-archive', { path: '/tmp', host: 'localhost', flavor: 'claude' }, null, 'default')
++        engine.archiveClosedSession(inside.id); engine.archiveClosedSession(outside.id)
++        engine.pauseSession(inside.id)
++        const pausedAt = engine.getManualPause(inside.id)
++        engine.nodeGraph.addNode('default', inside.id)
++        const resume = spyOn(engine, 'resumeSession')
++        await engine.reconcileGraphArchives('default')
++        expect(engine.getSession(inside.id)?.metadata?.lifecycleState).not.toBe('archived')
++        expect(engine.getSession(inside.id)?.active).toBe(false)
++        expect(engine.getManualPause(inside.id)).toBe(pausedAt)
++        expect(engine.getSession(outside.id)?.metadata?.lifecycleState).toBe('archived')
++        expect(resume).not.toHaveBeenCalled()
++        engine.stop(); store.close()
++    })
++
++    it('reconciles when a graph node is added', async () => {
++        const store = new Store(':memory:')
++        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
++        const session = engine.getOrCreateSession('added-archive', { path: '/tmp', host: 'localhost', flavor: 'claude' }, null, 'default')
++        engine.archiveClosedSession(session.id)
++        engine.nodeGraph.addNode('default', session.id); engine.nodeGraphChanged('default')
++        await new Promise(resolve => setTimeout(resolve, 0))
++        expect(engine.getSession(session.id)?.metadata?.lifecycleState).not.toBe('archived')
++        engine.stop(); store.close()
++    })
++})
++
++
++it('restores node membership on startup without changing another namespace', async () => {
++    const store = new Store(':memory:')
++    const first = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
++    const s = first.getOrCreateSession('startup-node', { path: '/tmp', host: 'localhost', flavor: 'codex' }, null, 'default')
++    const other = first.getOrCreateSession('other-node', { path: '/tmp', host: 'localhost', flavor: 'codex' }, null, 'other')
++    first.archiveClosedSession(s.id); first.archiveClosedSession(other.id)
++    first.nodeGraph.addNode('default', s.id)
++    first.stop()
++    const next = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
++    await new Promise(resolve => setTimeout(resolve, 0))
++    expect(next.getSession(s.id)?.metadata?.lifecycleState).not.toBe('archived')
++    expect(next.getSession(other.id)?.metadata?.lifecycleState).toBe('archived')
++    next.stop(); store.close()
++})
