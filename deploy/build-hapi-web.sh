@@ -25,6 +25,7 @@ PATCHES+=(hapi-claude-slash-receipts.patch)
 PATCHES+=(hapi-question-timeout.patch)
 PATCHES+=(hapi-graph-archive-policy.patch)
 PATCHES+=(hapi-attachment-removal-unstick.patch)
+PATCHES+=(hapi-agent-read-image-preview.patch)
 if [[ ! -d "$SOURCE/.git" ]]; then
     git clone --branch v0.30.7 --depth 1 https://github.com/tiann/hapi.git "$SOURCE"
 fi
