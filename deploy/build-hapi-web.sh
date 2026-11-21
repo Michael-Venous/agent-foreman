@@ -28,6 +28,7 @@ PATCHES+=(hapi-attachment-removal-unstick.patch)
 PATCHES+=(hapi-agent-read-image-preview.patch)
 PATCHES+=(hapi-scroll-position-stability.patch)
 PATCHES+=(hapi-history-page-scroll-anchor.patch)
+PATCHES+=(hapi-bidirectional-history-scroll.patch)
 if [[ ! -d "$SOURCE/.git" ]]; then
     git clone --branch v0.30.7 --depth 1 https://github.com/tiann/hapi.git "$SOURCE"
 fi
