@@ -1,0 +1,443 @@
+--- a/web/src/components/AssistantChat/HappyThread.mobile-scroll.test.tsx
++++ b/web/src/components/AssistantChat/HappyThread.mobile-scroll.test.tsx
+@@ -46,7 +46,11 @@
+     disconnect() {}
+ }
+ 
+-function renderThread(onViewModeChange = vi.fn(), unseenCount = 0) {
++function renderThread(onViewModeChange = vi.fn(), unseenCount = 0, pagination?: {
++    load: React.ComponentProps<typeof HappyThread>['onLoadMore']
++    hasMore: boolean
++    historyVersion: number
++}) {
+     const queryClient = new QueryClient({
+         defaultOptions: { queries: { retry: false } }
+     })
+@@ -63,15 +67,15 @@
+                     onViewModeChange={onViewModeChange}
+                     isSyncingTail={false}
+                     messagesWarning={null}
+-                    hasMoreMessages={false}
++                    hasMoreMessages={pagination?.hasMore ?? false}
+                     isLoadingMoreMessages={false}
+-                    onLoadMore={vi.fn().mockResolvedValue({ status: 'exhausted' })}
++                    onLoadMore={pagination?.load ?? vi.fn().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' })}
+                     onCancelLoadMore={vi.fn()}
+                     unseenCount={unseenCount}
+                     rawMessagesCount={1}
+                     normalizedMessagesCount={1}
+                     messagesVersion={messagesVersion}
+-                    historyVersion={0}
++                    historyVersion={pagination?.historyVersion ?? 0}
+                     forceScrollToken={forceScrollToken}
+                     outlineOpen={false}
+                     outlineItems={[]}
+@@ -433,3 +437,64 @@
+         expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+     })
+ })
++
++
++describe('older-page scrolling', () => {
++    it.each([
++        ['hapi-message-tool-call:tool-a', (row: HTMLElement) => { row.dataset.hapiScrollTool = 'tool-a' }],
++        ['hapi-message-agent-text:unloaded-parent:tool-a', (_row: HTMLElement) => {}]
++    ] as const)('preserves the visible position when %s is replaced, then tracks late layout growth', async (id, prepare) => {
++        let applyPage: Parameters<React.ComponentProps<typeof HappyThread>['onLoadMore']>[0]
++        const load = vi.fn<React.ComponentProps<typeof HappyThread>['onLoadMore']>(async (onBeforeApply) => {
++            applyPage = onBeforeApply
++            return await new Promise(() => {})
++        })
++        const pagination = { load, hasMore: false, historyVersion: 0 }
++        const { viewport, onViewModeChange, rerenderThread } = renderThread(vi.fn(), 0, pagination)
++        act(() => { vi.advanceTimersByTime(1_801) })
++        const box = (top: number, height: number) => ({ top, bottom: top + height, height } as DOMRect)
++        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(box(0, 530))
++        const list = viewport.querySelector('.happy-thread-messages')!
++        const sentinel = viewport.querySelector<HTMLElement>('[aria-hidden="true"]')!
++        vi.spyOn(sentinel, 'getBoundingClientRect').mockImplementation(() => box(-viewport.scrollTop, 1))
++        const row = document.createElement('div')
++        row.id = id
++        prepare(row)
++        list.append(row)
++        vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() => box(52 - viewport.scrollTop, 38))
++        viewport.scrollTop = 40
++        fireEvent.scroll(viewport)
++        pagination.hasMore = true
++        rerenderThread(0)
++        expect(load).toHaveBeenCalledOnce()
++        expect(applyPage?.(1)).toBe(true)
++
++        const replacement = document.createElement('div')
++        replacement.id = 'hapi-message-tool-group:merged'
++        const group = document.createElement('div')
++        group.dataset.hapiScrollGroup = 'older-tool tool-a'
++        replacement.append(group)
++        row.replaceWith(replacement)
++        let rowOffset = 652
++        vi.spyOn(replacement, 'getBoundingClientRect').mockImplementation(() => box(rowOffset - viewport.scrollTop, 38))
++        // The page adds 600px before the row and evicts newer rows:
++        // net height is unchanged, which used to leave the reader 600px away.
++        pagination.historyVersion = 1
++        rerenderThread(0, 2)
++        expect(viewport.scrollTop).toBe(640)
++        expect(onViewModeChange).toHaveBeenLastCalledWith('history')
++
++        // An older image above the anchor finishes loading after commit.
++        rowOffset += 85
++        Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 1_317 })
++        act(() => { for (const notify of resizeCallbacks) notify() })
++        expect(viewport.scrollTop).toBe(725)
++
++        // A new scroll takes ownership away from the resize correction.
++        viewport.scrollTop = 680
++        fireEvent.scroll(viewport)
++        rowOffset += 60
++        act(() => { for (const notify of resizeCallbacks) notify() })
++        expect(viewport.scrollTop).toBe(680)
++    })
++})
+--- a/web/src/components/AssistantChat/HappyThread.test.tsx
++++ b/web/src/components/AssistantChat/HappyThread.test.tsx
+@@ -306,7 +306,8 @@
+ 
+         expect(captureScrollAnchor(viewport)).toEqual({
+             id: 'second-message',
+-            topOffset: 20
++            topOffset: 20,
++            fallbacks: [{ id: 'first-message', topOffset: -40 }]
+         })
+ 
+         viewport.remove()
+@@ -453,7 +454,10 @@
+         const viewport = document.createElement('div')
+         const message = document.createElement('div')
+         message.id = 'anchored-message'
+-        viewport.append(message)
++        const list = document.createElement('div')
++        list.className = 'happy-thread-messages'
++        list.append(message)
++        viewport.append(list)
+         document.body.append(viewport)
+         viewport.scrollTop = 200
+ 
+@@ -569,15 +573,15 @@
+         let top=120
+         vi.spyOn(viewport,'getBoundingClientRect').mockReturnValue(rect({top:100,bottom:500}))
+         vi.spyOn(message,'getBoundingClientRect').mockImplementation(()=>rect({top,bottom:top+80}))
+-        Object.defineProperty(viewport,'scrollHeight',{configurable:true,value:1000});viewport.scrollTop=200
+-        const pending={runId:1,anchor:captureScrollAnchor(viewport),scrollTop:200,scrollHeight:900,targetHistoryVersion:null}
++        viewport.scrollTop=200
++        const pending={runId:1,anchor:captureScrollAnchor(viewport),scrollTop:200,targetHistoryVersion:null}
+         // Layout changed while waiting for the network, without a scroll event.
+         top=150;updatePendingScrollBaseline(pending,viewport,'loading')
+-        expect(pending.anchor?.topOffset).toBe(50);expect(pending.scrollHeight).toBe(1000)
++        expect(pending.anchor?.topOffset).toBe(50)
+         // New content has arrived; its scroll event must not redefine our target.
+-        top=350;Object.defineProperty(viewport,'scrollHeight',{configurable:true,value:1200})
++        top=350
+         updatePendingScrollBaseline(pending,viewport,'awaiting-render')
+-        expect(pending.anchor?.topOffset).toBe(50);expect(pending.scrollHeight).toBe(1000)
++        expect(pending.anchor?.topOffset).toBe(50)
+         expect(restoreScrollAnchor(viewport,pending.anchor!)).toBe(true)
+         expect(viewport.scrollTop).toBe(400)
+         viewport.remove()
+--- a/web/src/components/AssistantChat/HappyThread.tsx
++++ b/web/src/components/AssistantChat/HappyThread.tsx
+@@ -9,6 +9,7 @@
+ import type { Session, SessionMetadataSummary } from '@/types/api'
+ import type { ConversationOutlineItem } from '@/chat/outline'
+ import { getConversationMessageAnchorId } from '@/chat/outline'
++import { UNLOADED_PARENT_PREFIX } from '@/chat/tracer'
+ import { formatMessageTimestampTitle, formatOutlineTimestamp } from '@/chat/presentation'
+ import {
+     HappyChatProvider,
+@@ -38,17 +39,18 @@
+ import { queryKeys } from '@/lib/query-keys'
+ import { matchesSearchQuery } from '@hapi/protocol'
+ 
+-type ScrollAnchor = {
++type ScrollAnchorPoint = {
+     id: string
+     topOffset: number
+-    fallbacks?: { id: string; topOffset: number }[]
++    toolIds?: string[]
+ }
+ 
++type ScrollAnchor = ScrollAnchorPoint & { fallbacks?: ScrollAnchorPoint[] }
++
+ type PendingScrollRestore = {
+     runId: number
+     anchor: ScrollAnchor | null
+     scrollTop: number
+-    scrollHeight: number
+     targetHistoryVersion: number | null
+ }
+ 
+@@ -135,6 +137,8 @@
+ const INITIAL_SCROLL_SETTLE_MS = 1800
+ const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
+ const HISTORY_PRELOAD_MARGIN_PX = 200
++const HISTORY_LAYOUT_SETTLE_MS = 2_000
++const PARTIAL_SUBAGENT_ANCHOR_PREFIX = getConversationMessageAnchorId('agent-text:' + UNLOADED_PARENT_PREFIX)
+ // Bounded backoff for the same logical history load. A failed page leaves the
+ // viewport geometry unchanged, so no new scroll/resize signal is guaranteed.
+ const COVERAGE_FAILURE_RETRY_DELAY_MS = 1000
+@@ -234,17 +238,39 @@
+         && intent.distanceFromBottom > MANUAL_SCROLL_EPSILON_PX
+ }
+ 
++function getAnchorToolIds(message: HTMLElement): string[] {
++    if (message.id.startsWith(PARTIAL_SUBAGENT_ANCHOR_PREFIX)) {
++        return [message.id.slice(PARTIAL_SUBAGENT_ANCHOR_PREFIX.length)]
++    }
++    const group = message.querySelector<HTMLElement>('[data-hapi-scroll-group]')
++    if (group?.dataset.hapiScrollGroup) {
++        return group.dataset.hapiScrollGroup.split(' ')
++    }
++    return message.dataset.hapiScrollTool ? [message.dataset.hapiScrollTool] : []
++}
++
+ export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null {
+     const viewportRect = viewport.getBoundingClientRect()
+-    const visible: { id: string; topOffset: number }[] = []
++    const visible: ScrollAnchorPoint[] = []
++    let previous: ScrollAnchorPoint | undefined
++    let next: ScrollAnchorPoint | undefined
+     for (const message of viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR)) {
+         const rect = message.getBoundingClientRect()
+-        if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
+-            visible.push({ id: message.id, topOffset: rect.top - viewportRect.top })
++        if (rect.height <= 0) continue
++        const point = { id: message.id, topOffset: rect.top - viewportRect.top }
++        if (rect.bottom <= viewportRect.top) {
++            previous = point
++        } else if (rect.top >= viewportRect.bottom) {
++            next = point
++            break
++        } else {
++            const toolIds = getAnchorToolIds(message)
++            visible.push(toolIds.length ? { ...point, toolIds } : point)
+             if (visible.length >= 8) break
+-        } else if (visible.length && rect.top >= viewportRect.bottom) break
++        }
+     }
+-    return visible.length ? { ...visible[0]!, ...(visible.length > 1 ? { fallbacks: visible.slice(1) } : {}) } : null
++    const points = [...visible, ...(next ? [next] : []), ...(previous ? [previous] : [])]
++    return points.length ? { ...points[0]!, ...(points.length > 1 ? { fallbacks: points.slice(1) } : {}) } : null
+ }
+ 
+ /** Freeze the pre-prepend geometry once the store is applying its new page. */
+@@ -252,21 +278,44 @@
+     if (phase !== 'loading' && phase !== 'backoff') return
+     pending.anchor = captureScrollAnchor(viewport)
+     pending.scrollTop = viewport.scrollTop
+-    pending.scrollHeight = viewport.scrollHeight
+ }
+ 
+ export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
+-    // Normalization can merge the first visible tool group into older content,
+-    // replacing its id. Another visible message is safer than total-height delta
+-    // when the bounded history window simultaneously evicts newer rows.
+-    for (const candidate of [anchor, ...(anchor.fallbacks ?? [])]) {
+-        const target = document.getElementById(candidate.id)
+-        if (!target || !viewport.contains(target)) continue
+-        const viewportRect = viewport.getBoundingClientRect()
++    const candidates = [anchor, ...(anchor.fallbacks ?? [])]
++    const messages = Array.from(viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR))
++    const byId = new Map(messages.map(message => [message.id, message]))
++    const restore = (target: HTMLElement | undefined, offset: number) => {
++        if (!target) return false
+         const targetRect = target.getBoundingClientRect()
+-        viewport.scrollTop += targetRect.top - viewportRect.top - candidate.topOffset
++        if (targetRect.height <= 0) return false
++        const delta = targetRect.top - viewport.getBoundingClientRect().top - offset
++        if (Math.abs(delta) > 0.5) viewport.scrollTop += delta
+         return true
+     }
++    const height = viewport.getBoundingClientRect().height
++    const isNear = (point: ScrollAnchorPoint) => point.topOffset >= 0 && point.topOffset < height
++    if (restore(byId.get(anchor.id), anchor.topOffset)) return true
++    for (const point of candidates.slice(1)) {
++        if (isNear(point) && restore(byId.get(point.id), point.topOffset)) return true
++    }
++    // A group can absorb a previously standalone tool, and a partial
++    // subagent section can turn into its parent tool card.
++    if (candidates.some(point => point.toolIds?.length)) {
++        const tools = new Map<string, HTMLElement>()
++        for (const message of messages) {
++            for (const id of getAnchorToolIds(message)) {
++                if (!tools.has(id)) tools.set(id, message)
++            }
++        }
++        for (const point of candidates) {
++            for (const id of point.toolIds ?? []) {
++                if (restore(tools.get(id), point.topOffset)) return true
++            }
++        }
++    }
++    for (const point of candidates.slice(1)) {
++        if (restore(byId.get(point.id), point.topOffset)) return true
++    }
+     return false
+ }
+ 
+@@ -660,6 +709,7 @@
+     const shareTurnIdRef = useRef(0)
+     const topSentinelRef = useRef<HTMLDivElement | null>(null)
+     const pendingScrollRef = useRef<PendingScrollRestore | null>(null)
++    const settlingPrependRef = useRef<{ anchor: ScrollAnchor; scrollTop: number; until: number } | null>(null)
+     const isLoadingMoreRef = useRef(props.isLoadingMoreMessages)
+     const hasMoreMessagesRef = useRef(props.hasMoreMessages)
+     const isSyncingTailRef = useRef(props.isSyncingTail)
+@@ -893,6 +943,12 @@
+                 previousScrollTop: lastScrollTopRef.current
+             })
+             lastScrollTopRef.current = viewport.scrollTop
++            if (historyLoaderRef.current.phase === 'awaiting-render') return
++            const moved = intent.isScrollingUp || intent.isScrollingDown
++            if (moved) settlingPrependRef.current = null
++            // Scroll events from restoration can arrive after layout. They
++            // must not reinterpret the bottom of this window as the live tail.
++            if (!moved && !atBottomRef.current) return
+ 
+             // Streaming/tool reflow or mobile viewport changes can move scrollTop
+             // before ResizeObserver runs. That is not a user leaving the tail.
+@@ -1263,6 +1319,7 @@
+ 
+     // Scroll to bottom handler for the indicator button
+     const scrollToBottom = useCallback(() => {
++        settlingPrependRef.current = null
+         const viewport = viewportRef.current
+         setShowScrollToBottom(false)
+         if (viewport) {
+@@ -1291,6 +1348,7 @@
+         onViewModeChangeRef.current('tail')
+         forceScrollTokenRef.current = props.forceScrollToken
+         pendingScrollRef.current = null
++        settlingPrependRef.current = null
+         pullToLoadStateRef.current = 'idle'
+         setPullToLoadState('idle')
+         historyLoaderRef.current = {
+@@ -1456,11 +1514,11 @@
+         }
+ 
+         clearFailureRetryTimer()
++        settlingPrependRef.current = null
+         pendingScrollRef.current = {
+             runId,
+             anchor: captureScrollAnchor(viewport),
+             scrollTop: viewport.scrollTop,
+-            scrollHeight: viewport.scrollHeight,
+             targetHistoryVersion: null
+         }
+         autoScrollEnabledRef.current = false
+@@ -1488,6 +1546,8 @@
+                     updatePendingScrollBaseline(pending, viewport, current.phase)
+                     pending.targetHistoryVersion = historyVersion
+                     historyLoaderRef.current = { ...current, phase: 'awaiting-render' }
++                    tailScrollInProgressRef.current = false
++                    autoScrollEnabledRef.current = false
+                     return true
+                 })
+             } catch (error) {
+@@ -1634,6 +1694,7 @@
+             loadOlderPreservingScroll: loadOlderForOutline
+         })
+         if (target) {
++            settlingPrependRef.current = null
+             target.scrollIntoView({ block: 'start', behavior: 'smooth' })
+             autoScrollEnabledRef.current = false
+         }
+@@ -1676,6 +1737,19 @@
+         }
+ 
+         const observer = new ResizeObserver(() => {
++            const viewport = viewportRef.current
++            const settling = settlingPrependRef.current
++            if (viewport && settling) {
++                // Older images and tool cards can gain height after the page
++                // committed. Stop correcting the moment the reader moves.
++                if (Date.now() >= settling.until || Math.abs(viewport.scrollTop - settling.scrollTop) > 1) {
++                    settlingPrependRef.current = null
++                } else if (!pendingScrollRef.current && !isFollowHeld() && restoreScrollAnchor(viewport, settling.anchor)) {
++                    settling.scrollTop = viewport.scrollTop
++                    lastScrollTopRef.current = viewport.scrollTop
++                    lastScrollGeometryRef.current = { height: viewport.scrollHeight, client: viewport.clientHeight }
++                }
++            }
+             // Message DOM can grow after messagesVersion commits (assistant-ui
+             // updates its external runtime in an effect, then markdown/tool
+             // content may resize). Keep a smooth tail jump aligned with the
+@@ -1727,17 +1801,26 @@
+             ) {
+                 return
+             }
+-            const restoredByAnchor = pending.anchor ? restoreScrollAnchor(viewport, pending.anchor) : false
+-            if (!restoredByAnchor) {
+-                const delta = viewport.scrollHeight - pending.scrollHeight
+-                viewport.scrollTop = pending.scrollTop + delta
+-            }
+             const loaderState = historyLoaderRef.current
+             if (loaderState.runId !== pending.runId || loaderState.phase !== 'awaiting-render') {
+                 pendingScrollRef.current = null
+                 return
+             }
++            if (!pending.anchor || !restoreScrollAnchor(viewport, pending.anchor)) {
++                // A prepend can also evict newer rows. Total-height delta is
++                // not the distance the reader moved and can snap to the top.
++                viewport.scrollTop = pending.scrollTop
++            }
++            const anchor = captureScrollAnchor(viewport)
++            if (anchor) {
++                settlingPrependRef.current = {
++                    anchor,
++                    scrollTop: viewport.scrollTop,
++                    until: Date.now() + HISTORY_LAYOUT_SETTLE_MS
++                }
++            }
+             lastScrollTopRef.current = viewport.scrollTop
++            lastScrollGeometryRef.current = { height: viewport.scrollHeight, client: viewport.clientHeight }
+             pendingScrollRef.current = null
+             clearFailureRetryTimer()
+             historyLoaderRef.current = {
+@@ -1750,6 +1833,10 @@
+                 // render, resize, and scroll-restoration events cannot chain it.
+                 autoPaused: true
+             }
++            if (atBottomRef.current) {
++                atBottomRef.current = false
++                onViewModeChangeRef.current('history')
++            }
+             settlePendingLoad('loaded')
+             return
+         }
+--- a/web/src/components/AssistantChat/messages/AssistantMessage.tsx
++++ b/web/src/components/AssistantChat/messages/AssistantMessage.tsx
+@@ -27,6 +27,7 @@
+     const showSessionSummaryInChat = useSessionSummaryInChat()
+     const messageId = useAuiState((s) => s.message.id)
+     const elementId = getConversationMessageAnchorId(messageId)
++    const toolId = useAuiState((s) => (s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined)?.toolCallId)
+     const isCliOutput = useAuiState((s) => {
+         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+         return custom?.kind === 'cli-output'
+@@ -79,6 +80,7 @@
+         <MessagePrimitive.Root
+             id={elementId}
+             data-hapi-message-role="assistant"
++            data-hapi-scroll-tool={toolId}
+             className={`happy-message ${rootClass} scroll-mt-4`}
+         >
+             {isCliOutput
+--- a/web/src/components/ToolCard/ToolGroupCard.tsx
++++ b/web/src/components/ToolCard/ToolGroupCard.tsx
+@@ -296,7 +296,7 @@
+     const fileCount = props.block.summary.fileTargets.length
+ 
+     return (
+-        <Card className="aui-tool-group overflow-hidden rounded-lg bg-[var(--app-tool-group-bg)] shadow-none">
++        <Card data-hapi-scroll-group={props.block.tools.map(tool => tool.id).join(' ')} className="aui-tool-group overflow-hidden rounded-lg bg-[var(--app-tool-group-bg)] shadow-none">
+             <CardHeader className="space-y-0 px-2.5 py-2">
+                 <button
+                     type="button"
