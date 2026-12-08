@@ -462,3 +462,16 @@ class NodeGraphTests(IsolatedSupervisorTest):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class IdleHelperProcessTest(unittest.TestCase):
+    def test_idle_helper_processes_are_not_local_work(self):
+        import time, node_graph
+        now = time.time() * 1000
+        helpers = {'active': True, 'thinking': False, 'backgroundTaskCount': 0,
+                   'backgroundProcesses': [{'id': 'b:1:1', 'pid': 1, 'command': 'knighttimed', 'checkedAt': now, 'detached': True, 'idle': True}]}
+        self.assertFalse(node_graph.has_local_work(helpers))
+        self.assertTrue(node_graph.idle(helpers))
+        working = {**helpers, 'backgroundProcesses': [{'id': 'b:2:2', 'pid': 2, 'command': 'blender', 'checkedAt': now, 'detached': True}]}
+        self.assertTrue(node_graph.has_local_work(working))
+        self.assertFalse(node_graph.idle(working))

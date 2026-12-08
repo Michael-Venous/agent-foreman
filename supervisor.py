@@ -603,7 +603,7 @@ CREATE TABLE IF NOT EXISTS reminder_deliveries(reminder_id TEXT NOT NULL,due REA
   watermark=max([m.get('seq',0) for m in ordered]+[old.get('seq',0)])
   snap=self.progress_snapshot(w,s,ordered)
   state={**old,'seq':watermark,'snapshot':snap,'observedAt':now,'startedAt':old.get('startedAt',now),
-   'backgroundProcesses':[p['id'] for p in s.get('backgroundProcesses',[]) if isinstance(p,dict) and isinstance(p.get('id'),str)]}
+   'backgroundProcesses':[p['id'] for p in s.get('backgroundProcesses',[]) if isinstance(p,dict) and isinstance(p.get('id'),str) and p.get('idle') is not True]}
   from coordination import update_watches
   watch_candidates=update_watches(self,w,[],ordered,s)
   if not self.reporting_allowed(w):
@@ -817,7 +817,8 @@ CREATE TABLE IF NOT EXISTS reminder_deliveries(reminder_id TEXT NOT NULL,due REA
   instruction=latest_instruction(msgs)
   reply_before_instruction=bool(reply_message and instruction and (reply_message.get('seq',0),reply_message.get('createdAt',0)) < (instruction.get('seq',0),instruction.get('createdAt',0)))
   if status in ('running','idle') and not s.get('backgroundTaskCount',0) and waiting_snapshot(msgs):status='waiting for dependency'
-  processes=s.get('backgroundProcesses') or []
+  # The hub count excludes idle helper processes, so the subtraction must too.
+  processes=[p for p in (s.get('backgroundProcesses') or []) if not (isinstance(p,dict) and p.get('idle') is True)]
   background={'reportedTasks':max(0,(s.get('backgroundTaskCount') or 0)-len(processes)),'localProcesses':[{'pid':p.get('pid'),'command':p.get('command'),'checkedAt':p.get('checkedAt')} for p in processes[:8]],'limits':'Process liveness is not useful progress or render health; helpers and servers can remain alive while idle. Remote/detached work may be invisible.'}
   from native_background import fresh_snapshot, intent_key
   native_jobs=fresh_snapshot(s)
@@ -1072,7 +1073,8 @@ ON CONFLICT(reminder_id,due) DO UPDATE SET status=excluded.status,event_key=COAL
    if self.manager_paused():raise ValueError('Manager manually paused; explicit user resume in HAPI is required')
    if o.get('worker'):
     sid=self.worker(o['worker'])['session']
-    if sid and self.session(sid).get('manualPausedAt') is not None:raise ValueError('Worker manually paused; explicit user resume in HAPI is required')
+    # A plain Stop lets the manager wake the worker; only an explicit Freeze refuses it.
+    if sid and self.session(sid).get('manualPausedAt') is not None and self.session(sid).get('manualPauseKind','freeze')=='freeze':raise ValueError('Worker frozen; the user must unfreeze it in HAPI first')
   if op=='supersede_assignment':
    from assignment_reconciliation import supersede_assignment
    return supersede_assignment(self,o)
@@ -1907,7 +1909,7 @@ ON CONFLICT(reminder_id,due) DO UPDATE SET status=excluded.status,event_key=COAL
    try:groups.setdefault(node_graph.recipient(self,e,live_edges) or sid,[]).append(e)
    except ValueError:continue # A verified tree is required for child routing; keep event durable.
   for recipient,events in groups.items():
-   try:self.wake_owner(recipient,events[:20],recipient==sid)
+   try:self.wake_owner(recipient,events,recipient==sid)
    except Exception as error:log.warning('wake %s: %s',recipient,error)
  def input_event_deliverable(self,e):
   """Retire only an exact request with authoritative completed evidence."""
@@ -1941,7 +1943,17 @@ ON CONFLICT(reminder_id,due) DO UPDATE SET status=excluded.status,event_key=COAL
    if result.get('type')!='success':return
    sid=result['sessionId'];self.set('manager',sid);self.set('manager_offline_since',time.time());return
   if overseer:self.set('manager_offline_since',time.time())
-  if s.get('thinking') or (s.get('agentState') or {}).get('requests'):return
+  if (s.get('agentState') or {}).get('requests') or s.get('pendingRequestsCount'):return
+  priority=False
+  if s.get('thinking'):
+   if (s.get('metadata') or {}).get('flavor')!='codex':return
+   events=[e for e in events if e['worker'] and (
+    e['kind'] in ('input-required','finished','finished-unmanaged','blocked','failed','disconnected','identity-mismatch')
+    or (e['kind']=='observation' and any(
+     c.get('reason','').startswith('Runtime turn/goal ended')
+     for c in json.loads(e['detail']).get('changes',[]))))]
+   priority=True
+  events=events[:20]
   if not events:return
   completions={}
   for e in events:
@@ -1962,7 +1974,12 @@ ON CONFLICT(reminder_id,due) DO UPDATE SET status=excluded.status,event_key=COAL
     if ev['worker']:self.set('reporting-last:'+ev['worker'],time.time())
    self.db.execute('COMMIT')
   except: self.db.execute('ROLLBACK');raise
-  try:self.api.call('/sessions/'+sid+'/messages',{'text':text,'localId':aid})
+  payload={'text':text,'localId':aid}
+  if priority:payload['deliveryMode']='steer'
+  try:
+   delivered=self.api.call('/sessions/'+sid+'/messages',payload)
+   if delivered.get('deliveryWarning'):
+    log.warning('Wake %s saved with priority delivery unconfirmed: %s',aid,delivered['deliveryWarning'])
   except Exception:
    self.db.execute("UPDATE outbox SET state='uncertain' WHERE id=?",(aid,));raise
   self.db.execute("UPDATE outbox SET state='sent' WHERE id=?",(aid,))

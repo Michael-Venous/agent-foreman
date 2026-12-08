@@ -69,9 +69,13 @@ def fetch(s):
 
 
 def has_local_work(summary):
-    """Fresh verified process liveness survives a disconnected chat controller."""
+    """Fresh verified process liveness survives a disconnected chat controller.
+
+    The hub marks detached, CPU-silent leftovers (orphaned desktop helpers,
+    container monitors) as idle; they are listed but are never work.
+    """
     now = time.time() * 1000
-    return any(isinstance(p, dict) and isinstance(p.get('checkedAt'), (int, float)) and 0 <= now - p['checkedAt'] <= 15000
+    return any(isinstance(p, dict) and p.get('idle') is not True and isinstance(p.get('checkedAt'), (int, float)) and 0 <= now - p['checkedAt'] <= 15000
                for p in (summary or {}).get('backgroundProcesses', []))
 
 

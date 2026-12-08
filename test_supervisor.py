@@ -73,9 +73,15 @@ class Tests(IsolatedSupervisorTest):
   self.assertEqual(self.s.one('SELECT * FROM usage_recovery')['state'],'waiting')
  def test_manual_stop_beats_old_user_requested_assignment(self):
   self.api.session['manualPausedAt']=123
-  with self.assertRaisesRegex(ValueError,'manually paused'):
+  with self.assertRaisesRegex(ValueError,'frozen'):
    self.s.dispatch({'op':'assign','worker':'w','text':'old authorization','key':'old','user_requested':True})
   self.assertEqual(self.api.sent,[]);self.assertEqual(self.s.rows('SELECT * FROM assignments'),[])
+ def test_plain_stop_lets_an_assignment_wake_the_worker_but_holds_recovery(self):
+  self.api.session['manualPausedAt']=123;self.api.session['manualPauseKind']='stop'
+  self.s.observe_usage_limit(self.s.worker('w'),self.limit());self.s.db.execute('UPDATE usage_recovery SET due=0')
+  self.s.recover_usage();self.assertEqual(self.api.sent,[])
+  self.s.dispatch({'op':'assign','worker':'w','text':'worker needs this','key':'k-stop','user_requested':True})
+  self.assertEqual(len(self.s.rows('SELECT * FROM assignments')),1)
  def test_paused_manager_never_wakes_or_reconnects(self):
   self.s.set('manager','s');self.s.set('manager_offline_since',0)
   self.s.event('reminder',self.p,'w','check-in','old reminder')
@@ -94,7 +100,7 @@ class Tests(IsolatedSupervisorTest):
  def test_project_resume_does_not_clear_chat_manual_stop(self):
   self.api.session['manualPausedAt']=123
   self.s.dispatch({'op':'resume','project':self.p})
-  with self.assertRaisesRegex(ValueError,'manually paused'):self.assign()
+  with self.assertRaisesRegex(ValueError,'frozen'):self.assign()
   self.assertEqual(self.api.session['manualPausedAt'],123)
  def test_explicit_manager_resume_requires_current_user_basis_and_exact_target(self):
   self.api.session['manualPausedAt']=123;self.s.set('manager','s')
@@ -624,6 +630,26 @@ class Tests(IsolatedSupervisorTest):
    req={'op':'attach','project':self.p,'runtime':'claude','native_id':nid}
    with self.assertRaisesRegex(ValueError,'chat the user opened'):self.s.dispatch(req)
    self.assertEqual(self.s.dispatch(dict(req,user_requested=True))['native_id'],nid)
+ def test_busy_codex_owner_gets_actionable_worker_updates_without_routine_noise(self):
+  self.s.set('manager','s')
+  self.api.session.update(thinking=True,metadata={'flavor':'codex'})
+  for i in range(22):
+   self.s.event('progress:'+str(i),self.p,'w','progress','Routine status')
+  self.s.event('approval:r1',self.p,'w','input-required','Worker needs user input')
+  events=self.s.rows('SELECT * FROM events ORDER BY id')
+  self.s.wake_owner('s',events,True)
+  self.assertEqual(len(self.api.sent),1)
+  self.assertEqual(self.api.sent[0]['deliveryMode'],'steer')
+  self.assertIn('input-required',self.api.sent[0]['text'])
+  self.assertNotIn('Routine status',self.api.sent[0]['text'])
+  self.assertEqual(self.s.one("SELECT count(*) AS n FROM events WHERE wake_id IS NULL")['n'],22)
+ def test_busy_owner_with_pending_input_preserves_worker_updates(self):
+  self.s.set('manager','s')
+  self.api.session.update(thinking=True,pendingRequestsCount=1,metadata={'flavor':'codex'})
+  self.s.event('result:worker',self.p,'w','finished','Worker finished')
+  self.s.wake_owner('s',self.s.rows('SELECT * FROM events'),True)
+  self.assertEqual(self.api.sent,[])
+  self.assertIsNone(self.s.one('SELECT wake_id FROM events')['wake_id'])
  def test_compact_batch_names_project_worker_and_task(self):
   self.s.db.execute("INSERT INTO assignments(id,worker,task_key,text,state,created) VALUES('a1','w','outreach-v1','x','finished',1)")
   self.s.event('result:a1',self.p,'w','finished','Turn ended; inspect results before follow-up or objective completion.')

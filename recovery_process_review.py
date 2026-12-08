@@ -34,8 +34,10 @@ def snapshot(s,r,pid,cid):
  if not re.fullmatch(r'[0-9a-f]{64}',cid) or type(pid)!=int or pid<=0:raise ValueError('Exact container ID and PID required')
  session=s.session(r['session']);meta=session.get('metadata') or {};agent=session.get('agentState') or {}
  if (r['state']!='waiting' or r['kind'] not in ('capacity','rate') or not r['worker'] or not session.get('active') or session.get('thinking') or session.get('manualPausedAt') is not None or native(session)!=r['native'] or agent.get('requests') or agent.get('controlledByUser') or agent.get('claudeReadyMessages')):raise ValueError('Recovery or session is not eligible')
- if session.get('backgroundTaskCount')!=1:raise ValueError('Expected exactly one background process')
  ps=session.get('backgroundProcesses')
+ # Idle helper processes (for example a quiet container monitor) are listed but not counted by the hub.
+ idle_listed=sum(1 for p in ps if isinstance(p,dict) and p.get('idle') is True) if isinstance(ps,list) else 0
+ if (session.get('backgroundTaskCount') or 0)+idle_listed!=1:raise ValueError('Expected exactly one background process')
  if not isinstance(ps,list) or len(ps)!=1 or ps[0].get('pid')!=pid:raise ValueError('Background inventory does not match')
  checked=ps[0].get('checkedAt')
  if type(checked) not in (int,float) or not -1<=time.time()-checked/1000<=15:raise ValueError('Background inventory is stale or missing')
