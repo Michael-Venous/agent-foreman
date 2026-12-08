@@ -1,96 +1,11 @@
-diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
-index f89103f..e7c60bc 100644
---- a/hub/src/sync/syncEngine.ts
-+++ b/hub/src/sync/syncEngine.ts
-@@ -1022,16 +1222,51 @@ export class SyncEngine {
-                 previewUrl?: string
-             }>
-             sentFrom?: 'telegram-bot' | 'webapp'
-+            source?: 'peer'
-+            sourceSessionId?: string
-             scheduledAt?: number | null
-             deliveryMode?: MessageDeliveryMode
-         }
--    ): Promise<void> {
-+    ): Promise<{ deliveryWarning?: string }> {
-+        this.assertNotManuallyPaused(sessionId)
-         if (this.historyActionsInFlight.has(sessionId)) {
-             throw new Error('Conversation history action already in progress')
-         }
--        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, payload)
-+        const target = this.getSession(sessionId)
-+        const wasThinking = target?.thinking === true
-+        // Peer pings are coordination. Preserve explicit queueing, slash commands,
-+        // and scheduled input, and only use native priority on a busy Codex chat.
-+        const deliveryMode = payload.deliveryMode ?? (
-+            wasThinking && target?.metadata?.flavor === 'codex'
-+            && payload.source === 'peer' && payload.scheduledAt == null
-+            && !payload.text.trimStart().startsWith('/') ? 'steer' : undefined
-+        )
-+        const { actualSessionId, createdAt: activeTurnStartedAt, inserted, messageId } = await this.messageService.sendMessage(sessionId, { ...payload, deliveryMode })
-         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
-         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
-+        const flavor = this.getSession(actualSessionId)?.metadata?.flavor
-+        if (wasThinking && deliveryMode === 'next' && flavor !== 'claude') {
-+            return { deliveryWarning: 'Message queued. Tool-boundary delivery is only available for Claude.' }
-+        }
-+        if (inserted && wasThinking && payload.scheduledAt == null
-+            && (deliveryMode === 'steer' || deliveryMode === 'next')
-+            && (flavor === 'codex' || flavor === 'claude')) {
-+            const result = await this.steerQueuedMessage(actualSessionId, messageId, deliveryMode === 'next' ? 'next' : 'now')
-+            if (result.status !== 'steered' && result.status !== 'invoked') {
-+                return { deliveryWarning: `Message saved; priority delivery was not confirmed. Check the waiting queue before retrying. ${result.status === 'failed' ? result.error : ''}` }
-+            }
-+        }
-+        return {}
-+    }
-+
-+    async cancelNativeReadyMessage(sessionId: string, localId: string) {
-+        const session = this.getSession(sessionId)
-+        if (!session?.active || session.metadata?.flavor !== 'claude'
-+            || !session.agentState?.claudeReadyMessages?.some(m => m.localId === localId && m.state === 'waiting')) {
-+            return { cancelled: false, error: 'Message is no longer waiting' }
-+        }
-+        try { return await this.rpcGateway.cancelNativeReadyMessage(sessionId, localId) }
-+        catch { return { cancelled: false, error: 'Cancellation unavailable or unconfirmed. The message was not resent.' } }
-     }
- 
-     async cancelQueuedMessage(
 diff --git a/hub/src/sync/steerQueuedMessage.test.ts b/hub/src/sync/steerQueuedMessage.test.ts
-index 1704a95..6eaea2d 100644
+index 1b41626..6eaea2d 100644
 --- a/hub/src/sync/steerQueuedMessage.test.ts
 +++ b/hub/src/sync/steerQueuedMessage.test.ts
-@@ -1,4 +1,4 @@
--import { describe, expect, it } from 'bun:test'
-+import { describe, expect, it, spyOn } from 'bun:test'
- import { Store } from '../store'
- import { RpcRegistry } from '../socket/rpcRegistry'
- import { SyncEngine } from './syncEngine'
-@@ -53,7 +53,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
-         try {
-             const session = engine.getOrCreateSession(
-                 'steer-claude',
--                { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
-+                { path: '/tmp/project', host: 'localhost', flavor: 'unsupported' },
-                 { requests: {}, completedRequests: {} },
-                 'default'
-             )
-@@ -63,7 +63,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
+@@ -74,6 +74,26 @@ describe('SyncEngine.steerQueuedMessage', () => {
  
-             expect(result).toEqual({
-                 status: 'failed',
--                error: 'Steering is only supported for Pi, Codex, and Cursor ACP sessions',
-+                error: 'This controller does not support native priority delivery',
-                 localId: null
-             })
-         } finally {
-@@ -71,3 +71,180 @@ describe('SyncEngine.steerQueuedMessage', () => {
-         }
-     })
- })
-+
-+
-+describe('composer native priority', () => {
+ 
+ describe('composer native priority', () => {
 +    it('steers a busy Codex peer once while preserving normal and explicitly queued input', async () => {
 +        const { store, engine } = createEngine()
 +        try {
@@ -111,157 +26,42 @@ index 1704a95..6eaea2d 100644
 +        } finally { engine.stop() }
 +    })
 +
-+    it.each([
-+        ['claude', 'next', 'next'], ['claude', 'steer', 'now'], ['codex', 'steer', 'now'],
-+    ] as const)('dispatches %s %s once after saving the message', async (flavor, deliveryMode, priority) => {
-+        const { store, engine } = createEngine();
-+        try {
-+            const session = engine.getOrCreateSession('native-input', { path: '/tmp', host: 'localhost', flavor, capabilities: { claudeInputPriorities: true } }, {}, 'default');
-+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true, mode: 'remote' });
-+            const steer = spyOn(engine, 'steerQueuedMessage').mockResolvedValue({ status: 'steered', localId: 'native-1' });
-+            const payload = { text: 'correction', localId: 'native-1', deliveryMode };
-+            await engine.sendMessage(session.id, payload);
-+            expect(steer).toHaveBeenCalledTimes(1);
-+            const row = store.messages.getMessages(session.id, 10)[0];
-+            expect(steer).toHaveBeenCalledWith(session.id, row.id, priority);
-+            await engine.sendMessage(session.id, payload);
-+            expect(steer).toHaveBeenCalledTimes(1);
-+        } finally { engine.stop(); }
-+    });
-+    it('keeps an accepted message saved and reports priority failure separately', async () => {
-+        const { store, engine } = createEngine();
-+        try {
-+            const session = engine.getOrCreateSession('native-failure', { path: '/tmp', host: 'localhost', flavor: 'claude' }, {}, 'default');
-+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true, mode: 'remote' });
-+            const result = await engine.sendMessage(session.id, { text: 'correction', localId: 'native-1', deliveryMode: 'steer' });
-+            expect(result.deliveryWarning).toContain('Message saved');
-+            expect(store.messages.lookupQueuedMessage(session.id, 'native-1').status).toBe('queued');
-+        } finally { engine.stop(); }
-+    });
-+});
-+
-+
-+describe('older Claude send now', () => {
-+    function setup() {
-+        const { store, engine } = createEngine()
-+        const session = engine.getOrCreateSession('legacy-now', { path: '/tmp', host: 'localhost', flavor: 'claude' }, {}, 'default')
-+        engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true, mode: 'remote' })
-+        const message = store.messages.addMessage(session.id, { text: 'correction' }, 'legacy-message')
-+        return { store, engine, session, message }
-+    }
-+    it('stops once for concurrent clicks, preserving the original queued message until native consumption', async () => {
-+        const { store, engine, session, message } = setup()
-+        try {
-+            let finish!: () => void
-+            const abort = spyOn(engine, 'abortSession').mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
-+            const first = engine.steerQueuedMessage(session.id, message.id)
-+            const second = engine.steerQueuedMessage(session.id, message.id)
-+            expect(abort).toHaveBeenCalledTimes(1)
-+            finish()
-+            expect((await first).status).toBe('steered')
-+            expect((await second).status).toBe('steered')
-+            expect(store.messages.getMessages(session.id, 10)).toHaveLength(1)
-+            expect(store.messages.lookupQueuedMessage(session.id, message.id).status).toBe('queued')
-+        } finally { engine.stop() }
-+    })
-+    it('does not interrupt when the queued message has already been consumed', async () => {
-+        const { store, engine, session, message } = setup()
-+        try {
-+            const abort = spyOn(engine, 'abortSession').mockResolvedValue()
-+            store.messages.markMessagesInvoked(session.id, ['legacy-message'], Date.now())
-+            expect((await engine.steerQueuedMessage(session.id, message.id)).status).toBe('invoked')
-+            expect(abort).not.toHaveBeenCalled()
-+        } finally { engine.stop() }
-+    })
-+    it('preserves the queue and reports an abort failure without retrying', async () => {
-+        const { store, engine, session, message } = setup()
-+        try {
-+            const abort = spyOn(engine, 'abortSession').mockRejectedValue(new Error('Stop timed out'))
-+            expect(await engine.steerQueuedMessage(session.id, message.id)).toMatchObject({ status: 'failed', error: 'Stop timed out' })
-+            expect(abort).toHaveBeenCalledTimes(1)
-+            expect(store.messages.lookupQueuedMessage(session.id, message.id).status).toBe('queued')
-+        } finally { engine.stop() }
-+    })
-+    it('does not stop for missing, scheduled, offline, or local-controlled messages or native-next requests', async () => {
-+        const { store, engine, session, message } = setup()
-+        try {
-+            const abort = spyOn(engine, 'abortSession').mockResolvedValue()
-+            expect((await engine.steerQueuedMessage(session.id, 'missing')).status).toBe('failed')
-+            const scheduled = store.messages.addMessage(session.id, { text: 'scheduled' }, 'scheduled', Date.now() + 60000)
-+            expect((await engine.steerQueuedMessage(session.id, scheduled.id)).status).toBe('failed')
-+            expect((await engine.steerQueuedMessage(session.id, message.id, 'next')).status).toBe('failed')
-+            store.messages.markMessagesIndeterminate(session.id, ['legacy-message'])
-+            expect((await engine.steerQueuedMessage(session.id, message.id)).status).toBe('failed')
-+            const fresh = store.messages.addMessage(session.id, { text: 'fresh' }, 'fresh')
-+            session.active = false
-+            expect((await engine.steerQueuedMessage(session.id, fresh.id)).status).toBe('failed')
-+            session.active = true
-+            session.agentState = { controlledByUser: true }
-+            expect((await engine.steerQueuedMessage(session.id, fresh.id)).status).toBe('failed')
-+            expect(abort).not.toHaveBeenCalled()
-+        } finally { engine.stop() }
-+    })
-+})
-+
-+
-+describe('updated Claude native delivery', () => {
-+    it('uses native priority without stopping the response', async () => {
-+        const { store, engine } = createEngine()
-+        try {
-+            const session = engine.getOrCreateSession('native-direct', { path: '/tmp', host: 'localhost', flavor: 'claude', capabilities: { claudeInputPriorities: true } }, {}, 'default')
-+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true, mode: 'remote' })
-+            const message = store.messages.addMessage(session.id, { text: 'correction' }, 'native-local')
-+            const gateway = (engine as unknown as { rpcGateway: { steerQueuedMessage: (sessionId: string, localId: string, priority: string) => Promise<{ steered: boolean }> } }).rpcGateway
-+            const steer = spyOn(gateway, 'steerQueuedMessage').mockResolvedValue({ steered: true })
-+            const abort = spyOn(engine, 'abortSession').mockResolvedValue()
-+            expect((await engine.steerQueuedMessage(session.id, message.id)).status).toBe('steered')
-+            expect(steer).toHaveBeenCalledWith(session.id, 'native-local', 'now')
-+            expect(abort).not.toHaveBeenCalled()
-+        } finally { engine.stop() }
-+    })
-+})
-+
-+describe('native ready-message promotion after SDK admission', () => {
-+    function setup(state: 'waiting' | 'sending' | 'uncertain' = 'waiting') {
-+        const { store, engine } = createEngine()
-+        const session = engine.getOrCreateSession('ready-promote', { path: '/tmp', host: 'localhost', flavor: 'claude', capabilities: { claudeInputPriorities: true, claudeReadyMessages: true } }, {
-+            claudeReadyMessages: [{ localId: 'ready-local', text: 'correction', state }]
-+        }, 'default')
-+        engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true, mode: 'remote' })
-+        const message = store.messages.addMessage(session.id, { text: 'correction' }, 'ready-local')
-+        store.messages.markMessagesInvoked(session.id, ['ready-local'], Date.now())
-+        const gateway = (engine as unknown as { rpcGateway: { steerQueuedMessage: (sessionId: string, localId: string, priority: string) => Promise<{ steered: boolean }> } }).rpcGateway
-+        const promote = spyOn(gateway, 'steerQueuedMessage').mockResolvedValue({ steered: true })
-+        const abort = spyOn(engine, 'abortSession').mockResolvedValue()
-+        return { store, engine, session, message, promote, abort }
-+    }
-+    it('promotes an admitted but still waiting native message without re-saving or plain abort', async () => {
-+        const { store, engine, session, message, promote, abort } = setup()
-+        try {
-+            expect(await engine.steerQueuedMessage(session.id, message.id)).toEqual({ status: 'steered', localId: 'ready-local' })
-+            expect(promote).toHaveBeenCalledWith(session.id, 'ready-local', 'now')
-+            expect(abort).not.toHaveBeenCalled()
-+            expect(store.messages.getMessages(session.id, 10)).toHaveLength(1)
-+        } finally { engine.stop() }
-+    })
-+    it('does nothing once Claude consumed it, when offline, or for next-boundary requests', async () => {
-+        const { engine, session, message, promote, abort } = setup()
-+        try {
-+            expect((await engine.steerQueuedMessage(session.id, message.id, 'next')).status).toBe('invoked')
-+            session.active = false
-+            expect((await engine.steerQueuedMessage(session.id, message.id)).status).toBe('invoked')
-+            session.active = true; session.agentState = { claudeReadyMessages: [] }
-+            expect((await engine.steerQueuedMessage(session.id, message.id)).status).toBe('invoked')
-+            expect(promote).not.toHaveBeenCalled(); expect(abort).not.toHaveBeenCalled()
-+        } finally { engine.stop() }
-+    })
-+    it('refuses uncertain delivery and scheduled or mismatched rows', async () => {
-+        const { store, engine, session, message, promote } = setup('uncertain')
-+        try {
-+            expect((await engine.steerQueuedMessage(session.id, message.id)).status).toBe('failed')
-+            session.agentState = { claudeReadyMessages: [{ localId: 'different', text: 'other', state: 'waiting' }] }
-+            expect((await engine.steerQueuedMessage(session.id, message.id)).status).toBe('invoked')
-+            expect(promote).not.toHaveBeenCalled()
-+        } finally { engine.stop() }
-+    })
-+})
+     it.each([
+         ['claude', 'next', 'next'], ['claude', 'steer', 'now'], ['codex', 'steer', 'now'],
+     ] as const)('dispatches %s %s once after saving the message', async (flavor, deliveryMode, priority) => {
+diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+index a321128..e7c60bc 100644
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -1232,18 +1232,26 @@ export class SyncEngine {
+         if (this.historyActionsInFlight.has(sessionId)) {
+             throw new Error('Conversation history action already in progress')
+         }
+-        const wasThinking = this.getSession(sessionId)?.thinking === true
+-        const { actualSessionId, createdAt: activeTurnStartedAt, inserted, messageId } = await this.messageService.sendMessage(sessionId, payload)
++        const target = this.getSession(sessionId)
++        const wasThinking = target?.thinking === true
++        // Peer pings are coordination. Preserve explicit queueing, slash commands,
++        // and scheduled input, and only use native priority on a busy Codex chat.
++        const deliveryMode = payload.deliveryMode ?? (
++            wasThinking && target?.metadata?.flavor === 'codex'
++            && payload.source === 'peer' && payload.scheduledAt == null
++            && !payload.text.trimStart().startsWith('/') ? 'steer' : undefined
++        )
++        const { actualSessionId, createdAt: activeTurnStartedAt, inserted, messageId } = await this.messageService.sendMessage(sessionId, { ...payload, deliveryMode })
+         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
+         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+         const flavor = this.getSession(actualSessionId)?.metadata?.flavor
+-        if (wasThinking && payload.deliveryMode === 'next' && flavor !== 'claude') {
++        if (wasThinking && deliveryMode === 'next' && flavor !== 'claude') {
+             return { deliveryWarning: 'Message queued. Tool-boundary delivery is only available for Claude.' }
+         }
+         if (inserted && wasThinking && payload.scheduledAt == null
+-            && (payload.deliveryMode === 'steer' || payload.deliveryMode === 'next')
++            && (deliveryMode === 'steer' || deliveryMode === 'next')
+             && (flavor === 'codex' || flavor === 'claude')) {
+-            const result = await this.steerQueuedMessage(actualSessionId, messageId, payload.deliveryMode === 'next' ? 'next' : 'now')
++            const result = await this.steerQueuedMessage(actualSessionId, messageId, deliveryMode === 'next' ? 'next' : 'now')
+             if (result.status !== 'steered' && result.status !== 'invoked') {
+                 return { deliveryWarning: `Message saved; priority delivery was not confirmed. Check the waiting queue before retrying. ${result.status === 'failed' ? result.error : ''}` }
+             }
