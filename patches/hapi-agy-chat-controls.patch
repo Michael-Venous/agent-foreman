@@ -1,0 +1,148 @@
+--- a/web/src/components/AssistantChat/HappyComposer.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.tsx
+@@ -1558,11 +1558,11 @@
+     }, [attachmentsReady])
+ 
+     const handlePermissionChange = useCallback((mode: PermissionMode) => {
+-        if (!onPermissionModeChange || controlsDisabled) return
++        if (!onPermissionModeChange || (agentFlavor === 'agy' ? configurationControlsDisabled : controlsDisabled)) return
+         onPermissionModeChange(mode)
+         dismissSettings()
+         haptic('light')
+-    }, [onPermissionModeChange, controlsDisabled, haptic, dismissSettings])
++    }, [onPermissionModeChange, controlsDisabled, configurationControlsDisabled, agentFlavor, haptic, dismissSettings])
+ 
+     const handleCollaborationChange = useCallback((mode: CodexCollaborationMode) => {
+         if (!onCollaborationModeChange || controlsDisabled) return
+@@ -1653,9 +1653,31 @@
+     // Pi turns run for minutes with thread.isDisabled set the whole time, so
+     // Pi keeps its model/effort controls live mid-turn (#1442) — the generic
+     // disable rule (controlsDisabled) would lock them for the entire turn.
+-    const modelEffortControlsDisabled = (agentFlavor === 'pi' || agentFlavor === 'codex' || agentFlavor === 'opencode') ? configurationControlsDisabled : controlsDisabled
++    const modelEffortControlsDisabled = (agentFlavor === 'pi' || agentFlavor === 'codex' || agentFlavor === 'opencode' || agentFlavor === 'agy') ? configurationControlsDisabled : controlsDisabled
+     const opencodeModelMenu = agentFlavor === 'opencode' && (showModelSettings || showPermissionSettings)
+-    const compactModelMenu = props.compactModelControls && (agentFlavor === 'claude' || agentFlavor === 'codex' || opencodeModelMenu)
++    const compactModelMenu = props.compactModelControls && (agentFlavor === 'claude' || agentFlavor === 'codex' || agentFlavor === 'agy' || opencodeModelMenu)
++    // agy advertises one model ID per effort. Split those IDs for display,
++    // but always send a variant actually advertised by the machine.
++    const agySplit = (option: { value: string | null; label: string }) => {
++        const id = option.value?.match(/^(.*)-(low|medium|high|xhigh|max)$/i)
++        const name = option.label.match(/^(.*?)\s*\((low|medium|high|xhigh|max)\)$/i)
++        return id && name && id[2].toLowerCase() === name[2].toLowerCase()
++            ? { base: id[1], effort: id[2].toLowerCase(), label: name[1] }
++            : { base: option.value, effort: null, label: option.label }
++    }
++    const agyCurrent = modelOptions.find(option => option.value === model)
++    const agyParts = agyCurrent ? agySplit(agyCurrent) : null
++    const agyGroups = new Map<string | null, typeof modelOptions>()
++    for (const option of modelOptions) {
++        const base = agySplit(option).base
++        agyGroups.set(base, [...(agyGroups.get(base) ?? []), option])
++    }
++    const agyModels = [...agyGroups].map(([base, options]) => ({ value: base, label: agySplit(options[0]).label }))
++    const agyVariants = agyGroups.get(agyParts?.base ?? null) ?? []
++    const agyEfforts = agyVariants.flatMap(option => {
++        const effort = agySplit(option).effort
++        return effort ? [{ value: effort, label: effort === 'xhigh' ? 'XHigh' : effort[0].toUpperCase() + effort.slice(1) }] : []
++    })
+     const modelValueLabel = useMemo(() => {
+         if (!onModelChange || !supportsModelChange(agentFlavor)) return undefined
+         // Pi models come from the dynamic piModels catalog; show the
+@@ -2363,8 +2385,9 @@
+                                 {showPermissionSettings ? <ChatPermissionMenu
+                                     mode={permissionMode}
+                                     options={permissionModeOptions}
+-                                    disabled={controlsDisabled}
++                                    disabled={agentFlavor === 'agy' ? configurationControlsDisabled : controlsDisabled}
+                                     running={Boolean(thinking)}
++                                    nextTurn={agentFlavor === 'agy'}
+                                     onChange={handlePermissionChange}
+                                 /> : null}
+                                 {!opencodeModelMenu || showModelSettings ? <ChatModelMenu
+@@ -2377,15 +2400,23 @@
+                                     codex={agentFlavor === 'codex'}
+                                     claude={agentFlavor === 'claude'}
+                                     sessionId={sessionId}
+-                                    model={model === 'auto' || model === 'default' ? null : model}
+-                                    reasoning={agentFlavor === 'codex' || agentFlavor === 'opencode' ? modelReasoningEffort : effort}
+-                                    models={modelOptions}
+-                                    efforts={agentFlavor === 'codex' || agentFlavor === 'opencode' ? codexReasoningEffortOptions : claudeEffortOptions}
++                                    model={agentFlavor === 'agy' ? agyParts?.base ?? null : model === 'auto' || model === 'default' ? null : model}
++                                    reasoning={agentFlavor === 'agy' ? agyParts?.effort ?? null : agentFlavor === 'codex' || agentFlavor === 'opencode' ? modelReasoningEffort : effort}
++                                    models={agentFlavor === 'agy' ? agyModels : modelOptions}
++                                    efforts={agentFlavor === 'agy' ? agyEfforts : agentFlavor === 'codex' || agentFlavor === 'opencode' ? codexReasoningEffortOptions : claudeEffortOptions}
+                                     // Runtimes accept changes mid-turn and apply them from the next turn.
+                                     disabled={modelEffortControlsDisabled}
+                                     running={Boolean(thinking)}
+-                                    onModel={handleModelChange}
+-                                    onReasoning={agentFlavor === 'codex' || agentFlavor === 'opencode' ? handleModelReasoningEffortChange : handleEffortChange}
++                                    onModel={agentFlavor === 'agy' ? (base) => {
++                                        const variants = agyGroups.get(base) ?? []
++                                        const chosen = variants.find(option => agySplit(option).effort === agyParts?.effort)
++                                            ?? variants.find(option => agySplit(option).effort === 'high') ?? variants[0]
++                                        if (chosen) handleModelChange(chosen.value)
++                                    } : handleModelChange}
++                                    onReasoning={agentFlavor === 'agy' ? (reasoning) => {
++                                        const chosen = agyVariants.find(option => agySplit(option).effort === reasoning)
++                                        if (chosen) handleModelChange(chosen.value)
++                                    } : agentFlavor === 'codex' || agentFlavor === 'opencode' ? handleModelReasoningEffortChange : handleEffortChange}
+                                 /> : null}
+                             </> : undefined}
+                             sendWhenReady={props.sendWhenReady}
+--- a/web/src/components/AssistantChat/ChatPermissionMenu.tsx
++++ b/web/src/components/AssistantChat/ChatPermissionMenu.tsx
+@@ -8,6 +8,8 @@
+     'read-only': 'Reads files only; asks to change anything',
+     bypassPermissions: 'Full access, never asks',
+     yolo: 'Full access, never asks',
++    'request-review': 'Uses configured allow rules; other requests are denied in headless mode',
++    'always-proceed': 'Full access, never asks',
+ }
+ const TONE_CLASS: Record<PermissionModeOption['tone'], string> = {
+     neutral: 'text-[var(--app-fg)]',
+@@ -22,6 +24,7 @@
+     options: PermissionModeOption[]
+     disabled: boolean
+     running: boolean
++    nextTurn?: boolean
+     onChange: (mode: PermissionMode) => void
+ }) {
+     const current = props.options.find(option => option.mode === props.mode)
+@@ -54,7 +57,7 @@
+                         </Popover.Close>
+                     ))}
+                 </div>
+-                {props.running ? <p className="px-2 pt-2 text-[11px] text-[var(--app-hint)]">Running now: the new mode applies to the agent's next actions.</p> : null}
++                {props.running ? <p className="px-2 pt-2 text-[11px] text-[var(--app-hint)]">{props.nextTurn ? 'Running now: the new mode applies from the next turn.' : "Running now: the new mode applies to the agent's next actions."}</p> : null}
+             </Popover.Content>
+         </Popover.Portal>
+     </Popover.Root>
+--- a/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
+@@ -564,6 +564,26 @@
+ 
+ 
+ describe('compact chat model menu', () => {
++    it('shows Antigravity permissions and separate advertised model and reasoning choices', () => {
++        const onModelChange = vi.fn()
++        const onPermissionModeChange = vi.fn()
++        renderComposer('agy', { compactModelControls: true, thinking: true, permissionMode: 'request-review',
++            model: 'gemini-4-neon-high', onModelChange, onPermissionModeChange,
++            availableModelOptions: [
++                { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
++                { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
++                { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' }
++            ] })
++        fireEvent.click(screen.getByRole('button', { name: 'Permissions: Request Review' }))
++        expect(screen.getByText(/applies from the next turn/)).toBeInTheDocument()
++        fireEvent.click(screen.getByRole('radio', { name: /Always Proceed/ }))
++        expect(onPermissionModeChange).toHaveBeenCalledWith('always-proceed')
++        fireEvent.click(screen.getByRole('button', { name: 'Model and reasoning: Gemini 4 Neon, High' }))
++        fireEvent.change(screen.getByRole('combobox', { name: 'Reasoning' }), { target: { value: 'xhigh' } })
++        expect(onModelChange).toHaveBeenLastCalledWith('gemini-4-neon-xhigh')
++        fireEvent.change(screen.getByRole('combobox', { name: 'Model' }), { target: { value: 'gemini-4-carbon' } })
++        expect(onModelChange).toHaveBeenLastCalledWith('gemini-4-carbon-high')
++    })
+     it('edits both values from a popover next to send on mobile', () => {
+         runtime.narrowViewport = true
+         const onModelChange = vi.fn()
