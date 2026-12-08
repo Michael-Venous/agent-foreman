@@ -51,6 +51,7 @@ PATCHES+=(hapi-opencode-statistics.patch)
 PATCHES+=(hapi-message-retry-ack.patch)
 PATCHES+=(hapi-claude-mode-transition.patch)
 PATCHES+=(hapi-opencode-idle-model-effort.patch)
+PATCHES+=(hapi-opencode-personal-context.patch)
 if [[ ! -d "$SOURCE/.git" ]]; then
     git clone --branch v0.30.7 --depth 1 https://github.com/tiann/hapi.git "$SOURCE"
 fi
