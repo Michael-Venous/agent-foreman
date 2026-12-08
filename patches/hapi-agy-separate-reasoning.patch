@@ -1,0 +1,110 @@
+diff --git a/web/src/components/NewSession/AgyModelSelector.test.tsx b/web/src/components/NewSession/AgyModelSelector.test.tsx
+index 024dfe4..58cd483 100644
+--- a/web/src/components/NewSession/AgyModelSelector.test.tsx
++++ b/web/src/components/NewSession/AgyModelSelector.test.tsx
+@@ -60,7 +60,7 @@ describe('AgyModelSelector', () => {
+         const select = screen.getByTestId('agy-model-list') as HTMLSelectElement
+         expect(select.value).toBe('gemini-3.5-flash-medium')
+         expect(screen.getByRole('option', { name: 'Gemini 3.5 Flash (Medium) (no longer listed)' })).toBeInTheDocument()
+-        expect(screen.getByRole('option', { name: 'Gemini 3.8 Flash (High)' })).toBeInTheDocument()
++        expect(screen.getByRole('option', { name: 'Gemini 3.8 Flash' })).toBeInTheDocument()
+     })
+ 
+     it('falls back to the wire id for a picked model nobody has a label for', () => {
+@@ -88,4 +88,23 @@ describe('AgyModelSelector', () => {
+         fireEvent.click(button)
+         expect(onRetry).not.toHaveBeenCalled()
+     })
++
++    it('groups models and sends an actual advertised variant when reasoning changes', () => {
++        const onModelChange = vi.fn()
++        renderSelector({
++            availableModels: [
++                { modelId: 'gemini-neon-high', name: 'Gemini Neon (High)' },
++                { modelId: 'gemini-neon-xhigh', name: 'Gemini Neon (XHigh)' },
++                { modelId: 'gemini-carbon-low', name: 'Gemini Carbon (Low)' },
++                { modelId: 'gemini-carbon-medium', name: 'Gemini Carbon (Medium)' }
++            ],
++            selectedModel: 'gemini-neon-high', onModelChange
++        })
++        expect(screen.getByTestId('agy-model-list')).toHaveValue('gemini-neon')
++        expect(screen.getByTestId('agy-reasoning-list')).toHaveValue('gemini-neon-high')
++        fireEvent.change(screen.getByTestId('agy-reasoning-list'), { target: { value: 'gemini-neon-xhigh' } })
++        expect(onModelChange).toHaveBeenLastCalledWith('gemini-neon-xhigh')
++        fireEvent.change(screen.getByTestId('agy-model-list'), { target: { value: 'gemini-carbon' } })
++        expect(onModelChange).toHaveBeenLastCalledWith('gemini-carbon-low')
++    })
+ })
+diff --git a/web/src/components/NewSession/AgyModelSelector.tsx b/web/src/components/NewSession/AgyModelSelector.tsx
+index bee356e..4fdcf48 100644
+--- a/web/src/components/NewSession/AgyModelSelector.tsx
++++ b/web/src/components/NewSession/AgyModelSelector.tsx
+@@ -60,6 +60,24 @@ function RetryButton(props: { onRetry?: () => void; isFetching?: boolean }) {
+ 
+ export function AgyModelSelector(props: AgyModelSelectorProps) {
+     const { t } = useTranslation()
++    const models = withSelectedModel(props.availableModels, props.selectedModel, t('newSession.agyModel.notListed'))
++    const split = (model: AgyModelSummary) => {
++        const id = model.modelId.match(/^(.*)-(low|medium|high|xhigh|max)$/i)
++        const name = (model.name ?? model.modelId).match(/^(.*?)\s*\((Low|Medium|High|XHigh|Max)\)$/i)
++        return id && name && id[2].toLowerCase() === name[2].toLowerCase()
++            ? { base: id[1], effort: id[2].toLowerCase(), label: name[1] }
++            : { base: model.modelId, effort: '', label: model.name ?? model.modelId }
++    }
++    const selected = models.find((model) => model.modelId === props.selectedModel)
++    const selectedParts = selected ? split(selected) : null
++    const groups = new Map<string, { label: string; models: AgyModelSummary[] }>()
++    for (const model of models) {
++        const parts = split(model)
++        const group = groups.get(parts.base) ?? { label: parts.label, models: [] }
++        group.models.push(model)
++        groups.set(parts.base, group)
++    }
++    const variants = selectedParts ? groups.get(selectedParts.base)?.models ?? [] : []
+ 
+     if (!props.machineId) {
+         return null
+@@ -106,21 +124,34 @@ export function AgyModelSelector(props: AgyModelSelectorProps) {
+                     ) : null}
+                     <select
+                         data-testid="agy-model-list"
+-                        value={props.selectedModel ?? ''}
+-                        onChange={(e) => props.onModelChange(e.target.value || null)}
++                        value={selectedParts?.base ?? ''}
++                        onChange={(e) => {
++                            const group = groups.get(e.target.value)
++                            if (!group) return props.onModelChange(null)
++                            const match = group.models.find((model) => split(model).effort === selectedParts?.effort)
++                                ?? group.models.find((model) => split(model).effort === 'high')
++                                ?? group.models[0]
++                            props.onModelChange(match.modelId)
++                        }}
+                         className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50"
+                     >
+                         <option value="">{t('newSession.model.default')}</option>
+-                        {withSelectedModel(
+-                            props.availableModels,
+-                            props.selectedModel,
+-                            t('newSession.agyModel.notListed')
+-                        ).map((model) => (
+-                            <option key={model.modelId} value={model.modelId}>
+-                                {model.name ?? model.modelId}
++                        {[...groups].map(([base, group]) => (
++                            <option key={base} value={base}>
++                                {group.label}
+                             </option>
+                         ))}
+                     </select>
++                    {selectedParts?.effort && variants.length > 1 ? (
++                        <>
++                            <label htmlFor="agy-reasoning" className="text-xs font-medium text-[var(--app-hint)]">Reasoning effort</label>
++                            <select id="agy-reasoning" data-testid="agy-reasoning-list" value={props.selectedModel ?? ''}
++                                onChange={(e) => props.onModelChange(e.target.value)}
++                                className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)]">
++                                {variants.map((model) => <option key={model.modelId} value={model.modelId}>{split(model).effort.toUpperCase()}</option>)}
++                            </select>
++                        </>
++                    ) : null}
+                 </div>
+             )}
+         </div>
