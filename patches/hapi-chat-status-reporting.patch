@@ -1,0 +1,697 @@
+diff --git a/cli/src/agy/agyAcpLauncher.ts b/cli/src/agy/agyAcpLauncher.ts
+index e9dc9fd..d18e97a 100644
+--- a/cli/src/agy/agyAcpLauncher.ts
++++ b/cli/src/agy/agyAcpLauncher.ts
+@@ -220,6 +220,11 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+         backend.setUsageUpdateListener((usageMessage) => {
+             this.handleAgentMessage(usageMessage);
+         });
++        backend.setAgentActivityListener((thinking) => {
++            if (!this.promptInFlight) {
++                session.onThinkingChange(thinking);
++            }
++        });
+         backend.onStderrError((error) => this.handleStderrError(error));
+ 
+         this.permissionHandler = new AgyPermissionHandler(
+@@ -325,9 +330,16 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+                     this.emitLatestUsageFromDb();
+                     void this.syncTitleIfKnown();
+                 } catch (error) {
+-                    const message = error instanceof Error ? error.message : String(error);
++                    const rawMessage = error instanceof Error ? error.message : String(error);
+                     logger.warn('[agy-acp] prompt failed', error);
+-                    session.sendSessionEvent({ type: 'error', message: `Antigravity turn failed: ${message}` });
++                    const message = /authentication|not signed in|keyring/i.test(rawMessage)
++                        ? `Antigravity authentication error: ${rawMessage}`
++                        : /quota|rate.?limit|capacity|429/i.test(rawMessage)
++                            ? `Antigravity quota/capacity limit: ${rawMessage}`
++                            : /timed?\s*out|timeout/i.test(rawMessage)
++                                ? `Antigravity turn timed out: ${rawMessage}`
++                                : `Antigravity turn failed: ${rawMessage}`;
++                    session.sendSessionEvent({ type: 'error', message });
+                 } finally {
+                     this.promptInFlight = false;
+                     session.onThinkingChange(false);
+diff --git a/cli/src/agy/headless/agyHeadlessDriver.ts b/cli/src/agy/headless/agyHeadlessDriver.ts
+index d3d10e3..74c0ee4 100644
+--- a/cli/src/agy/headless/agyHeadlessDriver.ts
++++ b/cli/src/agy/headless/agyHeadlessDriver.ts
+@@ -347,7 +347,11 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
+         if (/quota|limit/i.test(stderr)) {
+             return 'Antigravity quota reached';
+         }
+-        return `agy exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 300)}` : ''}`;
++        const clipped = stderr.length > 1200 ? `${stderr.slice(0, 1200).trimEnd()}…` : stderr;
++        if (/print timeout|timed?\s*out/i.test(clipped)) {
++            return `agy timed out (code ${code ?? 'unknown'}): ${clipped}`;
++        }
++        return `agy exited with code ${code ?? 'unknown'}${clipped ? `: ${clipped}` : ''}`;
+     }
+ 
+     /**
+diff --git a/web/src/chat/liveActivity.test.ts b/web/src/chat/liveActivity.test.ts
+new file mode 100644
+index 0000000..e75ddbc
+--- /dev/null
++++ b/web/src/chat/liveActivity.test.ts
+@@ -0,0 +1,73 @@
++import { describe, expect, it } from 'vitest'
++import type { ChatBlock, ToolCallBlock } from '@/chat/types'
++import { deriveLiveChatActivity, formatElapsedDuration } from './liveActivity'
++
++function toolBlock(overrides: Partial<ToolCallBlock['tool']> & { children?: ChatBlock[] }): ToolCallBlock {
++    const { children = [], ...toolOverrides } = overrides
++    return {
++        kind: 'tool-call',
++        id: toolOverrides.id ?? 't1',
++        localId: null,
++        createdAt: 1000,
++        children,
++        tool: {
++            id: toolOverrides.id ?? 't1',
++            name: 'Bash',
++            state: 'running',
++            input: { command: 'npm test' },
++            createdAt: 1000,
++            startedAt: 1000,
++            completedAt: null,
++            execStartedAt: null,
++            execCompletedAt: null,
++            description: null,
++            ...toolOverrides,
++        },
++    }
++}
++
++describe('liveActivity', () => {
++    it('formats elapsed durations cleanly across seconds, minutes, and hours', () => {
++        expect(formatElapsedDuration(0)).toBe('0s')
++        expect(formatElapsedDuration(42_900)).toBe('42s')
++        expect(formatElapsedDuration(60_000)).toBe('1m')
++        expect(formatElapsedDuration(84_000)).toBe('1m 24s')
++        expect(formatElapsedDuration(3_900_000)).toBe('1h 5m')
++    })
++
++    it('reports specific active tool actions and counts parallel running tools', () => {
++        const blocks: ChatBlock[] = [
++            toolBlock({ id: 't1', name: 'Read', input: { file_path: '/repo/src/chatStatistics.ts' } }),
++            toolBlock({ id: 't2', name: 'Bash', input: { command: 'bash deploy/build-hapi-web.sh' } }),
++        ]
++        const activity = deriveLiveChatActivity(blocks, true)
++        expect(activity?.label).toBe('Running bash deploy/build-hapi-web.sh (+1)')
++        expect(activity?.detail).toBe('bash deploy/build-hapi-web.sh')
++        expect(activity?.activeToolCount).toBe(2)
++        expect(activity?.runningTools).toHaveLength(2)
++    })
++
++    it('surfaces nested child activity on running subagents including Antigravity invoke_subagent', () => {
++        const blocks: ChatBlock[] = [
++            toolBlock({
++                id: 'sub1',
++                name: 'invoke_subagent',
++                input: { Role: 'Codebase Auditor' },
++                children: [
++                    toolBlock({ id: 'child1', name: 'Edit', input: { file_path: '/repo/StatusBar.tsx' } }),
++                ],
++            }),
++        ]
++        const activity = deriveLiveChatActivity(blocks, true)
++        expect(activity?.label).toBe('Subagent: Codebase Auditor')
++        expect(activity?.detail).toBe('Codebase Auditor · Editing StatusBar.tsx')
++        expect(activity?.activeToolCount).toBe(1)
++    })
++
++    it('falls back to Thinking, Writing response, or Working when no tools are running', () => {
++        expect(deriveLiveChatActivity([{ kind: 'agent-reasoning', id: 'r1', localId: null, createdAt: 1, text: 'plan' }], true)?.label).toBe('Thinking')
++        expect(deriveLiveChatActivity([{ kind: 'agent-text', id: 'a1', localId: null, createdAt: 1, text: 'hi' }], true)?.label).toBe('Writing response')
++        expect(deriveLiveChatActivity([{ kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text: 'go' }], true)?.label).toBe('Working')
++        expect(deriveLiveChatActivity([], false)).toBeNull()
++    })
++})
+diff --git a/web/src/chat/liveActivity.ts b/web/src/chat/liveActivity.ts
+new file mode 100644
+index 0000000..beeb91c
+--- /dev/null
++++ b/web/src/chat/liveActivity.ts
+@@ -0,0 +1,201 @@
++import { isObject } from '@hapi/protocol'
++import type { ChatBlock, ToolCallBlock } from '@/chat/types'
++import { isSubagentToolName } from '@/chat/subagentTool'
++import { getCodexAgentSummary } from '@/components/ToolCard/codexAgents'
++import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
++
++export type RunningToolActivity = {
++    id: string
++    name: string
++    label: string
++    detail: string
++    startedAt: number
++    isSubagent: boolean
++    awaitingPermission: boolean
++}
++
++export type LiveChatActivity = {
++    label: string
++    detail: string | null
++    runningTools: RunningToolActivity[]
++    activeToolCount: number
++}
++
++export function formatElapsedDuration(ms: number): string {
++    const totalSeconds = Math.max(0, Math.floor(ms / 1000))
++    if (totalSeconds < 60) return `${totalSeconds}s`
++    const minutes = Math.floor(totalSeconds / 60)
++    const seconds = totalSeconds % 60
++    if (minutes < 60) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
++    const hours = Math.floor(minutes / 60)
++    const remMinutes = minutes % 60
++    return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`
++}
++
++function basenameOf(filePath: string): string {
++    const trimmed = filePath.replace(/[\\/]+$/, '')
++    const parts = trimmed.split(/[\\/]/)
++    return parts[parts.length - 1] || trimmed
++}
++
++function firstCommandLine(input: unknown): string | null {
++    const raw = getInputStringAny(input, ['command', 'cmd', 'CommandLine'])
++    if (raw) return raw.replace(/\s+/g, ' ').trim()
++    if (isObject(input) && Array.isArray(input.command)) {
++        const joined = input.command.filter((part): part is string => typeof part === 'string').join(' ').trim()
++        return joined || null
++    }
++    return null
++}
++
++function summarizeTool(block: ToolCallBlock): { label: string; detail: string; isSubagent: boolean } {
++    const { name, input, description, nativeTitle } = block.tool
++    const isSubagent = name === 'CodexAgent' || isSubagentToolName(name)
++    if (isSubagent) {
++        const title = getCodexAgentSummary(input)
++            ?? getInputStringAny(input, ['description', 'summary', 'title', 'Role', 'name', 'subagent_type', 'agent_type', 'prompt'])
++            ?? 'subagent'
++        const clean = title.replace(/\s+/g, ' ').trim()
++        return {
++            label: `Subagent: ${truncate(clean, 28)}`,
++            detail: clean,
++            isSubagent: true,
++        }
++    }
++
++    if (name === 'Bash' || name === 'Shell' || name === 'run_command') {
++        const cmd = firstCommandLine(input) ?? description?.trim() ?? nativeTitle?.trim()
++        if (cmd) {
++            return {
++                label: `Running ${truncate(cmd, 30)}`,
++                detail: cmd,
++                isSubagent: false,
++            }
++        }
++        return { label: 'Running command', detail: 'Running command', isSubagent: false }
++    }
++
++    if (name === 'Read' || name === 'view_file' || name === 'read_file') {
++        const file = getInputStringAny(input, ['file_path', 'path', 'AbsolutePath', 'Path'])
++        if (file) return { label: `Reading ${truncate(basenameOf(file), 28)}`, detail: file, isSubagent: false }
++        return { label: 'Reading file', detail: 'Reading file', isSubagent: false }
++    }
++
++    if (name === 'Edit' || name === 'MultiEdit' || name === 'edit_file' || name === 'replace_file_content') {
++        const file = getInputStringAny(input, ['file_path', 'path', 'TargetFile', 'Path'])
++        if (file) return { label: `Editing ${truncate(basenameOf(file), 28)}`, detail: file, isSubagent: false }
++        return { label: 'Editing file', detail: 'Editing file', isSubagent: false }
++    }
++
++    if (name === 'Write' || name === 'write_file' || name === 'write_to_file') {
++        const file = getInputStringAny(input, ['file_path', 'path', 'TargetFile', 'Path'])
++        if (file) return { label: `Writing ${truncate(basenameOf(file), 28)}`, detail: file, isSubagent: false }
++        return { label: 'Writing file', detail: 'Writing file', isSubagent: false }
++    }
++
++    if (name === 'Grep' || name === 'Glob' || name === 'LS' || name === 'grep_search' || name === 'find_by_name' || name === 'list_dir') {
++        const target = getInputStringAny(input, ['pattern', 'query', 'Query', 'path'])
++        if (target) return { label: `Searching ${truncate(target.replace(/\s+/g, ' ').trim(), 26)}`, detail: target, isSubagent: false }
++        return { label: 'Searching files', detail: 'Searching files', isSubagent: false }
++    }
++
++    if (name === 'WebSearch' || name === 'search_web') {
++        const query = getInputStringAny(input, ['query', 'Query'])
++        return {
++            label: query ? `Searching web: ${truncate(query, 24)}` : 'Searching web',
++            detail: query ?? 'Searching web',
++            isSubagent: false,
++        }
++    }
++
++    if (name === 'WebFetch' || name === 'read_url_content') {
++        const url = getInputStringAny(input, ['url', 'Url'])
++        return {
++            label: 'Fetching URL',
++            detail: url ?? 'Fetching URL',
++            isSubagent: false,
++        }
++    }
++
++    const fallback = (description ?? nativeTitle ?? name).replace(/\s+/g, ' ').trim()
++    return {
++        label: truncate(fallback || 'Working', 32),
++        detail: fallback || name,
++        isSubagent: false,
++    }
++}
++
++function collectRunningTools(blocks: readonly ChatBlock[]): RunningToolActivity[] {
++    const running: RunningToolActivity[] = []
++    const visit = (items: readonly ChatBlock[]) => {
++        for (const block of items) {
++            if (block.kind !== 'tool-call') continue
++            const isActive = block.tool.state === 'running' || block.tool.state === 'pending'
++            const awaitingPermission = block.tool.permission?.status === 'pending'
++            if (isActive || awaitingPermission) {
++                const summary = summarizeTool(block)
++                // If a running subagent has a running child tool, surface the child detail alongside it.
++                const activeChild = summary.isSubagent
++                    ? [...block.children].reverse().find(
++                        (child): child is ToolCallBlock =>
++                            child.kind === 'tool-call' && (child.tool.state === 'running' || child.tool.state === 'pending')
++                    )
++                    : undefined
++                const childSummary = activeChild ? summarizeTool(activeChild) : null
++                running.push({
++                    id: block.tool.id,
++                    name: block.tool.name,
++                    label: awaitingPermission ? `Waiting for approval` : summary.label,
++                    detail: childSummary ? `${summary.detail} · ${childSummary.label}` : summary.detail,
++                    startedAt: block.tool.startedAt ?? block.createdAt,
++                    isSubagent: summary.isSubagent,
++                    awaitingPermission,
++                })
++            }
++            // Don't double-count child tools of a running subagent at top level;
++            // still inspect completed/non-active parents in case of nested work.
++            if (!isActive && block.children.length > 0) {
++                visit(block.children)
++            }
++        }
++    }
++    visit(blocks)
++    return running
++}
++
++/**
++ * Derives a concrete, real-time work phase for the status bar and activity panel
++ * from the active turn's blocks instead of opaque placeholder text.
++ */
++export function deriveLiveChatActivity(
++    blocks: readonly ChatBlock[],
++    thinking: boolean
++): LiveChatActivity | null {
++    const runningTools = collectRunningTools(blocks)
++    if (runningTools.length > 0) {
++        const pendingApproval = runningTools.find((tool) => tool.awaitingPermission)
++        const primary = pendingApproval ?? runningTools[runningTools.length - 1]!
++        const extra = runningTools.length > 1 ? ` (+${runningTools.length - 1})` : ''
++        return {
++            label: `${primary.label}${extra}`,
++            detail: primary.detail,
++            runningTools,
++            activeToolCount: runningTools.length,
++        }
++    }
++
++    if (!thinking) return null
++
++    for (let i = blocks.length - 1; i >= 0; i--) {
++        const block = blocks[i]!
++        if (block.kind === 'user-text') break
++        if (block.kind === 'agent-reasoning') {
++            return { label: 'Thinking', detail: 'Reasoning through next steps', runningTools: [], activeToolCount: 0 }
++        }
++        if (block.kind === 'agent-text') {
++            return { label: 'Writing response', detail: 'Streaming assistant response', runningTools: [], activeToolCount: 0 }
++        }
++    }
++
++    return { label: 'Working', detail: 'Working on turn', runningTools: [], activeToolCount: 0 }
++}
+diff --git a/web/src/chat/subagentTool.ts b/web/src/chat/subagentTool.ts
+index b1ad68a..58227df 100644
+--- a/web/src/chat/subagentTool.ts
++++ b/web/src/chat/subagentTool.ts
+@@ -10,5 +10,11 @@
+  * Keeping both ensures sessions recorded under either name continue to work.
+  */
+ export function isSubagentToolName(name: string): boolean {
+-    return name === 'Task' || name === 'Agent' || name.startsWith('Agent:') || name.startsWith('Task:')
++    return name === 'Task'
++        || name === 'Agent'
++        || name.startsWith('Agent:')
++        || name.startsWith('Task:')
++        || name === 'invoke_subagent'
++        || name === 'Invoke subagent'
++        || name === 'InvokeSubagent'
+ }
+diff --git a/web/src/components/AssistantChat/HappyComposer.tsx b/web/src/components/AssistantChat/HappyComposer.tsx
+index b828697..93e6d8f 100644
+--- a/web/src/components/AssistantChat/HappyComposer.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.tsx
+@@ -310,6 +310,10 @@ export function HappyComposer(props: {
+     backgroundTaskCount?: number
+     /** Shared activity verdict for the status line. */
+     activity?: import('@hapi/protocol/sessionActivity').SessionActivity
++    /** Real-time active work phase derived from the current turn's blocks. */
++    liveActivity?: { label: string; detail?: string | null } | null
++    /** Epoch ms when the current thinking turn started, for a live elapsed counter. */
++    activeTurnStartedAt?: number | null
+     contextSize?: number
+     contextCacheRead?: number
+     contextWindow?: number | null
+@@ -421,6 +425,8 @@ export function HappyComposer(props: {
+         agentState,
+         backgroundTaskCount,
+         activity,
++        liveActivity,
++        activeTurnStartedAt,
+         contextSize,
+         contextCacheRead,
+         contextWindow,
+@@ -2220,6 +2226,8 @@ export function HappyComposer(props: {
+                         agentState={agentState}
+                         backgroundTaskCount={backgroundTaskCount}
+                         activity={activity}
++                        liveActivity={liveActivity}
++                        activeTurnStartedAt={activeTurnStartedAt}
+                         contextSize={contextSize}
+                         contextCacheRead={contextCacheRead}
+                         contextWindow={contextWindow}
+diff --git a/web/src/components/AssistantChat/StatusBar.popover.test.tsx b/web/src/components/AssistantChat/StatusBar.popover.test.tsx
+index 3eee2e3..2c7ea6c 100644
+--- a/web/src/components/AssistantChat/StatusBar.popover.test.tsx
++++ b/web/src/components/AssistantChat/StatusBar.popover.test.tsx
+@@ -268,3 +268,13 @@ it('uses a content-width translucent status surface without adding a taller row'
+     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+     expect(screen.queryByText(/Active runtime context:/)).not.toBeInTheDocument()
+ })
++
++it('shows concrete live work phase and elapsed turn timer when active turn details are provided', () => {
++    const startedAt = Date.now() - 84_000
++    render(<I18nProvider><StatusBar compact active thinking agentState={null}
++        liveActivity={{ label: 'Running pytest', detail: 'pytest -q tests/' }}
++        activeTurnStartedAt={startedAt} /></I18nProvider>)
++    const label = screen.getByText('Running pytest…')
++    expect(label).toHaveAttribute('title', 'pytest -q tests/')
++    expect(screen.getByTestId('turn-elapsed')).toHaveTextContent(/^1m 2[45]s$/)
++})
+diff --git a/web/src/components/AssistantChat/StatusBar.tsx b/web/src/components/AssistantChat/StatusBar.tsx
+index f1e42f5..e9038fd 100644
+--- a/web/src/components/AssistantChat/StatusBar.tsx
++++ b/web/src/components/AssistantChat/StatusBar.tsx
+@@ -7,10 +7,11 @@ import {
+ } from '@hapi/protocol'
+ import type { PermissionModeTone } from '@hapi/protocol'
+ import * as Popover from '@radix-ui/react-popover'
+-import { useMemo } from 'react'
++import { useEffect, useMemo, useState } from 'react'
+ import type { AgentState, CodexCollaborationMode, PermissionMode } from '@/types/api'
+ import type { ConversationStatus } from '@/realtime/types'
+ import { getContextBudgetTokens } from '@/chat/modelConfig'
++import { formatElapsedDuration } from '@/chat/liveActivity'
+ import {
+     formatReasoningLabel,
+     formatCompactReasoningLabel,
+@@ -57,8 +58,9 @@ function getConnectionStatus(
+     agentState: AgentState | null | undefined,
+     voiceStatus: ConversationStatus | undefined,
+     activity: SessionActivity,
++    liveActivity: { label: string; detail?: string | null } | null | undefined,
+     t: (key: string) => string
+-): { text: string; color: string; dotColor: string; isPulsing: boolean } {
++): { text: string; title?: string; color: string; dotColor: string; isPulsing: boolean } {
+     const hasPermissions = agentState?.requests && Object.keys(agentState.requests).length > 0
+ 
+     // Voice connecting takes priority
+@@ -90,6 +92,16 @@ function getConnectionStatus(
+     }
+ 
+     if (thinking) {
++        if (liveActivity?.label) {
++            const label = liveActivity.label.endsWith('…') ? liveActivity.label : `${liveActivity.label}…`
++            return {
++                text: label,
++                title: liveActivity.detail ?? liveActivity.label,
++                color: 'text-[#007AFF]',
++                dotColor: 'bg-[#007AFF]',
++                isPulsing: true
++            }
++        }
+         const vibingMessage = VIBING_MESSAGES[Math.floor(Math.random() * VIBING_MESSAGES.length)].toLowerCase() + '…'
+         return {
+             text: vibingMessage,
+@@ -211,6 +223,10 @@ export function StatusBar(props: {
+     backgroundTaskCount?: number
+     /** The chat's shared activity verdict; derived from active/thinking/count when the caller has none. */
+     activity?: SessionActivity
++    /** Real-time active work phase derived from the current turn's blocks. */
++    liveActivity?: { label: string; detail?: string | null } | null
++    /** Epoch ms when the current thinking turn started, for a live elapsed counter. */
++    activeTurnStartedAt?: number | null
+     contextSize?: number
+     contextCacheRead?: number
+     contextWindow?: number | null
+@@ -235,11 +251,21 @@ export function StatusBar(props: {
+     const { preferences: headerMetadata } = useSessionHeaderMetadata()
+     const connectionStatus = useMemo(
+         () => getConnectionStatus(props.active, props.thinking, props.agentState, props.voiceStatus,
+-            props.activity ?? sessionActivity({ active: props.active, thinking: props.thinking, backgroundTaskCount: props.backgroundTaskCount }), t),
++            props.activity ?? sessionActivity({ active: props.active, thinking: props.thinking, backgroundTaskCount: props.backgroundTaskCount }), props.liveActivity, t),
+         // eslint-disable-next-line react-hooks/exhaustive-deps -- the verdict is a fresh object each render; its fields are the inputs
+-        [props.active, props.thinking, props.agentState, props.voiceStatus, props.backgroundTaskCount, props.activity?.label, props.activity?.inferring, props.activity?.state, t]
++        [props.active, props.thinking, props.agentState, props.voiceStatus, props.backgroundTaskCount, props.activity?.label, props.activity?.inferring, props.activity?.state, props.liveActivity?.label, props.liveActivity?.detail, t]
+     )
+ 
++    const showTurnElapsed = props.active && props.thinking && typeof props.activeTurnStartedAt === 'number' && props.activeTurnStartedAt > 0
++    const [elapsedNow, setElapsedNow] = useState(() => Date.now())
++    useEffect(() => {
++        if (!showTurnElapsed) return
++        setElapsedNow(Date.now())
++        const timer = setInterval(() => setElapsedNow(Date.now()), 1000)
++        return () => clearInterval(timer)
++    }, [showTurnElapsed, props.activeTurnStartedAt])
++    const turnElapsedLabel = showTurnElapsed ? formatElapsedDuration(elapsedNow - props.activeTurnStartedAt!) : null
++
+     const contextHeuristicModel = props.contextModel ?? props.model
+     const contextWarning = useMemo(
+         () => {
+@@ -315,10 +341,15 @@ export function StatusBar(props: {
+                     <span
+                         className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
+                     />
+-                    <span className={`whitespace-nowrap text-xs ${connectionStatus.color}`}>
++                    <span title={connectionStatus.title} className={`whitespace-nowrap text-xs ${connectionStatus.color}`}>
+                         {connectionStatus.text}
+                     </span>
+                 </div>
++                {turnElapsedLabel ? (
++                    <span data-testid="turn-elapsed" className="shrink-0 whitespace-nowrap text-[10px] leading-4 tabular-nums text-[var(--app-hint)]">
++                        {turnElapsedLabel}
++                    </span>
++                ) : null}
+                 {contextUsageLabel ? (
+                     <Popover.Root>
+                         <Popover.Trigger asChild>
+diff --git a/web/src/components/SessionActivityPanel.test.tsx b/web/src/components/SessionActivityPanel.test.tsx
+index bc3e0a3..5b33249 100644
+--- a/web/src/components/SessionActivityPanel.test.tsx
++++ b/web/src/components/SessionActivityPanel.test.tsx
+@@ -155,4 +155,32 @@ describe('idle helper processes', () => {
+         fireEvent.click(screen.getByRole('button', { name: /Activity.*· Stopped$/ }))
+         expect(screen.getByText('Stopped by you; any new message continues it. 3 tasks/processes it started may still be running.')).toBeInTheDocument()
+     })
++    it('shows currently running tools, turn elapsed duration, and last failure evidence inside Activity', () => {
++        const runningTool: ToolCallBlock = {
++            kind: 'tool-call', id: 'run-1', localId: null, createdAt: Date.now() - 12_000, children: [],
++            tool: {
++                id: 'run-1', name: 'Bash', state: 'running', input: { command: 'cargo test' },
++                createdAt: Date.now() - 12_000, startedAt: Date.now() - 12_000, completedAt: null,
++                execStartedAt: null, execCompletedAt: null, description: null
++            }
++        }
++        const client = new QueryClient()
++        const view = render(<QueryClientProvider client={client}><I18nProvider><SessionActivityPanel
++            api={{} as ApiClient} sessionId="s" blocks={[runningTool]} messages={[]} metadata={null}
++            active thinking count={0} status={null} activeTurnStartedAt={Date.now() - 65_000}
++            viewedSubagentId={null} onViewSubagent={() => {}} viewedBackgroundId={null} onViewBackground={() => {}}
++            hasMore={false} loadingMore={false} onLoadEarlier={() => {}} /></I18nProvider></QueryClientProvider>)
++        fireEvent.click(screen.getByRole('button', { name: /Activity/ }))
++        expect(screen.getByTestId('activity-turn-elapsed')).toHaveTextContent(/Turn 1m/)
++        expect(screen.getByTestId('active-tools-section')).toHaveTextContent('Running cargo test')
++        view.unmount()
++
++        render(<QueryClientProvider client={client}><I18nProvider><SessionActivityPanel
++            api={{} as ApiClient} sessionId="s" blocks={[]} messages={[]} metadata={null}
++            active thinking={false} count={0} status={null} lastFailure={{ kind: 'failed', message: 'agy timed out', at: Date.now() }}
++            viewedSubagentId={null} onViewSubagent={() => {}} viewedBackgroundId={null} onViewBackground={() => {}}
++            hasMore={false} loadingMore={false} onLoadEarlier={() => {}} /></I18nProvider></QueryClientProvider>)
++        fireEvent.click(screen.getByRole('button', { name: /Activity/ }))
++        expect(screen.getByTestId('activity-last-failure')).toHaveTextContent('agy timed out')
++    })
+ })
+diff --git a/web/src/components/SessionActivityPanel.tsx b/web/src/components/SessionActivityPanel.tsx
+index 3a97236..5347b2c 100644
+--- a/web/src/components/SessionActivityPanel.tsx
++++ b/web/src/components/SessionActivityPanel.tsx
+@@ -2,11 +2,12 @@ import { oversightEvidence } from '@/lib/sessionEvidence'
+ import { activityTextClass, sessionActivity, type SessionActivity } from '@/lib/sessionActivity'
+ import type { ManagedSession } from '@/api/client'
+ import type { BackgroundProcess } from '@hapi/protocol/types'
+-import { useMemo, useState } from 'react'
++import { useEffect, useMemo, useState } from 'react'
+ import type { ApiClient } from '@/api/client'
+ import type { ChatBlock, NormalizedMessage } from '@/chat/types'
+-import type { SessionMetadataSummary } from '@/types/api'
++import type { Session, SessionMetadataSummary } from '@/types/api'
+ import type { SessionStatusData } from '@/chat/sessionStatus'
++import { deriveLiveChatActivity, formatElapsedDuration } from '@/chat/liveActivity'
+ import { collectBackgroundTasks } from '@/chat/backgroundTaskViews'
+ import { BackgroundTasksPanel } from './BackgroundTasksPanel'
+ import { SubagentsPanel, collectSubagents } from './SubagentsPanel'
+@@ -20,6 +21,8 @@ export function SessionActivityPanel(props: {
+     processes?: readonly BackgroundProcess[];
+     /** The chat's shared activity verdict; derived from the props above when the caller has none. */
+     activity?: SessionActivity;
++    activeTurnStartedAt?: number | null;
++    lastFailure?: Session['lastFailure'];
+     metadata: SessionMetadataSummary | null; active: boolean; thinking: boolean; count?: number; status: SessionStatusData | null;
+     viewedSubagentId: string | null; onViewSubagent: (id: string | null) => void;
+     viewedBackgroundId: string | null; onViewBackground: (id: string | null) => void;
+@@ -27,6 +30,15 @@ export function SessionActivityPanel(props: {
+ }) {
+     const [expanded, setExpanded] = useState(false)
+     const agents = useMemo(() => collectSubagents(props.blocks), [props.blocks])
++    const liveActivity = useMemo(() => deriveLiveChatActivity(props.blocks, props.thinking), [props.blocks, props.thinking])
++    const runningTools = props.active ? (liveActivity?.runningTools ?? []) : []
++    const [clockNow, setClockNow] = useState(() => Date.now())
++    useEffect(() => {
++        if (!expanded || (!props.thinking && runningTools.length === 0)) return
++        setClockNow(Date.now())
++        const timer = setInterval(() => setClockNow(Date.now()), 1000)
++        return () => clearInterval(timer)
++    }, [expanded, props.thinking, runningTools.length])
+     // Idle helpers are listed on their own and never enter a count.
+     const helpers = useMemo(() => (props.processes ?? []).filter(process => process.idle === true), [props.processes])
+     const counted = useMemo(() => (props.processes ?? []).filter(process => process.idle !== true), [props.processes])
+@@ -44,7 +56,8 @@ export function SessionActivityPanel(props: {
+         && (nativeSnapshot!.checkedAt > Date.now() + 1000 || Date.now() - nativeSnapshot!.checkedAt > 45_000)
+     const oversight = oversightEvidence(props.management ?? (props.managed ? { role: 'worker' } : undefined))
+     const todos = props.status?.tasks ?? []
+-    const hasHistory = verified > 0 || helpers.length > 0 || agents.length > 0 || tasks.length > 0 || todos.length > 0 || Boolean(props.status?.goal)
++    const showFailure = Boolean(props.lastFailure && !props.thinking)
++    const hasHistory = verified > 0 || helpers.length > 0 || agents.length > 0 || tasks.length > 0 || todos.length > 0 || Boolean(props.status?.goal) || runningTools.length > 0 || showFailure
+     return <ChatHeaderPopover label={`Activity · ${oversight.label + ' · '}${state}${nativeUnconfirmed ? ' · Background status unconfirmed' : ''}`} title="Activity"
+         open={expanded} onOpenChange={setExpanded}
+         icon={<svg aria-hidden="true" viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>}
+@@ -53,9 +66,25 @@ export function SessionActivityPanel(props: {
+             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--app-hint)]">
+                 <span className="shrink-0 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-600 dark:text-violet-300">{oversight.label}</span>
+                 <span data-activity-state={activity.state} className={activityTextClass(activity)}>{state}</span>
++                {props.active && props.thinking && typeof props.activeTurnStartedAt === 'number' && props.activeTurnStartedAt > 0 ? (
++                    <span data-testid="activity-turn-elapsed" className="ml-auto tabular-nums text-[11px] text-[var(--app-hint)]">
++                        Turn {formatElapsedDuration(clockNow - props.activeTurnStartedAt)}
++                    </span>
++                ) : null}
+             </div>
+             <p className="text-xs text-[var(--app-hint)]">{activity.detail}</p>
+             <p className="text-xs text-[var(--app-hint)]">{oversight.description}</p>
++            {runningTools.length > 0 ? <div data-testid="active-tools-section">
++                <h3 className="mb-1 text-xs font-medium text-[var(--app-hint)]">Active now · {runningTools.length}</h3>
++                <ul className="space-y-1">{runningTools.map(tool => <li key={tool.id} className="flex min-w-0 items-center gap-2 rounded-lg bg-[var(--app-secondary-bg)] px-2 py-1.5 text-xs">
++                    <span className="min-w-0 flex-1 truncate text-[var(--app-fg)]" title={tool.detail}>{tool.label}</span>
++                    <span className="shrink-0 tabular-nums text-[var(--app-hint)]">{formatElapsedDuration(clockNow - tool.startedAt)}</span>
++                </li>)}</ul>
++            </div> : null}
++            {showFailure && props.lastFailure ? <div data-testid="activity-last-failure" className="rounded-lg border border-[var(--app-badge-error-text)]/25 bg-[var(--app-subtle-bg)] px-2.5 py-2 text-xs">
++                <div className="font-medium text-[var(--app-badge-error-text)]">{props.lastFailure.kind === 'capacity' ? 'Capacity or usage limit' : 'Last turn error'}</div>
++                <p className="mt-0.5 whitespace-pre-wrap break-words text-[var(--app-hint)]">{props.lastFailure.message}</p>
++            </div> : null}
+             {props.active && !props.thinking && (runningTasks > 0 || runningAgents > 0) ? <p className="text-xs text-[var(--app-hint)]">The agent's turn has finished. Runtime counts may lag task completion; individual records show the available evidence.</p> : null}
+             {props.status?.goal ? <div><h3 className="mb-1 text-xs font-medium text-[var(--app-hint)]">Saved goal · {props.status.goal.status}</h3><p className="break-words text-sm">{props.status.goal.objective}</p><p className="mt-1 text-xs text-[var(--app-hint)]">Saved goal state, separate from current activity and later requests.</p></div> : null}
+             {todos.length ? <div><h3 className="mb-1 text-xs font-medium text-[var(--app-hint)]">Checklist · {todos.filter(task => task.status === 'completed').length}/{todos.length}</h3>
+diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+index 30f36dc..7444a3f 100644
+--- a/web/src/components/SessionChat.tsx
++++ b/web/src/components/SessionChat.tsx
+@@ -104,6 +104,7 @@ import { SessionActivityPanel } from '@/components/SessionActivityPanel'
+ import { CursorMigrationBanner } from '@/components/CursorMigrationBanner'
+ import { TeamPanel } from '@/components/TeamPanel'
+ import { buildSessionStatusData } from '@/chat/sessionStatus'
++import { deriveLiveChatActivity } from '@/chat/liveActivity'
+ import { usePlatform } from '@/hooks/usePlatform'
+ import { useSessionActions } from '@/hooks/mutations/useSessionActions'
+ import { useCodexModels } from '@/hooks/queries/useCodexModels'
+@@ -1510,6 +1511,10 @@ function SessionChatInner(props: SessionChatProps) {
+             normalizedMessages
+         ]
+     )
++    const liveActivity = useMemo(
++        () => deriveLiveChatActivity(reconciled.blocks, Boolean(props.session.thinking)),
++        [reconciled.blocks, props.session.thinking]
++    )
+     const hasRunningChildAgent = useMemo(
+         () => hasAbortableAgentRun(reduced.blocks),
+         [reduced.blocks]
+@@ -2021,6 +2026,7 @@ function SessionChatInner(props: SessionChatProps) {
+                         api={props.api} sessionId={props.session.id} blocks={reconciled.blocks} messages={normalizedMessages}
+                         metadata={props.session.metadata} active={props.session.active} thinking={Boolean(props.session.thinking)} managed={Boolean(managedSessions[props.session.id])} management={managedSessions[props.session.id]}
+                         count={props.session.backgroundTaskCount} processes={props.session.backgroundProcesses} status={sessionStatus} activity={sessionWork}
++                        activeTurnStartedAt={props.session.activeTurnStartedAt} lastFailure={props.session.lastFailure}
+                         viewedSubagentId={viewedSubagentId} onViewSubagent={setViewedSubagentId}
+                         viewedBackgroundId={viewedBackgroundId} onViewBackground={setViewedBackgroundId}
+                         hasMore={props.hasMoreMessages} loadingMore={props.isLoadingMoreMessages} onLoadEarlier={() => { void props.onLoadMore() }}
+@@ -2282,6 +2288,8 @@ function SessionChatInner(props: SessionChatProps) {
+                         agentState={props.session.agentState}
+                         backgroundTaskCount={props.session.backgroundTaskCount}
+                         activity={sessionWork}
++                        liveActivity={liveActivity}
++                        activeTurnStartedAt={props.session.activeTurnStartedAt}
+                         contextSize={effectiveContextSize}
+                         contextCacheRead={reduced.latestUsage?.cacheRead}
+                         contextWindow={effectiveContextWindow}
+diff --git a/web/src/components/SessionFailureBanner.test.tsx b/web/src/components/SessionFailureBanner.test.tsx
+index 685ea96..42d4516 100644
+--- a/web/src/components/SessionFailureBanner.test.tsx
++++ b/web/src/components/SessionFailureBanner.test.tsx
+@@ -18,8 +18,9 @@ describe('failure banner', () => {
+         expect(screen.getByRole('status')).not.toHaveAttribute('open')
+     })
+     it('shows other terminal failures without capacity wording', () => {
+-        show({ ...failed, lastFailure: { ...failed.lastFailure!, kind: 'failed', message: 'Process exited unexpectedly' } })
++        show({ ...failed, lastFailure: { ...failed.lastFailure!, kind: 'failed', message: 'Process exited unexpectedly\nstack trace' } })
+         expect(screen.getByText('Last turn failed')).toBeInTheDocument()
++        expect(screen.getByText('— Process exited unexpectedly')).toBeInTheDocument()
+     })
+     it('is hidden during actual inference, after success, and during manual Stop', () => {
+         const view = show({ ...failed, thinking: true }); expect(screen.queryByRole('status')).toBeNull(); view.unmount()
+diff --git a/web/src/components/SessionFailureBanner.tsx b/web/src/components/SessionFailureBanner.tsx
+index aeca4ea..3ca8b2f 100644
+--- a/web/src/components/SessionFailureBanner.tsx
++++ b/web/src/components/SessionFailureBanner.tsx
+@@ -8,8 +8,16 @@ export function SessionFailureBanner({ api, session }: { api: ApiClient | null;
+     const pause = useQuery({ queryKey: ['manual-pause', session.id], queryFn: () => api!.getManualPause(session.id), enabled: Boolean(api?.getManualPause && session.lastFailure && !session.thinking), staleTime: 2000, retry: false })
+     const label = sessionFailureLabel({ ...session, manualPausedAt: pause.data?.pausedAt })
+     if (!label) return null
++    const heading = label === 'Capacity' ? 'Last turn blocked: capacity or usage limit' : 'Last turn failed'
++    const message = session.lastFailure?.message?.trim() ?? ''
++    const preview = message ? message.split(/\r?\n/, 1)[0]!.trim() : ''
++    const failureAt = session.lastFailure?.at ? new Date(session.lastFailure.at).toLocaleTimeString() : null
+     return <details className="shrink-0 border-b border-[var(--app-badge-error-text)]/20 bg-[var(--app-subtle-bg)] px-3 py-1.5 text-xs" role="status">
+-        <summary className="cursor-pointer text-[var(--app-badge-error-text)]">{label === 'Capacity' ? 'Last turn blocked: capacity or usage limit' : 'Last turn failed'}</summary>
++        <summary className="flex cursor-pointer items-baseline gap-2 text-[var(--app-badge-error-text)]">
++            <span className="shrink-0 font-medium">{heading}</span>
++            {preview ? <span className="min-w-0 flex-1 truncate font-normal text-[var(--app-hint)]">— {preview}</span> : null}
++            {failureAt ? <span className="shrink-0 tabular-nums text-[10px] text-[var(--app-hint)]">{failureAt}</span> : null}
++        </summary>
+         <p className="mt-1 whitespace-pre-wrap break-words text-[var(--app-hint)]">{session.lastFailure?.message}</p>
+     </details>
+ }
