@@ -1,0 +1,146 @@
+diff --git a/cli/src/agy/runAgy.ts b/cli/src/agy/runAgy.ts
+index b8170fd..2a41364 100644
+--- a/cli/src/agy/runAgy.ts
++++ b/cli/src/agy/runAgy.ts
+@@ -64,7 +64,7 @@ export async function runAgy(opts: {
+         effort: mode.effort,
+     }));
+ 
+-    let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'request-review';
++    let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'always-proceed';
+     let sessionModel: SessionModel = initialModel;
+     let sessionEffort: SessionEffort | undefined = opts.effort ?? undefined;
+ 
+diff --git a/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx b/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
+index 8c87613..b17744e 100644
+--- a/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
+@@ -584,6 +584,11 @@ describe('compact chat model menu', () => {
+         fireEvent.change(screen.getByRole('combobox', { name: 'Model' }), { target: { value: 'gemini-4-carbon' } })
+         expect(onModelChange).toHaveBeenLastCalledWith('gemini-4-carbon-high')
+     })
++    it('defaults Antigravity composer permissions to Always Proceed when unset', () => {
++        const onPermissionModeChange = vi.fn()
++        renderComposer('agy', { compactModelControls: true, permissionMode: undefined, onPermissionModeChange })
++        expect(screen.getByRole('button', { name: 'Permissions: Always Proceed' })).toBeInTheDocument()
++    })
+     it('edits both values from a popover next to send on mobile', () => {
+         runtime.narrowViewport = true
+         const onModelChange = vi.fn()
+diff --git a/web/src/components/AssistantChat/HappyComposer.tsx b/web/src/components/AssistantChat/HappyComposer.tsx
+index 9c46e2a..b828697 100644
+--- a/web/src/components/AssistantChat/HappyComposer.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.tsx
+@@ -467,7 +467,7 @@ export function HappyComposer(props: {
+     } = props
+ 
+     // Use ?? so missing values fall back to default (destructuring defaults only handle undefined)
+-    const permissionMode = rawPermissionMode ?? 'default'
++    const permissionMode = rawPermissionMode ?? (agentFlavor === 'agy' ? 'always-proceed' : 'default')
+     const collaborationMode = rawCollaborationMode ?? 'default'
+     const copilotAgentMode = rawCopilotAgentMode ?? 'interactive'
+     const model = rawModel ?? null
+diff --git a/web/src/components/NewSession/PermissionField.test.tsx b/web/src/components/NewSession/PermissionField.test.tsx
+index 1ec60ec..36c39e4 100644
+--- a/web/src/components/NewSession/PermissionField.test.tsx
++++ b/web/src/components/NewSession/PermissionField.test.tsx
+@@ -60,9 +60,14 @@ describe('PermissionField', () => {
+         expect(screen.getByText(/applies native Yolo mode/i)).toBeInTheDocument()
+     })
+ 
+-    it('maps agy YOLO to its native always-proceed mode', () => {
+-        renderField({ agent: 'agy' })
+-        expect(screen.getByText(/applies native Always Proceed mode/i)).toBeInTheDocument()
++    it('renders Antigravity permission modes as a native select', () => {
++        const onChange = vi.fn()
++        renderField({ agent: 'agy', nativeValue: 'always-proceed', onNativeChange: onChange })
++        expect(screen.getByRole('combobox')).toHaveValue('always-proceed')
++        expect(screen.getAllByRole('option').map(option => (option as HTMLOptionElement).value))
++            .toEqual(['request-review', 'always-proceed'])
++        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'request-review' } })
++        expect(onChange).toHaveBeenCalledWith('request-review')
+     })
+ 
+     it('reports Pi permission as managed instead of offering a silent YOLO toggle', () => {
+diff --git a/web/src/components/NewSession/index.test.tsx b/web/src/components/NewSession/index.test.tsx
+index d0c0390..4ee190a 100644
+--- a/web/src/components/NewSession/index.test.tsx
++++ b/web/src/components/NewSession/index.test.tsx
+@@ -877,8 +877,9 @@ describe('NewSession launch preferences', () => {
+         fireEvent.click(screen.getByTestId('agy-model'))
+         fireEvent.click(screen.getByTestId('create'))
+         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
+-        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'agy', model: 'gemini-3.6-flash-low' }))
++        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'agy', model: 'gemini-3.6-flash-low', permissionMode: 'always-proceed' }))
+         expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.6-flash-low')
++        expect(loadPreferredLaunchSettings('machine-1', 'agy')?.permissionMode).toBe('always-proceed')
+     })
+ 
+     it('does not overwrite AGY model preference after a failed launch', async () => {
+diff --git a/web/src/components/NewSession/index.tsx b/web/src/components/NewSession/index.tsx
+index d5c9146..08f9308 100644
+--- a/web/src/components/NewSession/index.tsx
++++ b/web/src/components/NewSession/index.tsx
+@@ -890,7 +890,7 @@ export function NewSession(props: {
+         setEffort(preferred.effort)
+         setModelReasoningEffort(preferred.modelReasoningEffort)
+         if (usesSharedPermissionMode) {
+-            setNativePermissionMode(preferred.permissionMode ?? 'default')
++            setNativePermissionMode(preferred.permissionMode ?? (agent === 'agy' ? 'always-proceed' : 'default'))
+         }
+         setOpencodeSelectedModel(
+             agent === 'opencode' && preferred.model !== 'auto' ? preferred.model : null
+diff --git a/web/src/components/NewSession/preferences.test.ts b/web/src/components/NewSession/preferences.test.ts
+index bf592a0..7791971 100644
+--- a/web/src/components/NewSession/preferences.test.ts
++++ b/web/src/components/NewSession/preferences.test.ts
+@@ -227,6 +227,17 @@ describe('NewSession preferences', () => {
+         expect(resolvePreferredLaunchSettings(agent, preferred).permissionMode).toBe(permissionMode)
+     })
+ 
++    it('defaults Antigravity launch permission mode to always-proceed and preserves explicit request-review', () => {
++        expect(resolvePreferredLaunchSettings('agy', null).permissionMode).toBe('always-proceed')
++        expect(resolvePreferredLaunchSettings('agy', {
++            model: 'auto',
++            cursorSelectedBase: 'auto',
++            effort: 'auto',
++            modelReasoningEffort: 'default',
++            permissionMode: 'request-review'
++        }).permissionMode).toBe('request-review')
++    })
++
+     it('drops an OpenCode reasoning value that is not offered at launch', () => {
+         expect(resolvePreferredLaunchSettings('opencode', {
+             model: 'provider/model',
+diff --git a/web/src/components/NewSession/preferences.ts b/web/src/components/NewSession/preferences.ts
+index 1d308ff..f2935e1 100644
+--- a/web/src/components/NewSession/preferences.ts
++++ b/web/src/components/NewSession/preferences.ts
+@@ -160,12 +160,13 @@ export function resolvePreferredLaunchSettings(
+     const legacyYoloBridgeMode = preferredPermissionMode === undefined && legacyYolo && LEGACY_YOLO_BRIDGE_AGENTS.includes(agent)
+         ? resolveHapiYoloPermissionMode(agent)
+         : null
++    const defaultPermissionMode = agent === 'agy' ? 'always-proceed' : 'default'
+     const permissionMode = usesSharedPermissionMode
+         ? preferredPermissionMode && availablePermissionModes.includes(preferredPermissionMode)
+             ? preferredPermissionMode
+             : legacyYoloBridgeMode && availablePermissionModes.includes(legacyYoloBridgeMode)
+                 ? legacyYoloBridgeMode
+-                : 'default'
++                : defaultPermissionMode
+         : undefined
+ 
+     return {
+diff --git a/web/src/lib/codexFamilyPermissionAgents.ts b/web/src/lib/codexFamilyPermissionAgents.ts
+index 1b5b505..f047e64 100644
+--- a/web/src/lib/codexFamilyPermissionAgents.ts
++++ b/web/src/lib/codexFamilyPermissionAgents.ts
+@@ -27,7 +27,7 @@ export function usesCodexFamilyPermissionModes(
+  * through the same native select.
+  */
+ export function usesNativePermissionSelect(flavor: string | null | undefined): boolean {
+-    return flavor === 'claude' || flavor === 'grok' || usesCodexFamilyPermissionModes(flavor)
++    return flavor === 'claude' || flavor === 'grok' || flavor === 'agy' || usesCodexFamilyPermissionModes(flavor)
+ }
+ 
+ /**

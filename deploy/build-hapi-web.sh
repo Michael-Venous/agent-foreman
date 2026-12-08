@@ -55,6 +55,7 @@ PATCHES+=(hapi-claude-context-window.patch)
 PATCHES+=(hapi-opencode-personal-context.patch)
 PATCHES+=(hapi-agy-separate-reasoning.patch)
 PATCHES+=(hapi-agy-chat-controls.patch)
+PATCHES+=(hapi-agy-default-always-proceed.patch)
 if [[ ! -d "$SOURCE/.git" ]]; then
     git clone --branch v0.30.7 --depth 1 https://github.com/tiann/hapi.git "$SOURCE"
 fi
