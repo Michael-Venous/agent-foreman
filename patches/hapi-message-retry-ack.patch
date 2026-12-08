@@ -1,0 +1,80 @@
+--- a/hub/src/sync/messageService.ts
++++ b/hub/src/sync/messageService.ts
+@@ -704,7 +704,7 @@
+             return { status: 'retry-unavailable', localId: lookup.localId }
+         }
+ 
+-        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, 500)
++        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, 5_000)
+         if (cancelResult === 'consumed') {
+             const settled = this.recordConsumedAcknowledgement(sessionId, lookup.localId)
+             return settled.status === 'invoked'
+@@ -751,7 +751,7 @@
+         }
+         const room = this.io.of('/cli').to(roomName)
+         const accepted = await new Promise<boolean>((resolve) => {
+-            room.timeout(500).emit(
++            room.timeout(5_000).emit(
+                 'update',
+                 update,
+                 (_err: Error | null, responses: Array<{ accepted?: boolean }>) => {
+@@ -760,8 +760,14 @@
+             )
+         })
+         if (!accepted) {
+-            this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'indeterminate')
+-            this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [message.localId] })
++            const changed = this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'indeterminate')
++            if (!changed) {
++                const settled = this.store.messages.lookupQueuedMessage(sessionId, message.id)
++                if (settled.status === 'invoked') return { status: 'invoked', message: toDecryptedMessage(settled.message) }
++                if (settled.status === 'absent') return { status: 'not-found' }
++            } else {
++                this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [message.localId] })
++            }
+             return { status: 'retry-unavailable', localId: message.localId }
+         }
+         const requeued = this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'queued')
+--- a/hub/src/sync/messageService.test.ts
++++ b/hub/src/sync/messageService.test.ts
+@@ -103,6 +103,40 @@
+ // ---------------------------------------------------------------------------
+ 
+ describe('MessageService goal status filtering', () => {
++    it('requeues an explicitly retried uncertain message after the controller accepts it', async () => {
++        const store = makeStore()
++        const session = makeSession(store, 'retry-accepted')
++        const message = store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'retry-local')
++        store.messages.markMessagesIndeterminate(session.id, ['retry-local'])
++        let calls = 0
++        const service = new MessageService(store, makeIo(ack => {
++            calls++
++            if (calls === 1) ack(null, [{ removed: true }])
++            else ack(null, [{ removed: false, accepted: true } as { removed: boolean }])
++        }), makePublisher() as unknown as EventPublisher)
++        expect(await service.retryIndeterminateMessage(session.id, message.id)).toEqual({ status: 'retried', localId: 'retry-local' })
++        expect(store.messages.lookupQueuedMessage(session.id, message.id).status).toBe('queued')
++    })
++
++    it('reports a consumed message when consumption wins while retry waits for an acknowledgement', async () => {
++        const store = makeStore()
++        const session = makeSession(store, 'retry-consumed')
++        const message = store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'retry-local')
++        store.messages.markMessagesIndeterminate(session.id, ['retry-local'])
++        const publisher = makePublisher()
++        let calls = 0
++        const service = new MessageService(store, makeIo(ack => {
++            calls++
++            if (calls === 1) ack(null, [{ removed: true }])
++            else {
++                store.messages.markMessagesInvoked(session.id, ['retry-local'], 1234)
++                ack(new Error('timeout'), [])
++            }
++        }), publisher as unknown as EventPublisher)
++        expect((await service.retryIndeterminateMessage(session.id, message.id)).status).toBe('invoked')
++        expect(publisher.events.some(event => event.type === 'messages-indeterminate')).toBe(false)
++    })
++
+     it('does not discard or replay an uncertain shared input on a not-found cancellation ACK', async () => {
+         const store = makeStore()
+         const session = store.sessions.getOrCreateSession('shared-unknown', { capabilities: { concurrentClients: true } }, null, 'default')

@@ -1,0 +1,142 @@
+--- a/web/src/lib/markdown-href-policy.ts
++++ b/web/src/lib/markdown-href-policy.ts
+@@ -11,6 +11,7 @@
+ export type MarkdownHrefDecision =
+     | { action: 'navigate' }
+     | { action: 'file'; path: string }
++    | { action: 'directory'; path: string }
+     | { action: 'inert' }
+ 
+ const STATIC_SPA_PATHS = new Set([
+@@ -220,6 +221,13 @@
+         return { action: 'file', path: expanded }
+     }
+ 
++    const absoluteDirectory = path.startsWith('~/') || path === '~'
++        ? expandTildePath(path, workspacePath)
++        : path.startsWith('/') || isWindowsAbsolutePath(path) ? path : null
++    if (absoluteDirectory && workspacePath && isWithinWorkspace(absoluteDirectory, workspacePath)) {
++        return { action: 'directory', path: absoluteDirectory }
++    }
++
+     if (looksPathLike(path)) return { action: 'inert' }
+ 
+     // Non-path leftovers (rare bare tokens) — do not invent SPA routes.
+--- a/web/src/components/assistant-ui/markdown-text.tsx
++++ b/web/src/components/assistant-ui/markdown-text.tsx
+@@ -544,6 +544,20 @@
+     )
+ }
+ 
++function DirectoryPathAnchor(props: ComponentPropsWithoutRef<'a'> & { directoryPath: string; sessionId: string }) {
++    const { directoryPath, sessionId, ...anchorProps } = props
++    const navigate = useNavigate()
++    const search = new URLSearchParams({ tab: 'directories', directory: directoryPath }).toString()
++    const href = `/sessions/${encodeURIComponent(sessionId)}/files?${search}`
++    return <a {...anchorProps} href={href} onClick={event => {
++        anchorProps.onClick?.(event)
++        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
++        event.preventDefault()
++        void navigate({ to: '/sessions/$sessionId/files', params: { sessionId },
++            search: { tab: 'directories', directory: directoryPath }, ...PRESERVE_SESSION_SIDEBAR_SCROLL })
++    }} className={cn('aui-md-a font-medium text-[var(--app-link)] underline decoration-[color:var(--app-link-muted)] underline-offset-3', anchorProps.className)} />
++}
++
+ function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessionId: string }) {
+     const navigate = useNavigate()
+     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
+@@ -676,7 +690,10 @@
+             }
+             return <FilePathAnchor {...props} filePath={decision.path} sessionId={chat.sessionId} />
+         }
+-        if (decision.action === 'inert') {
++        if (decision.action === 'directory' && chat) {
++            return <DirectoryPathAnchor {...props} directoryPath={decision.path} sessionId={chat.sessionId} />
++        }
++        if (decision.action === 'inert' || decision.action === 'directory') {
+             return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
+         }
+         // action === 'navigate' → fall through (only for non-Windows scheme-less SPA)
+--- a/web/src/router.tsx
++++ b/web/src/router.tsx
+@@ -1093,7 +1093,7 @@
+ const sessionFilesRoute = createRoute({
+     getParentRoute: () => sessionDetailRoute,
+     path: 'files',
+-    validateSearch: (search: Record<string, unknown>): { tab?: 'changes' | 'directories'; query?: string } => {
++    validateSearch: (search: Record<string, unknown>): { tab?: 'changes' | 'directories'; query?: string; directory?: string } => {
+         const tabValue = typeof search.tab === 'string' ? search.tab : undefined
+         const tab = tabValue === 'directories'
+             ? 'directories'
+@@ -1107,6 +1107,7 @@
+         return {
+             ...(tab ? { tab } : {}),
+             ...(query ? { query } : {}),
++            ...(typeof search.directory === 'string' && search.directory ? { directory: search.directory } : {}),
+         }
+     },
+     component: FilesPage,
+--- a/web/src/routes/sessions/files.tsx
++++ b/web/src/routes/sessions/files.tsx
+@@ -354,7 +354,7 @@
+     const goBack = props.onClose ?? routeBack
+     const params = useParams({ strict: false })
+     const sessionId = props.sessionId ?? params.sessionId ?? ''
+-    const search = useSearch({ strict: false }) as { tab?: FilesTab; query?: string }
++    const search = useSearch({ strict: false }) as { tab?: FilesTab; query?: string; directory?: string }
+     const { session } = useSession(api, sessionId)
+     const scrollRef = useRef<HTMLDivElement>(null)
+ 
+@@ -685,7 +685,8 @@
+                         )
+                     ) : activeTab === 'directories' ? (
+                         <DirectoryTree
+-                            key={sessionId}
++                            key={`${sessionId}:${search.directory ?? ""}`}
++                            initialPath={search.directory}
+                             api={api}
+                             sessionId={sessionId}
+                             rootLabel={rootLabel}
+--- a/web/src/components/SessionFiles/DirectoryTree.tsx
++++ b/web/src/components/SessionFiles/DirectoryTree.tsx
+@@ -294,11 +294,12 @@
+     api: ApiClient | null
+     sessionId: string
+     rootLabel: string
++    initialPath?: string
+     onOpenFile: (path: string) => void
+     onRequestFileMenu?: FileMenuRequestHandler
+     sort: DirectorySort
+ }) {
+-    const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(props.sessionId))
++    const [expanded, setExpanded] = useState<Set<string>>(() => props.initialPath ? new Set([props.initialPath]) : readExpanded(props.sessionId))
+ 
+     useEffect(() => {
+         writeExpanded(props.sessionId, expanded)
+@@ -321,8 +322,8 @@
+             <DirectoryNode
+                 api={props.api}
+                 sessionId={props.sessionId}
+-                path=""
+-                label={props.rootLabel}
++                path={props.initialPath ?? ""}
++                label={props.initialPath ?? props.rootLabel}
+                 depth={0}
+                 onOpenFile={props.onOpenFile}
+                 onRequestFileMenu={props.onRequestFileMenu}
+--- a/web/src/lib/markdown-href-policy.test.ts
++++ b/web/src/lib/markdown-href-policy.test.ts
+@@ -199,6 +199,13 @@
+         expect(classifyNoSchemeHref('~/coding/hapi/docs/a.md')).toEqual({ action: 'inert' })
+     })
+ 
++    it('opens absolute folders inside the workspace and rejects outside folders', () => {
++        expect(classifyNoSchemeHref('/home/ada/coding/hapi/docs', { workspacePath: workspace }))
++            .toEqual({ action: 'directory', path: '/home/ada/coding/hapi/docs' })
++        expect(classifyNoSchemeHref('/home/other/private', { workspacePath: workspace }))
++            .toEqual({ action: 'inert' })
++    })
++
+     it('renders no-extension path-like hrefs as inert', () => {
+         expect(classifyNoSchemeHref('docs/foo')).toEqual({ action: 'inert' })
+         expect(classifyNoSchemeHref('README')).toEqual({ action: 'inert' })

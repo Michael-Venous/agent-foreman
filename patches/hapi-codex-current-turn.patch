@@ -1,0 +1,35 @@
+--- a/cli/src/codex/shared/root.ts
++++ b/cli/src/codex/shared/root.ts
+@@ -348,9 +348,10 @@
+         const thread = await this.readThread();
+         const turns = Array.isArray(thread.turns) ? thread.turns.map(record) : [];
+         if (revision === this.turnRevision) {
+-            this.currentTurn = string(turns.find(turn => turn.status === 'inProgress')?.id);
+-            this.interrupted = turns.at(-1)?.status === 'interrupted';
++            // Interrupted or crashed historical turns can still be marked inProgress.
+             const last = turns.at(-1);
++            this.currentTurn = last?.status === 'inProgress' ? string(last.id) : undefined;
++            this.interrupted = last?.status === 'interrupted';
+             const id = string(last?.id);
+             this.latestTurn = id && last ? { id, status: string(last.status) ?? 'unknown', planId: planProposalForTurn(this.threadId, last) } : undefined;
+         }
+--- a/cli/src/codex/shared/root.test.ts
++++ b/cli/src/codex/shared/root.test.ts
+@@ -439,3 +439,17 @@
+     expect(f.metadata().codexBackgroundTerminals?.terminals).toHaveLength(1)
+     const count=request.mock.calls.length;await probe.refreshBackground();expect(request).toHaveBeenCalledTimes(count)
+ })
++
++it('targets the latest turn after reconnect even when an older turn never recorded completion', async () => {
++    const f = await fixture();
++    await f.root.activate();
++    f.native.thread.turns = ['stale', 'live'].map(id => ({ id, status: 'inProgress', items: [] }));
++    await f.root.refresh();
++    const request = vi.spyOn(f.native, 'request');
++    request.mockResolvedValueOnce({});
++    await f.rpc.get(RPC_METHODS.Abort)!({});
++    expect(request).toHaveBeenCalledWith('turn/interrupt', { threadId: 'thread', turnId: 'live' });
++    f.native.thread.turns[1].status = 'completed';
++    await f.root.refresh();
++    expect(f.state().steeringActive).toBe(false);
++});

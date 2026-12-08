@@ -1,0 +1,345 @@
+--- a/hub/src/sync/backgroundTasks.ts
++++ b/hub/src/sync/backgroundTasks.ts
+@@ -6,6 +6,8 @@
+     completed: number
+     startedIds?: string[]
+     completedIds?: string[]
++    /** Output file named by a native background-command receipt, by task id. */
++    outputPaths?: Record<string, string>
+ }
+ 
+ /** Recent native child output is activity evidence, not proof of an active process. */
+@@ -44,6 +46,7 @@
+     if (!isObject(data)) return null
+     const startedIds = new Set<string>()
+     const completedIds = new Set<string>()
++    const outputPaths: Record<string, string> = {}
+     let anonymousCompleted = 0
+     const textOf = (value: unknown): string => typeof value === 'string' ? value
+         : Array.isArray(value) ? value.map(part => isObject(part) && part.type === 'text' && typeof part.text === 'string' ? part.text : '').join('\n') : ''
+@@ -52,7 +55,10 @@
+         const stopped = stoppedTaskId(textOf(block.content))
+         if (stopped) completedIds.add(stopped)
+         const receipt = claudeBackgroundTaskReceipt(textOf(block.content))
+-        if (receipt) startedIds.add(receipt.id)
++        if (receipt) {
++            startedIds.add(receipt.id)
++            outputPaths[receipt.id] = receipt.outputPath
++        }
+     }
+     if (data.type === 'tool_result') start(data)
+     if ((data.type === 'user' || data.type === 'assistant') && isObject(data.message) && Array.isArray(data.message.content)) {
+@@ -74,7 +80,8 @@
+         if (data.subtype === 'task_notification' && ['completed', 'failed', 'stopped', 'cancelled', 'killed'].includes(String(data.status))) completedIds.add(data.task_id)
+     }
+     if (!startedIds.size && !completedIds.size && !anonymousCompleted) return null
+-    return { started: startedIds.size, completed: completedIds.size + anonymousCompleted, startedIds: [...startedIds], completedIds: [...completedIds] }
++    return { started: startedIds.size, completed: completedIds.size + anonymousCompleted, startedIds: [...startedIds], completedIds: [...completedIds],
++        ...(Object.keys(outputPaths).length ? { outputPaths } : {}) }
+ }
+ 
+ /** Identity-based accounting prevents replayed or unrelated notifications changing the count. */
+@@ -82,13 +89,26 @@
+     private active = new Set<string>()
+     private completed = new Set<string>()
+     private anonymous = 0
++    /** Receipt output file and first-seen time of active tasks (liveness checks only). */
++    private readonly outputs = new Map<string, { path: string; since: number }>()
+ 
+-    apply(delta: BackgroundTaskDelta): number {
+-        for (const id of delta.startedIds ?? []) if (!this.completed.has(id)) this.active.add(id)
+-        for (const id of delta.completedIds ?? []) { this.active.delete(id); this.completed.add(id) }
++    apply(delta: BackgroundTaskDelta, now = Date.now()): number {
++        for (const id of delta.startedIds ?? []) {
++            if (this.completed.has(id)) continue
++            this.active.add(id)
++            const path = delta.outputPaths?.[id]
++            if (path && !this.outputs.has(id)) this.outputs.set(id, { path, since: now })
++        }
++        for (const id of delta.completedIds ?? []) { this.active.delete(id); this.completed.add(id); this.outputs.delete(id) }
+         this.anonymous = Math.max(0, this.anonymous + delta.started - (delta.startedIds?.length ?? 0)
+             - delta.completed + (delta.completedIds?.length ?? 0))
+         return this.count
+     }
+     get count(): number { return this.active.size + this.anonymous }
++
++    /** Active tasks with a known output file, tracked for at least `minAgeMs`. */
++    activeOutputs(now = Date.now(), minAgeMs = 0): { id: string; path: string }[] {
++        return [...this.outputs].filter(([id, output]) => this.active.has(id) && now - output.since >= minAgeMs)
++            .map(([id, output]) => ({ id, path: output.path }))
++    }
+ }
+--- a/hub/src/sync/sessionCache.ts
++++ b/hub/src/sync/sessionCache.ts
+@@ -11,11 +11,16 @@
+ import { extractBackgroundTaskDelta, BackgroundTaskTracker, type BackgroundTaskDelta } from './backgroundTasks'
+ 
+ import { ClaudeTaskCompletionReader } from './claudeTaskCompletion'
++import { scanTaskOutputs, type TaskOutputLiveness } from './claudeTaskLiveness'
+ import { LOCAL_PROCESS_CLOCK_TICKS, scanLocalProcesses, type LocalProcessTarget, type VerifiedLocalProcess } from './localProcesses'
+ 
+ const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
+ /** A detached process whose CPU counters stay still this long is an orphaned helper, not work. */
+ export const IDLE_PROCESS_AFTER_MS = 10 * 60_000
++/** A task is checked for liveness only after it has been tracked this long. */
++export const TASK_LIVENESS_MIN_AGE_MS = 15_000
++/** Consecutive scans (at least 5 s apart) that must find a task's output closed before it is ended. */
++export const TASK_LIVENESS_MISSES = 2
+ /** Output this soon after a turn ends is that turn's tail, not new activity. */
+ export const TURN_TAIL_MS = 3_000
+ // tiann/hapi#919: metadata writers (renameSession, clearSessionArchiveMetadata,
+@@ -36,6 +41,10 @@
+     /** Hub observation of each detached process: its last CPU counter and when it last moved. */
+     private readonly processCpu = new Map<string, { ticks: number; changedAt: number }>()
+     private readonly turnEndedAtBySessionId = new Map<string, number>()
++    private taskLivenessBusy = false
++    private taskLivenessAt = 0
++    /** Consecutive closed-output observations per `${sessionId}\0${taskId}`. */
++    private readonly taskOutputMisses = new Map<string, number>()
+     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
+     private readonly todoBackfillAttemptedSessionIds: Set<string> = new Set()
+     private readonly deduplicateInProgress: Set<string> = new Set()
+@@ -46,7 +55,8 @@
+     constructor(
+         private readonly store: Store,
+         private readonly publisher: EventPublisher,
+-        private readonly processProbe = scanLocalProcesses
++        private readonly processProbe = scanLocalProcesses,
++        private readonly taskOutputProbe: (paths: string[]) => Promise<TaskOutputLiveness> = scanTaskOutputs
+     ) {
+     }
+ 
+@@ -654,7 +664,48 @@
+     }
+ 
+     /** A single bounded local scan, shared across sessions; never invokes an agent. */
++    /**
++     * End Claude background commands whose receipt output file is gone or held
++     * open by no process (see claudeTaskLiveness). Local Claude sessions only;
++     * tasks without a known output file (e.g. subagents) are never touched.
++     */
++    reconcileTaskOutputLiveness(now = Date.now()): void {
++        const machine = process.env.HAPI_LOCAL_CATALOG_MACHINE
++        if (process.platform !== 'linux' || !machine || this.taskLivenessBusy || now - this.taskLivenessAt < 5000) return
++        const candidates: { sessionId: string; id: string; path: string }[] = []
++        for (const session of this.sessions.values()) {
++            if (!session.active || session.namespace !== 'default' || session.metadata?.flavor !== 'claude'
++                || session.metadata?.machineId !== machine) continue
++            for (const output of this.backgroundTasks.get(session.id)?.activeOutputs(now, TASK_LIVENESS_MIN_AGE_MS) ?? []) {
++                candidates.push({ sessionId: session.id, ...output })
++            }
++        }
++        const tracked = new Set(candidates.map(c => `${c.sessionId}\0${c.id}`))
++        for (const key of this.taskOutputMisses.keys()) if (!tracked.has(key)) this.taskOutputMisses.delete(key)
++        if (!candidates.length) return
++        this.taskLivenessBusy = true
++        this.taskLivenessAt = now
++        void this.taskOutputProbe([...new Set(candidates.map(c => c.path))]).then(found => {
++            const ended = new Map<string, string[]>()
++            for (const c of candidates) {
++                const key = `${c.sessionId}\0${c.id}`
++                if (found.open.has(c.path)) { this.taskOutputMisses.delete(key); continue }
++                const misses = (this.taskOutputMisses.get(key) ?? 0) + 1
++                if (misses < TASK_LIVENESS_MISSES) { this.taskOutputMisses.set(key, misses); continue }
++                this.taskOutputMisses.delete(key)
++                ended.set(c.sessionId, [...(ended.get(c.sessionId) ?? []), c.id])
++            }
++            for (const [sessionId, ids] of ended) {
++                const session = this.sessions.get(sessionId)
++                if (!session?.active || session.metadata?.machineId !== machine) continue
++                this.applyBackgroundTaskDelta(sessionId, { started: 0, completed: ids.length, completedIds: ids })
++            }
++        }).catch(() => { /* A failed scan is never evidence that a task ended. */ })
++            .finally(() => { this.taskLivenessBusy = false })
++    }
++
+     reconcileLocalProcesses(now = Date.now()): void {
++        this.reconcileTaskOutputLiveness(now)
+         // Refresh/expire controller-reported native snapshots for local and remote
+         // sessions even when no local process probe is configured.
+         for (const session of this.sessions.values()) this.publishBackgroundCount(session, false, now)
+diff --git a/hub/src/sync/claudeTaskLiveness.ts b/hub/src/sync/claudeTaskLiveness.ts
+new file mode 100644
+index 0000000..d189712
+--- /dev/null
++++ b/hub/src/sync/claudeTaskLiveness.ts
+@@ -0,0 +1,45 @@
++import { readdir, readlink, stat } from 'node:fs/promises'
++import { join } from 'node:path'
++
++/**
++ * A running Claude Code background command keeps its receipt's output file open
++ * (the shell and every child it starts write to it). If the file is gone, or no
++ * process of this user holds it open, the command has ended — for example when
++ * the native process that started it was restarted or the machine rebooted, so
++ * no completion notification will ever arrive.
++ *
++ * Read only: lists file descriptors of this user's processes; never reads file
++ * contents, command lines or environments.
++ */
++export type TaskOutputLiveness = { open: Set<string>; existing: Set<string> }
++
++const OUTPUT_PATH = /^\/[^\0]*\.output$/
++
++export async function scanTaskOutputs(paths: readonly string[], options: { procRoot?: string; uid?: number } = {}): Promise<TaskOutputLiveness> {
++    const root = options.procRoot ?? '/proc', uid = options.uid ?? process.getuid?.()
++    const wanted = new Set(paths.filter(path => OUTPUT_PATH.test(path)))
++    const result: TaskOutputLiveness = { open: new Set(), existing: new Set() }
++    if (!wanted.size || uid === undefined) return result
++    await Promise.all([...wanted].map(async path => {
++        try { if ((await stat(path)).isFile()) result.existing.add(path) } catch { /* gone */ }
++    }))
++    const entries = (await readdir(root)).filter(name => /^[1-9]\d*$/.test(name))
++    let cursor = 0
++    await Promise.all(Array.from({ length: Math.min(24, entries.length) }, async () => {
++        while (cursor < entries.length && result.open.size < wanted.size) {
++            const dir = join(root, entries[cursor++])
++            try {
++                if ((await stat(dir)).uid !== uid) continue
++                const fdDir = join(dir, 'fd')
++                for (const fd of await readdir(fdDir)) {
++                    let target: string
++                    try { target = await readlink(join(fdDir, fd)) } catch { continue }
++                    // An unlinked-but-open file is still a running command.
++                    const path = target.endsWith(' (deleted)') ? target.slice(0, -' (deleted)'.length) : target
++                    if (wanted.has(path)) result.open.add(path)
++                }
++            } catch { /* exited or inaccessible: not evidence of a running task */ }
++        }
++    }))
++    return result
++}
+diff --git a/hub/src/sync/claudeTaskLiveness.test.ts b/hub/src/sync/claudeTaskLiveness.test.ts
+new file mode 100644
+index 0000000..9b20939
+--- /dev/null
++++ b/hub/src/sync/claudeTaskLiveness.test.ts
+@@ -0,0 +1,128 @@
++import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
++import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { Store } from '../store'
++import { BackgroundTaskTracker, extractBackgroundTaskDelta } from './backgroundTasks'
++import { scanTaskOutputs, type TaskOutputLiveness } from './claudeTaskLiveness'
++import type { EventPublisher } from './eventPublisher'
++import { SessionCache, TASK_LIVENESS_MIN_AGE_MS } from './sessionCache'
++
++const receipt = (id: string, path: string) => ({ role: 'agent', content: { type: 'output', data: {
++    type: 'user', message: { role: 'user', content: [{ type: 'tool_result',
++        content: `Command running in background with ID: ${id}. Output is being written to: ${path}. You will be notified when it completes.` }] }
++} } })
++
++describe('background task output paths', () => {
++    it('keeps the receipt output file of each started task', () => {
++        const delta = extractBackgroundTaskDelta(receipt('b1', '/tmp/claude-1000/p/n/tasks/b1.output'))
++        expect(delta).toMatchObject({ startedIds: ['b1'], outputPaths: { b1: '/tmp/claude-1000/p/n/tasks/b1.output' } })
++    })
++
++    it('lists active outputs once old enough and forgets completed tasks', () => {
++        const tracker = new BackgroundTaskTracker()
++        tracker.apply({ started: 1, completed: 0, startedIds: ['b1'], outputPaths: { b1: '/x/b1.output' } }, 1_000)
++        tracker.apply({ started: 1, completed: 0, startedIds: ['s1'] }, 1_000) // subagent: no output file
++        expect(tracker.activeOutputs(5_000, 15_000)).toEqual([])
++        expect(tracker.activeOutputs(16_000, 15_000)).toEqual([{ id: 'b1', path: '/x/b1.output' }])
++        tracker.apply({ started: 0, completed: 1, completedIds: ['b1'] }, 17_000)
++        expect(tracker.activeOutputs(20_000, 15_000)).toEqual([])
++        expect(tracker.count).toBe(1)
++    })
++})
++
++describe('scanTaskOutputs', () => {
++    let dir: string
++    beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'task-liveness-')) })
++    afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
++
++    it('reports open, unlinked-but-open and existing output files from fd links', async () => {
++        const open = join(dir, 'open.output'), closed = join(dir, 'closed.output'), deleted = join(dir, 'gone.output')
++        writeFileSync(open, ''); writeFileSync(closed, '')
++        const proc = join(dir, 'proc')
++        mkdirSync(join(proc, '101', 'fd'), { recursive: true }); mkdirSync(join(proc, '102', 'fd'), { recursive: true })
++        symlinkSync(open, join(proc, '101', 'fd', '1'))
++        symlinkSync(`${deleted} (deleted)`, join(proc, '102', 'fd', '1'))
++        const result = await scanTaskOutputs([open, closed, deleted, join(dir, 'missing.output')], { procRoot: proc })
++        expect([...result.open].sort()).toEqual([deleted, open].sort())
++        expect([...result.existing].sort()).toEqual([closed, open].sort())
++    })
++
++    it('ignores other users and non-output paths', async () => {
++        const open = join(dir, 'open.output'); writeFileSync(open, '')
++        const proc = join(dir, 'proc'); mkdirSync(join(proc, '101', 'fd'), { recursive: true })
++        symlinkSync(open, join(proc, '101', 'fd', '1'))
++        expect((await scanTaskOutputs([open], { procRoot: proc, uid: (process.getuid?.() ?? 0) + 1 })).open.size).toBe(0)
++        expect((await scanTaskOutputs(['/etc/passwd'], { procRoot: proc })).existing.size).toBe(0)
++    })
++})
++
++describe('SessionCache ends Claude background tasks whose output is closed', () => {
++    let previous: string | undefined
++    beforeEach(() => { previous = process.env.HAPI_LOCAL_CATALOG_MACHINE; process.env.HAPI_LOCAL_CATALOG_MACHINE = 'machine-local' })
++    afterEach(() => { if (previous === undefined) delete process.env.HAPI_LOCAL_CATALOG_MACHINE; else process.env.HAPI_LOCAL_CATALOG_MACHINE = previous })
++    const tick = () => new Promise(resolve => setTimeout(resolve, 0))
++
++    function setup(flavor = 'claude') {
++        const store = new Store(':memory:')
++        let open = new Set<string>(), fail = false, calls = 0
++        const probe = async (paths: string[]): Promise<TaskOutputLiveness> => {
++            calls++
++            if (fail) throw new Error('proc unavailable')
++            return { open: new Set(paths.filter(path => open.has(path))), existing: new Set() }
++        }
++        const cache = new SessionCache(store, { emit: () => {} } as unknown as EventPublisher, async () => new Map(), probe)
++        const session = cache.getOrCreateSession('liveness', { path: '/tmp', host: 'test', flavor, machineId: 'machine-local' }, null, 'default')
++        cache.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: false })
++        const start = Date.now()
++        cache.applyBackgroundTaskDelta(session.id, { started: 2, completed: 0, startedIds: ['b-old', 'b-run'],
++            outputPaths: { 'b-old': '/t/b-old.output', 'b-run': '/t/b-run.output' } })
++        return { store, cache, session, start, setOpen: (paths: string[]) => { open = new Set(paths) }, fail: () => { fail = true }, calls: () => calls }
++    }
++
++    it('ends a closed task only after two scans, keeps a running one, and skips young tasks', async () => {
++        const f = setup()
++        try {
++            f.setOpen(['/t/b-run.output'])
++            f.cache.reconcileTaskOutputLiveness(f.start + 1_000); await tick()
++            expect(f.calls()).toBe(0) // too young to judge
++            const t = f.start + TASK_LIVENESS_MIN_AGE_MS + 1
++            f.cache.reconcileTaskOutputLiveness(t); await tick()
++            expect(f.session.backgroundTaskCount).toBe(2) // one miss is not enough
++            f.cache.reconcileTaskOutputLiveness(t + 1_000); await tick()
++            expect(f.calls()).toBe(1) // scans are at least 5 s apart
++            f.cache.reconcileTaskOutputLiveness(t + 5_001); await tick()
++            expect(f.session.backgroundTaskCount).toBe(1)
++            f.cache.reconcileTaskOutputLiveness(t + 10_002); await tick()
++            expect(f.session.backgroundTaskCount).toBe(1) // still open: still running
++        } finally { f.store.close() }
++    })
++
++    it('never ends tasks on a failed scan, and an open observation resets the misses', async () => {
++        const f = setup()
++        try {
++            const t = f.start + TASK_LIVENESS_MIN_AGE_MS + 1
++            f.cache.reconcileTaskOutputLiveness(t); await tick()
++            f.setOpen(['/t/b-old.output', '/t/b-run.output'])
++            f.cache.reconcileTaskOutputLiveness(t + 5_001); await tick()
++            f.setOpen([])
++            f.cache.reconcileTaskOutputLiveness(t + 10_002); await tick()
++            expect(f.session.backgroundTaskCount).toBe(2)
++            f.fail()
++            f.cache.reconcileTaskOutputLiveness(t + 15_003); await tick()
++            f.cache.reconcileTaskOutputLiveness(t + 20_004); await tick()
++            expect(f.session.backgroundTaskCount).toBe(2)
++        } finally { f.store.close() }
++    })
++
++    it('does not judge non-Claude sessions', async () => {
++        const f = setup('codex')
++        try {
++            const t = f.start + TASK_LIVENESS_MIN_AGE_MS + 1
++            f.cache.reconcileTaskOutputLiveness(t); await tick()
++            f.cache.reconcileTaskOutputLiveness(t + 5_001); await tick()
++            expect(f.calls()).toBe(0)
++            expect(f.session.backgroundTaskCount).toBe(2)
++        } finally { f.store.close() }
++    })
++})

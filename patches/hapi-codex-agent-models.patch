@@ -1,0 +1,222 @@
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index b28793c..81c395f 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -653,6 +653,11 @@ export class ApiClient {
+         )
+     }
+ 
++    /** Model, effort and nickname of Codex threads (helper agents), read from Codex on the hub machine. */
++    async getCodexThreads(ids: string[]): Promise<{ threads: Record<string, { model: string | null; reasoningEffort: string | null; nickname: string | null; role: string | null }> }> {
++        return this.request(`/api/codex/threads?ids=${encodeURIComponent(ids.join(','))}`)
++    }
++
+     async getManualPause(sessionId: string): Promise<{ pausedAt: number | null; kind?: 'stop' | 'freeze' | null }> {
+         return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/manual-pause`)
+     }
+diff --git a/web/src/components/ToolCard/codexAgents.ts b/web/src/components/ToolCard/codexAgents.ts
+index ba1726f..59154f3 100644
+--- a/web/src/components/ToolCard/codexAgents.ts
++++ b/web/src/components/ToolCard/codexAgents.ts
+@@ -414,3 +414,33 @@ export function summarizeCodexAgentResult(toolName: string, result: unknown): st
+ 
+     return null
+ }
++
++export type CodexThreadInfo = { model: string | null; reasoningEffort: string | null; nickname: string | null; role?: string | null }
++
++/** Every helper-agent thread id a card refers to (agent and targets). */
++export function getCodexAgentThreadIds(input: unknown): string[] {
++    const agentId = isObject(input) ? asNonEmptyString(input.agentId) ?? asNonEmptyString(input.agent_id) : null
++    return [...new Set([...(agentId ? [agentId] : []), ...getCodexAgentTargets(input)])]
++}
++
++/**
++ * Fill Model / Reasoning from Codex's thread records when the event did not
++ * carry them (helpers that inherit their parent's model), and name the helpers.
++ */
++export function withCodexThreadRows(rows: Array<{ label: string; value: string }>, ids: string[], info: Record<string, CodexThreadInfo>): Array<{ label: string; value: string }> {
++    const known = ids.map(id => [id, info[id]] as const).filter((entry): entry is readonly [string, CodexThreadInfo] => Boolean(entry[1]))
++    if (!known.length) return rows
++    const out = [...rows]
++    const has = (label: string) => out.some(row => row.label === label)
++    if (known.length === 1) {
++        const [, thread] = known[0]
++        if (thread.nickname && !has('Name')) out.unshift({ label: 'Name', value: thread.nickname })
++        if (thread.model && !has('Model')) out.push({ label: 'Model', value: thread.model })
++        if (thread.reasoningEffort && !has('Reasoning')) out.push({ label: 'Reasoning', value: thread.reasoningEffort })
++        return out
++    }
++    if (!has('Model')) {
++        out.push({ label: 'Models', value: known.map(([id, t]) => `${t.nickname ?? id.slice(0, 8)}: ${[t.model, t.reasoningEffort].filter(Boolean).join(' ') || 'unknown'}`).join(', ') })
++    }
++    return out
++}
+diff --git a/web/src/components/ToolCard/views/_all.tsx b/web/src/components/ToolCard/views/_all.tsx
+index 7207619..ebdd803 100644
+--- a/web/src/components/ToolCard/views/_all.tsx
++++ b/web/src/components/ToolCard/views/_all.tsx
+@@ -1,4 +1,6 @@
+ import type { ComponentType } from 'react'
++import { useQuery } from '@tanstack/react-query'
++import { useOptionalAppContext } from '@/lib/app-context'
+ import type { ToolCallBlock } from '@/chat/types'
+ import type { SessionMetadataSummary } from '@/types/api'
+ import { CodexDiffCompactView, CodexDiffFullView } from '@/components/ToolCard/views/CodexDiffView'
+@@ -15,6 +17,8 @@ import { WriteView } from '@/components/ToolCard/views/WriteView'
+ import { getInputStringAny } from '@/lib/toolInputUtils'
+ import {
+     getCodexAgentFieldRows,
++    getCodexAgentThreadIds,
++    withCodexThreadRows,
+     getCodexAgentPrompt,
+     summarizeCodexAgentResult
+ } from '@/components/ToolCard/codexAgents'
+@@ -38,7 +42,16 @@ const SkillFullView: ToolViewComponent = ({ block }: ToolViewProps) => {
+ 
+ const CodexAgentView: ToolViewComponent = ({ block, surface }: ToolViewProps) => {
+     const input = block.tool.input
+-    const rows = getCodexAgentFieldRows(block.tool.name, input)
++    const api = useOptionalAppContext()?.api ?? null
++    const threadIds = getCodexAgentThreadIds(input)
++    const threads = useQuery({
++        queryKey: ['codex-threads', threadIds.join(',')],
++        queryFn: () => api!.getCodexThreads(threadIds),
++        enabled: Boolean(api) && threadIds.length > 0,
++        staleTime: 60_000,
++        retry: false,
++    })
++    const rows = withCodexThreadRows(getCodexAgentFieldRows(block.tool.name, input), threadIds, threads.data?.threads ?? {})
+     const prompt = getCodexAgentPrompt(input)
+     const resultSummary = surface === 'inline'
+         ? summarizeCodexAgentResult(block.tool.name, block.tool.result)
+diff --git a/web/src/lib/app-context.tsx b/web/src/lib/app-context.tsx
+index 6d5609b..510194b 100644
+--- a/web/src/lib/app-context.tsx
++++ b/web/src/lib/app-context.tsx
+@@ -28,3 +28,8 @@ export function useAppContext(): AppContextValue {
+     }
+     return context
+ }
++
++/** Like useAppContext, but returns null outside the provider (tests, isolated views). */
++export function useOptionalAppContext(): AppContextValue | null {
++    return useContext(AppContext)
++}
+diff --git a/hub/src/codexThreads.ts b/hub/src/codexThreads.ts
+new file mode 100644
+index 0000000..38331f7
+--- /dev/null
++++ b/hub/src/codexThreads.ts
+@@ -0,0 +1,29 @@
++import { Database } from 'bun:sqlite'
++import { existsSync } from 'node:fs'
++import { join } from 'node:path'
++import { codexHome } from './codexFolders'
++
++const NATIVE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
++
++export type CodexThreadInfo = { model: string | null; reasoningEffort: string | null; nickname: string | null; role: string | null }
++
++/**
++ * Model, effort and nickname of Codex threads (helper agents included), read
++ * from Codex's own state database. Spawn events only carry a model when the
++ * agent asked for one; inherited models are recorded here.
++ */
++export function readCodexThreads(ids: string[], home = codexHome()): Record<string, CodexThreadInfo> {
++    const wanted = [...new Set(ids.filter(id => NATIVE_ID.test(id)))].slice(0, 50)
++    const path = join(home, 'state_5.sqlite')
++    if (!wanted.length || !existsSync(path)) return {}
++    const db = new Database(path, { readonly: true })
++    try {
++        const rows = db.query(`SELECT id, model, reasoning_effort, agent_nickname, agent_role FROM threads WHERE id IN (${wanted.map(() => '?').join(',')})`)
++            .all(...wanted) as Array<{ id: string; model: string | null; reasoning_effort: string | null; agent_nickname: string | null; agent_role: string | null }>
++        return Object.fromEntries(rows.map(r => [r.id, { model: r.model, reasoningEffort: r.reasoning_effort, nickname: r.agent_nickname, role: r.agent_role }]))
++    } catch {
++        return {}
++    } finally {
++        db.close()
++    }
++}
+diff --git a/hub/src/codexThreads.test.ts b/hub/src/codexThreads.test.ts
+new file mode 100644
+index 0000000..b373e02
+--- /dev/null
++++ b/hub/src/codexThreads.test.ts
+@@ -0,0 +1,23 @@
++import { Database } from 'bun:sqlite'
++import { afterEach, describe, expect, it } from 'bun:test'
++import { mkdtempSync, rmSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { readCodexThreads } from './codexThreads'
++
++describe('readCodexThreads', () => {
++    let home = ''
++    afterEach(() => { if (home) rmSync(home, { recursive: true, force: true }) })
++    it('returns model, effort and nickname for known thread ids only', () => {
++        home = mkdtempSync(join(tmpdir(), 'codex-threads-'))
++        const db = new Database(join(home, 'state_5.sqlite'))
++        db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, model TEXT, reasoning_effort TEXT, agent_nickname TEXT, agent_role TEXT)')
++        const id = '01a23794-42e3-7990-b061-74259e15f39c'
++        db.query('INSERT INTO threads VALUES (?, ?, ?, ?, ?)').run(id, 'gpt-6.2-astra', 'high', 'Turing', null)
++        db.close()
++        expect(readCodexThreads([id, 'not-an-id', '01a23794-0000-0000-0000-000000000000'], home)).toEqual({
++            [id]: { model: 'gpt-6.2-astra', reasoningEffort: 'high', nickname: 'Turing', role: null },
++        })
++        expect(readCodexThreads([], home)).toEqual({})
++    })
++})
+diff --git a/web/src/components/ToolCard/codexAgents.threadRows.test.ts b/web/src/components/ToolCard/codexAgents.threadRows.test.ts
+new file mode 100644
+index 0000000..d663d90
+--- /dev/null
++++ b/web/src/components/ToolCard/codexAgents.threadRows.test.ts
+@@ -0,0 +1,21 @@
++import { describe, expect, it } from 'vitest'
++import { getCodexAgentThreadIds, withCodexThreadRows } from './codexAgents'
++
++describe('helper-agent model rows from Codex thread records', () => {
++    const turing = { model: 'gpt-6.2-astra', reasoningEffort: 'high', nickname: 'Turing' }
++    it('names a single helper and fills model and reasoning it inherited', () => {
++        const input = { agent_id: 'a1', target: 'a1' }
++        expect(getCodexAgentThreadIds(input)).toEqual(['a1'])
++        expect(withCodexThreadRows([{ label: 'Agent', value: 'a1' }], ['a1'], { a1: turing })).toEqual([
++            { label: 'Name', value: 'Turing' }, { label: 'Agent', value: 'a1' },
++            { label: 'Model', value: 'gpt-6.2-astra' }, { label: 'Reasoning', value: 'high' },
++        ])
++    })
++    it('keeps a model the event carried and summarizes several helpers', () => {
++        expect(withCodexThreadRows([{ label: 'Model', value: 'explicit' }], ['a1'], { a1: turing }).filter(r => r.label === 'Model'))
++            .toEqual([{ label: 'Model', value: 'explicit' }])
++        expect(withCodexThreadRows([], ['a1', 'b2'], { a1: turing, b2: { model: 'gpt-6.1-terra', reasoningEffort: null, nickname: null } }))
++            .toEqual([{ label: 'Models', value: 'Turing: gpt-6.2-astra high, b2: gpt-6.1-terra' }])
++        expect(withCodexThreadRows([], ['zz'], {})).toEqual([])
++    })
++})
+diff --git a/hub/src/web/routes/codexContext.ts b/hub/src/web/routes/codexContext.ts
+index 758f5a2..93b0bc5 100644
+--- a/hub/src/web/routes/codexContext.ts
++++ b/hub/src/web/routes/codexContext.ts
+@@ -2,6 +2,7 @@ import { Hono } from 'hono'
+ import { readFileSync } from 'node:fs'
+ import { join } from 'node:path'
+ import { codexHome } from '../../codexFolders'
++import { readCodexThreads } from '../../codexThreads'
+ import { readContextPreference, writeContextPreference } from '@hapi/protocol/codexContextPreference'
+ import type { WebAppEnv } from '../middleware/auth'
+ import type { SyncEngine } from '../../sync/syncEngine'
+@@ -18,6 +19,13 @@ function catalog() {
+ }
+ export function createCodexContextRoutes(getSyncEngine: () => SyncEngine | null, home?: string): Hono<WebAppEnv> {
+     const app = new Hono<WebAppEnv>()
++    // Helper-agent model/effort/nickname for tool cards (read-only, this machine's Codex).
++    app.get('/codex/threads', c => {
++        if (c.get('namespace') !== 'default') return c.json({ threads: {} })
++        c.header('Cache-Control', 'no-store')
++        const ids = (c.req.query('ids') ?? '').split(',').map(id => id.trim()).filter(Boolean)
++        return c.json({ threads: readCodexThreads(ids, home) })
++    })
+     // Old global endpoints intentionally removed; stale clients cannot mutate global config.
+     const path = '/sessions/:id/codex-context'
+     app.use(path, async (c, next) => c.get('namespace') === 'default' ? next() : c.json({ error: 'Only the hub owner can change Codex context' }, 403))

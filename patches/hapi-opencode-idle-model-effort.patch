@@ -1,0 +1,123 @@
+--- a/cli/src/opencode/opencodeRemoteLauncher.ts
++++ b/cli/src/opencode/opencodeRemoteLauncher.ts
+@@ -131,6 +131,11 @@
+     private currentBackendEffort: string | null = null;
+     private defaultBackendEffort: string | null = null;
+     private setModelSupported: boolean | undefined = undefined;
++    // True only while the main loop is parked waiting for the next batch: the
++    // effort-options RPC may then apply a model picked in the composer eagerly,
++    // so the reasoning picker shows that model's options before the first turn.
++    private loopIdle = false;
++    private eagerModelSwitch: Promise<void> | null = null;
+     private setEffortSupported: boolean | undefined = undefined;
+     private activeAcpSessionId: string | null = null;
+     /** Subscription to the agent's own server event stream; null until the ACP session id is known, closed in cleanup(). */
+@@ -324,12 +329,46 @@
+         });
+ 
+         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ListOpencodeReasoningEffortOptions, async () => {
+-            const effortOption = backend.getThoughtLevelConfigOption?.(acpSessionId);
+-            const currentModelId = backend.getSessionModelsMetadata?.(acpSessionId)?.currentModelId ?? null;
+             const requestedModel = this.session.getModel?.();
+-            const targetModelId = requestedModel === null
++            const resolveTarget = (current: string | null) => requestedModel === null
+                 ? this.defaultBackendModel
+-                : requestedModel ?? currentModelId;
++                : requestedModel ?? current;
++            const reportedModelId = backend.getSessionModelsMetadata?.(acpSessionId)?.currentModelId ?? null;
++            const pendingTarget = resolveTarget(reportedModelId);
++            // A model chosen in the composer is otherwise applied only when the
++            // next batch runs, so until the first message the picker would show
++            // the previous model's options (the web hides them as stale). While
++            // the loop is idle, apply it now — the same set_model round-trip the
++            // startup path and the inline switch use. The loop awaits this
++            // promise before handling the next batch, so a turn never races it.
++            if (
++                this.loopIdle
++                && !this.shouldExit
++                && !this.eagerModelSwitch
++                && pendingTarget
++                && pendingTarget !== (this.currentBackendModel ?? reportedModelId)
++                && typeof backend.setModel === 'function'
++                && this.setModelSupported !== false
++            ) {
++                this.eagerModelSwitch = (async () => {
++                    try {
++                        await backend.setModel!(acpSessionId, pendingTarget, { flavor: 'opencode' });
++                        this.currentBackendModel = pendingTarget;
++                        this.setModelSupported = true;
++                        const refreshed = backend.getThoughtLevelConfigOption?.(acpSessionId);
++                        this.currentBackendEffort = refreshed?.currentValue ?? null;
++                        this.defaultBackendEffort = this.currentBackendEffort;
++                    } catch (error) {
++                        logger.warn('[opencode-remote] Eager idle model application failed; the next batch will retry inline', error);
++                    } finally {
++                        this.eagerModelSwitch = null;
++                    }
++                })();
++                await this.eagerModelSwitch;
++            }
++            const effortOption = backend.getThoughtLevelConfigOption?.(acpSessionId);
++            const currentModelId = backend.getSessionModelsMetadata?.(acpSessionId)?.currentModelId ?? null;
++            const targetModelId = resolveTarget(currentModelId);
+             if (!effortOption) {
+                 return {
+                     success: false,
+@@ -394,7 +433,18 @@
+ 
+         while (!this.shouldExit) {
+             const waitSignal = this.abortController.signal;
+-            const batch = await session.queue.waitForMessagesAndGetAsString(waitSignal);
++            this.loopIdle = true;
++            let batch: Awaited<ReturnType<typeof session.queue.waitForMessagesAndGetAsString>>;
++            try {
++                batch = await session.queue.waitForMessagesAndGetAsString(waitSignal);
++            } finally {
++                this.loopIdle = false;
++            }
++            // An eager model switch started by the effort-options RPC while idle
++            // must finish before this batch decides whether to switch inline.
++            if (this.eagerModelSwitch) {
++                await this.eagerModelSwitch;
++            }
+             if (!batch) {
+                 if (waitSignal.aborted && !this.shouldExit) {
+                     continue;
+--- a/cli/src/opencode/opencodeRemoteLauncher.test.ts
++++ b/cli/src/opencode/opencodeRemoteLauncher.test.ts
+@@ -662,6 +662,35 @@
+         expect(harness.events).toEqual(['prompt:start', 'prompt:end', 'prompt:start', 'prompt:end']);
+     });
+ 
++    it('applies a model picked while idle when the effort options are polled, so the picker is current before the first message', async () => {
++        harness.sessionModelsMetadata = { currentModelId: 'local/a', availableModels: [] };
++        harness.thoughtLevelOption = {
++            id: 'thought_level',
++            name: 'Thought level',
++            type: 'select',
++            currentValue: 'high',
++            options: [{ value: 'off', name: 'Off' }, { value: 'high', name: 'High' }]
++        } as never;
++        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
++        session.model = 'local/a';
++        const launched = opencodeRemoteLauncher(session as never, {});
++        await vi.waitFor(() => expect(rpcHandlers.has('listOpencodeReasoningEffortOptions')).toBe(true));
++        // The user picks another model in the composer; nothing is sent yet.
++        session.model = 'local/b';
++        const result = await rpcHandlers.get('listOpencodeReasoningEffortOptions')!({}) as Record<string, unknown>;
++        expect(harness.setModelArgs.map(a => a.modelId)).toEqual(['local/b']);
++        expect(result.currentModelId).toBe('local/b');
++        expect(result.targetModelId).toBe('local/b');
++        expect(result.success).toBe(true);
++        // A second poll does not switch again, and the first turn does not re-switch inline.
++        await rpcHandlers.get('listOpencodeReasoningEffortOptions')!({});
++        session.queue.push('hello', createMode('local/b'), 'first');
++        await vi.waitFor(() => expect(harness.promptCount).toBe(1));
++        session.queue.close();
++        await launched;
++        expect(harness.setModelArgs.map(a => a.modelId)).toEqual(['local/b']);
++    });
++
+     it('stops the active prompt and sends the selected queued message ahead of the others', async () => {
+         const mode = createMode('ollama/x');
+         const { session, rpcHandlers } = createSessionStub([{ message: 'active', mode }], { keepOpen: true });

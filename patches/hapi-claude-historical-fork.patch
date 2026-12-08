@@ -1,0 +1,584 @@
+diff --git a/cli/src/api/apiMachine.ts b/cli/src/api/apiMachine.ts
+index c1ae191..6e925f9 100644
+--- a/cli/src/api/apiMachine.ts
++++ b/cli/src/api/apiMachine.ts
+@@ -381,7 +381,7 @@ export class ApiMachineClient {
+ 
+     setRPCHandlers({ spawnSession, stopSession, requestShutdown }: MachineRpcHandlers): void {
+         this.rpcHandlerManager.registerHandler(RPC_METHODS.SpawnHappySession, async (params: any) => {
+-            const { directory, sessionId, existingSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession } = params || {}
++            const { directory, sessionId, existingSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession, resumeSessionAt } = params || {}
+ 
+             if (!directory) {
+                 throw new Error('Directory is required')
+@@ -417,6 +417,8 @@ export class ApiMachineClient {
+                 worktreeName,
+                 startingMode,
+                 forkSession: forkSession === true,
++                ...(forkSession === true && typeof resumeSessionAt === 'string' && resumeSessionAt
++                    ? { resumeSessionAt } : {}),
+                 validateDirectory: async (path) => await this.pathPolicy.allowsSpawn(path),
+             })
+ 
+diff --git a/cli/src/claude/claudeRemote.ts b/cli/src/claude/claudeRemote.ts
+index c29a6f0..93805c5 100644
+--- a/cli/src/claude/claudeRemote.ts
++++ b/cli/src/claude/claudeRemote.ts
+@@ -93,6 +93,10 @@ export async function claudeRemote(opts: {
+         logger.debug(`[claudeRemote] --fork-session requested via claudeArgs`);
+     }
+     const forkedFrom = forkSession ? startFrom : null;
++    // Historical fork: the runner adds `--resume-session-at <uuid>` next to
++    // --fork-session; it is one-shot like the fork flag itself.
++    const atIndex = forkSession ? (opts.claudeArgs?.indexOf('--resume-session-at') ?? -1) : -1;
++    const resumeSessionAt = atIndex >= 0 ? opts.claudeArgs?.[atIndex + 1] : undefined;
+ 
+     // Mode starts from the persisted session for fork bootstrap; updated when
+     // the first child prompt arrives. plan/auto must be present at process start.
+@@ -167,6 +171,7 @@ export async function claudeRemote(opts: {
+         cwd: opts.path,
+         resume: startFrom ?? undefined,
+         forkSession,
++        ...(resumeSessionAt && startFrom ? { resumeSessionAt } : {}),
+         mcpServers: opts.mcpServers,
+         permissionMode: bootstrapMode.permissionMode,
+         model: bootstrapMode.model,
+diff --git a/cli/src/claude/runClaude.ts b/cli/src/claude/runClaude.ts
+index f829bfe..f6a5ea9 100644
+--- a/cli/src/claude/runClaude.ts
++++ b/cli/src/claude/runClaude.ts
+@@ -23,6 +23,10 @@ import { normalizeClaudeSessionModel } from './model';
+ import { normalizeClaudeSessionEffort } from './effort';
+ import { normalizeHookPermissionMode } from './utils/hookPermissionMode';
+ import { getInvokedCwd } from '@/utils/invokedCwd';
++import { readFile } from 'node:fs/promises';
++import { join } from 'node:path';
++import { getProjectPath } from './utils/path';
++import { findClaudeForkResumePoint } from './utils/forkBoundary';
+ import {
+     CLAUDE_CONVERSATION_HISTORY,
+     toConversationHistoryCapabilities
+@@ -251,8 +255,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
+     }))
+ 
+     session.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: unknown) => {
+-        if (payload && typeof payload === 'object' && 'messageLocalId' in payload && (payload as { messageLocalId?: unknown }).messageLocalId) {
+-            throw new Error('Historical fork is not supported for Claude')
++        const request = (payload && typeof payload === 'object' ? payload : {}) as {
++            messageLocalId?: unknown; boundaryText?: unknown; laterMatches?: unknown
+         }
+         const nativeSessionId = currentSessionRef.current?.sessionId
+             ?? session.getMetadata()?.claudeSessionId
+@@ -261,7 +265,19 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
+         if (!nativeSessionId) {
+             throw new Error('Claude session id is not ready')
+         }
+-        return { nativeSessionId, forkSession: true as const }
++        if (!request.messageLocalId) {
++            return { nativeSessionId, forkSession: true as const }
++        }
++        if (typeof request.boundaryText !== 'string' || !request.boundaryText.trim()) {
++            throw new Error('Historical fork needs the boundary prompt text')
++        }
++        const transcript = await readFile(join(getProjectPath(workingDirectory), `${nativeSessionId}.jsonl`), 'utf8')
++        const resumeSessionAt = findClaudeForkResumePoint(
++            transcript,
++            request.boundaryText,
++            typeof request.laterMatches === 'number' ? request.laterMatches : 0
++        )
++        return { nativeSessionId, forkSession: true as const, resumeSessionAt }
+     })
+     session.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async () => {
+         throw new Error('Rewind is not supported for Claude')
+diff --git a/cli/src/claude/sdk/query.test.ts b/cli/src/claude/sdk/query.test.ts
+index 1554682..269724a 100644
+--- a/cli/src/claude/sdk/query.test.ts
++++ b/cli/src/claude/sdk/query.test.ts
+@@ -117,6 +117,22 @@ describe('Query', () => {
+         child.stdout.end()
+         child.emit('close', 0)
+     })
++
++    it('branches a resumed session at a native message uuid', async () => {
++        const child = createFakeChild()
++        spawnMock.mockReturnValueOnce(child)
++        process.env.HAPI_CLAUDE_PATH = 'claude'
++
++        const { query } = await import('./query')
++        query({ prompt: 'hello', options: { resume: 'src-id', forkSession: true, resumeSessionAt: 'a-uuid' } })
++
++        const args = spawnMock.mock.calls.at(-1)![1] as string[]
++        const at = args.indexOf('--resume-session-at')
++        expect(args.slice(at, at + 2)).toEqual(['--resume-session-at', 'a-uuid'])
++        expect(args).toContain('--fork-session')
++        child.stdout.end()
++        child.emit('close', 0)
++    })
+ })
+ 
+ 
+diff --git a/cli/src/claude/sdk/query.ts b/cli/src/claude/sdk/query.ts
+index 9ff5113..d6c249a 100644
+--- a/cli/src/claude/sdk/query.ts
++++ b/cli/src/claude/sdk/query.ts
+@@ -345,6 +345,7 @@ export function query(config: {
+             continue: continueConversation,
+             resume,
+             forkSession,
++            resumeSessionAt,
+             model,
+             effort,
+             fallbackModel,
+@@ -378,6 +379,7 @@ export function query(config: {
+     if (continueConversation) args.push('--continue')
+     if (resume) args.push('--resume', resume)
+     if (forkSession) args.push('--fork-session')
++    if (resume && resumeSessionAt) args.push('--resume-session-at', resumeSessionAt)
+     args.push(...additionalArgs)
+     if (settingsPath) args.push('--settings', settingsPath)
+     if (allowedTools.length > 0) args.push('--allowedTools', allowedTools.join(','))
+diff --git a/cli/src/claude/sdk/types.ts b/cli/src/claude/sdk/types.ts
+index 28d7f88..e7e0c3a 100644
+--- a/cli/src/claude/sdk/types.ts
++++ b/cli/src/claude/sdk/types.ts
+@@ -201,6 +201,8 @@ export interface QueryOptions {
+      * existing Claude session id.
+      */
+     forkSession?: boolean
++    /** With resume + forkSession: branch at this native message uuid (--resume-session-at). */
++    resumeSessionAt?: string
+     model?: string
+     effort?: string
+     fallbackModel?: string
+diff --git a/cli/src/claude/session.ts b/cli/src/claude/session.ts
+index f0cc938..6f0a414 100644
+--- a/cli/src/claude/session.ts
++++ b/cli/src/claude/session.ts
+@@ -154,6 +154,9 @@ export class Session extends AgentSessionBase<EnhancedMode> {
+                 }
+             } else if (this.claudeArgs[i] === '--fork-session') {
+                 logger.debug('[Session] Consumed --fork-session flag');
++            } else if (this.claudeArgs[i] === '--resume-session-at') {
++                i++; // its message uuid
++                logger.debug('[Session] Consumed --resume-session-at flag');
+             } else {
+                 filteredArgs.push(this.claudeArgs[i]);
+             }
+diff --git a/cli/src/modules/common/rpcTypes.ts b/cli/src/modules/common/rpcTypes.ts
+index 53ae84f..6a3efc0 100644
+--- a/cli/src/modules/common/rpcTypes.ts
++++ b/cli/src/modules/common/rpcTypes.ts
+@@ -27,6 +27,8 @@ export interface SpawnSessionOptions {
+     startingMode?: 'remote' | 'pty'
+     /** Claude: spawn with --fork-session after --resume. */
+     forkSession?: boolean
++    /** Claude historical fork: native message uuid for --resume-session-at (with forkSession). */
++    resumeSessionAt?: string
+     /** Runner-internal post-create containment revalidation. Never serialized. */
+     validateDirectory?: (path: string) => Promise<boolean>
+ }
+diff --git a/cli/src/runner/buildCliArgs.test.ts b/cli/src/runner/buildCliArgs.test.ts
+index 74c91ff..825e217 100644
+--- a/cli/src/runner/buildCliArgs.test.ts
++++ b/cli/src/runner/buildCliArgs.test.ts
+@@ -312,6 +312,21 @@ describe('buildCliArgs', () => {
+         expect(args).toContain('hapi-child-id')
+     })
+ 
++    it('passes --resume-session-at only for a Claude historical fork', () => {
++        const args = buildCliArgs('claude', {
++            directory: '/tmp',
++            resumeSessionId: 'claude-source-id',
++            existingSessionId: 'hapi-child-id',
++            forkSession: true,
++            resumeSessionAt: 'assistant-uuid-1',
++        })
++        expect(args.slice(args.indexOf('--resume-session-at'), args.indexOf('--resume-session-at') + 2))
++            .toEqual(['--resume-session-at', 'assistant-uuid-1'])
++        expect(args.indexOf('--resume-session-at')).toBeGreaterThan(args.indexOf('--fork-session'))
++        const plain = buildCliArgs('claude', { directory: '/tmp', resumeSessionId: 'x', resumeSessionAt: 'assistant-uuid-1' })
++        expect(plain).not.toContain('--resume-session-at')
++    })
++
+     it('passes --effort for pi agent', () => {
+         const args = buildCliArgs('pi', {
+             directory: '/tmp',
+diff --git a/cli/src/runner/run.ts b/cli/src/runner/run.ts
+index 0d2ebe6..c24fa2f 100644
+--- a/cli/src/runner/run.ts
++++ b/cli/src/runner/run.ts
+@@ -1600,6 +1600,10 @@ export function buildCliArgs(
+   // Message-level Fork current for Claude: must follow --resume.
+   if (options.forkSession && agentCommand === 'claude') {
+     args.push('--fork-session');
++    // Historical fork: branch from an earlier point of the resumed transcript.
++    if (options.resumeSessionAt) {
++      args.push('--resume-session-at', options.resumeSessionAt);
++    }
+   }
+   const startingMode = options.startingMode || 'remote';
+   // Codex shares one engine; Runner owns the wrapper, not a remote mode.
+diff --git a/hub/src/sync/forkTranscript.test.ts b/hub/src/sync/forkTranscript.test.ts
+index 2bffd9b..2cfb7fc 100644
+--- a/hub/src/sync/forkTranscript.test.ts
++++ b/hub/src/sync/forkTranscript.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'bun:test'
+-import { selectForkTranscriptPrefix } from './forkTranscript'
++import { claudeForkBoundaryHint, selectForkTranscriptPrefix } from './forkTranscript'
+ 
+ describe('selectForkTranscriptPrefix', () => {
+     const messages = [
+@@ -45,3 +45,20 @@ describe('selectForkTranscriptPrefix', () => {
+         )
+     })
+ })
++
++describe('claudeForkBoundaryHint', () => {
++    const msg = (seq: number, localId: string | null, role: 'user' | 'agent', text: string, invoked = true) => ({
++        seq, localId, createdAt: seq, invokedAt: invoked ? seq : null,
++        content: role === 'user' ? { role: 'user', content: { type: 'text', text } } : { role: 'agent', content: { type: 'output' } }
++    })
++    it('returns the prompt text and later delivered prompts that contain it', () => {
++        const messages = [msg(1, 'u1', 'user', 'continue'), msg(2, null, 'agent', ''), msg(3, 'u2', 'user', ' continue '),
++            msg(4, null, 'agent', ''), msg(5, 'u3', 'user', 'please continue now'), msg(6, 'u4', 'user', 'continue', false)]
++        expect(claudeForkBoundaryHint(messages, 'u2')).toEqual({ boundaryText: 'continue', laterMatches: 1 })
++        expect(claudeForkBoundaryHint(messages, 'u1')).toEqual({ boundaryText: 'continue', laterMatches: 2 })
++    })
++    it('rejects a boundary that is not a delivered text prompt', () => {
++        expect(() => claudeForkBoundaryHint([msg(1, 'u1', 'user', 'x', false)], 'u1')).toThrow()
++        expect(() => claudeForkBoundaryHint([msg(1, 'u1', 'user', 'x')], 'missing')).toThrow()
++    })
++})
+diff --git a/hub/src/sync/forkTranscript.ts b/hub/src/sync/forkTranscript.ts
+index 2ac6d75..b8da29e 100644
+--- a/hub/src/sync/forkTranscript.ts
++++ b/hub/src/sync/forkTranscript.ts
+@@ -34,3 +34,38 @@ export function selectForkTranscriptPrefix<T extends {
+     }
+     return scoped.filter((message) => message.invokedAt != null)
+ }
++
++function invokedUserText(message: { content: unknown; invokedAt: number | null }): string | null {
++    if (message.invokedAt == null || !message.content || typeof message.content !== 'object') return null
++    const record = message.content as { role?: unknown; content?: unknown }
++    if (record.role !== 'user' || !record.content || typeof record.content !== 'object') return null
++    const text = (record.content as { text?: unknown }).text
++    return typeof text === 'string' && text.trim() ? text.trim() : null
++}
++
++/**
++ * Locates a historical fork boundary inside a native Claude transcript, which
++ * has no HAPI localIds: the boundary prompt's text plus how many later invoked
++ * prompts also contain that text (the CLI counts matches back from the end).
++ */
++export function claudeForkBoundaryHint<T extends {
++    localId: string | null
++    invokedAt: number | null
++    createdAt: number
++    seq: number
++    content: unknown
++}>(messages: T[], messageLocalId: string): { boundaryText: string; laterMatches: number } {
++    const ordered = messages.slice().sort((a, b) => {
++        const byTime = (a.invokedAt ?? a.createdAt) - (b.invokedAt ?? b.createdAt)
++        return byTime !== 0 ? byTime : a.seq - b.seq
++    })
++    const index = ordered.findIndex((message) => message.localId === messageLocalId)
++    const boundaryText = index >= 0 ? invokedUserText(ordered[index]) : null
++    if (!boundaryText) {
++        throw new Error('Fork boundary must be a delivered text prompt')
++    }
++    const laterMatches = ordered.slice(index + 1)
++        .filter((message) => invokedUserText(message)?.includes(boundaryText))
++        .length
++    return { boundaryText, laterMatches }
++}
+diff --git a/hub/src/sync/rpcGateway.ts b/hub/src/sync/rpcGateway.ts
+index 8eebda1..7f32d4e 100644
+--- a/hub/src/sync/rpcGateway.ts
++++ b/hub/src/sync/rpcGateway.ts
+@@ -190,7 +190,8 @@ export class RpcGateway {
+         // Hub session id to reuse for this spawn. When set, the runner boots the
+         // CLI with `--hapi-session-id`, so the child reuses the existing hub
+         // session row (same id) instead of minting a new one.
+-        forkSession?: boolean
++        forkSession?: boolean,
++        resumeSessionAt?: string
+     ): Promise<
+         | { type: 'success'; sessionId: string }
+         | {
+@@ -222,7 +223,8 @@ export class RpcGateway {
+                     collaborationMode,
+                     copilotAgentMode,
+                     startingMode,
+-                    forkSession: forkSession === true
++                    forkSession: forkSession === true,
++                    ...(forkSession === true && resumeSessionAt ? { resumeSessionAt } : {})
+                 }
+             )
+             if (result && typeof result === 'object') {
+@@ -483,7 +485,7 @@ export class RpcGateway {
+ 
+     async forkConversation(
+         sessionId: string,
+-        params: { messageLocalId?: string }
++        params: { messageLocalId?: string; boundaryText?: string; laterMatches?: number }
+     ): Promise<import('@hapi/protocol/apiTypes').ForkConversationRpcResult> {
+         return await this.sessionRpc(
+             sessionId,
+diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+index e7a3c2a..b078e84 100644
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -36,7 +36,7 @@ import { EventPublisher, type SyncEventListener } from './eventPublisher'
+ import { MachineCache, type Machine } from './machineCache'
+ import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
+ import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
+-import { selectForkTranscriptPrefix } from './forkTranscript'
++import { claudeForkBoundaryHint, selectForkTranscriptPrefix } from './forkTranscript'
+ import { buildForkSessionSummary } from './forkSessionSummary'
+ import {
+     RpcGateway,
+@@ -1760,9 +1760,12 @@ export class SyncEngine {
+ 
+         let rpcResult: Awaited<ReturnType<RpcGateway['forkConversation']>>
+         try {
++            const claudeHint = messageLocalId && this.resolveFlavor(source) === 'claude'
++                ? claudeForkBoundaryHint(this.store.messages.getAllMessages(sessionId), messageLocalId)
++                : null
+             rpcResult = await this.rpcGateway.forkConversation(
+                 sessionId,
+-                messageLocalId ? { messageLocalId } : {}
++                messageLocalId ? { messageLocalId, ...(claudeHint ?? {}) } : {}
+             )
+         } catch (error) {
+             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
+@@ -1888,7 +1891,8 @@ export class SyncEngine {
+                 source.collaborationMode,
+                 undefined,
+                 undefined,
+-                rpcResult.forkSession === true
++                rpcResult.forkSession === true,
++                rpcResult.forkSession === true ? rpcResult.resumeSessionAt : undefined
+             )
+             if (spawn.type !== 'success') {
+                 throw new Error(spawn.message)
+diff --git a/shared/src/apiTypes.ts b/shared/src/apiTypes.ts
+index 8d5a031..6544a09 100644
+--- a/shared/src/apiTypes.ts
++++ b/shared/src/apiTypes.ts
+@@ -594,6 +594,8 @@ export type ForkConversationRpcResult = {
+     sessionId?: string
+     /** When true, hub must spawn with --fork-session (Claude). */
+     forkSession?: boolean
++    /** Claude historical fork: native message uuid to resume at (--resume-session-at). */
++    resumeSessionAt?: string
+ }
+ 
+ export type RewindConversationErrorCode =
+diff --git a/shared/src/conversationHistory.test.ts b/shared/src/conversationHistory.test.ts
+index 81971b3..2411346 100644
+--- a/shared/src/conversationHistory.test.ts
++++ b/shared/src/conversationHistory.test.ts
+@@ -8,7 +8,8 @@ import {
+ describe('conversationHistory capabilities', () => {
+     it('only exposes supported flags', () => {
+         expect(toConversationHistoryCapabilities(CLAUDE_CONVERSATION_HISTORY)).toEqual({
+-            forkCurrent: true
++            forkCurrent: true,
++            forkAtMessage: true
+         })
+     })
+ 
+diff --git a/shared/src/conversationHistory.ts b/shared/src/conversationHistory.ts
+index f6aedff..8f92f76 100644
+--- a/shared/src/conversationHistory.ts
++++ b/shared/src/conversationHistory.ts
+@@ -47,7 +47,9 @@ export const UNSUPPORTED_CONVERSATION_HISTORY: ConversationHistoryCapabilityStat
+ 
+ export const CLAUDE_CONVERSATION_HISTORY: ConversationHistoryCapabilityStates = {
+     forkCurrent: 'supported',
+-    forkAtMessage: 'unsupported',
++    // Historical fork resumes the native transcript at the last assistant entry
++    // before the boundary prompt (--fork-session --resume-session-at <uuid>).
++    forkAtMessage: 'supported',
+     rewindToMessage: 'unsupported'
+ }
+ 
+diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+index 6fc12c7..21d2c44 100644
+--- a/web/src/components/SessionChat.tsx
++++ b/web/src/components/SessionChat.tsx
+@@ -1538,8 +1538,9 @@ function SessionChatInner(props: SessionChatProps) {
+     )
+ 
+     const assistantForkBoundaries = useMemo(() => findAssistantForkBoundaries(
+-        visibleBlocks, props.session.metadata?.conversationHistoryPoints
+-    ), [visibleBlocks, props.session.metadata?.conversationHistoryPoints])
++        visibleBlocks, props.session.metadata?.conversationHistoryPoints,
++        (props.session.metadata?.flavor ?? 'claude') === 'claude'
++    ), [visibleBlocks, props.session.metadata?.conversationHistoryPoints, props.session.metadata?.flavor])
+     const forkBoundaryAfter = useCallback((messageId: string) => assistantForkBoundaries.get(messageId), [assistantForkBoundaries])
+ 
+     const isLatestCompletedBoundary = useCallback((messageId: string) => {
+diff --git a/web/src/lib/assistant-runtime.test.ts b/web/src/lib/assistant-runtime.test.ts
+index 4a3c06c..3ecc6a7 100644
+--- a/web/src/lib/assistant-runtime.test.ts
++++ b/web/src/lib/assistant-runtime.test.ts
+@@ -886,4 +886,11 @@ describe('assistant reply fork boundaries', () => {
+         expect(findAssistantForkBoundaries([agentText('a')], {}).size).toBe(0)
+         expect(findAssistantForkBoundaries([agentText('a'), userText('queued', { localId: 'l' })], { l: true }).size).toBe(0)
+     })
++    it('offers every delivered prompt as a boundary when the agent resolves its own transcript (Claude)', () => {
++        const blocks = [agentText('a1'), userText('u1', { localId: 'l1', invokedAt: 1 }),
++            agentText('a2'), userText('u2', { localId: 'l2', invokedAt: 2 }), agentText('a3'), userText('queued', { localId: 'l3' })]
++        expect([...findAssistantForkBoundaries(blocks, {}, true)])
++            .toEqual([['agent-text:a1', 'l1'], ['agent-text:a2', 'l2']])
++        expect(findAssistantForkBoundaries(blocks, {}).size).toBe(0)
++    })
+ })
+diff --git a/web/src/lib/assistant-runtime.ts b/web/src/lib/assistant-runtime.ts
+index f92289e..ca08c9b 100644
+--- a/web/src/lib/assistant-runtime.ts
++++ b/web/src/lib/assistant-runtime.ts
+@@ -459,7 +459,10 @@ export function findLatestCompletedBoundaryId(
+  */
+ export function findAssistantForkBoundaries(
+     blocks: readonly VisibleChatBlock[],
+-    nativePoints: Record<string, boolean> = {}
++    nativePoints: Record<string, boolean> = {},
++    // Claude resolves any delivered prompt from its native transcript, so it
++    // needs no recorded history points.
++    anyInvokedPrompt = false
+ ): Map<string, string> {
+     const result = new Map<string, string>()
+     let assistantId: string | undefined
+@@ -469,7 +472,7 @@ export function findAssistantForkBoundaries(
+         if (role === 'assistant' && previousRole !== 'assistant') assistantId = threadMessageId
+         if (role === 'user') {
+             const localId = 'localId' in block ? block.localId : null
+-            if (assistantId && block.invokedAt != null && localId && nativePoints[localId] === true) {
++            if (assistantId && block.invokedAt != null && localId && (anyInvokedPrompt || nativePoints[localId] === true)) {
+                 result.set(assistantId, localId)
+             }
+             assistantId = undefined
+diff --git a/cli/src/claude/utils/forkBoundary.ts b/cli/src/claude/utils/forkBoundary.ts
+new file mode 100644
+index 0000000..7ea6fc4
+--- /dev/null
++++ b/cli/src/claude/utils/forkBoundary.ts
+@@ -0,0 +1,68 @@
++/**
++ * Historical fork for Claude: find the native transcript point just before a
++ * HAPI prompt. Claude transcripts carry no HAPI localIds, so the hub sends the
++ * boundary prompt's text and how many later delivered prompts also contain it;
++ * this walks the active chain, matches back from the end, and returns the last
++ * assistant entry before that prompt (the `--resume-session-at` target).
++ */
++type Entry = {
++    uuid?: string
++    parentUuid?: string | null
++    logicalParentUuid?: string | null
++    type?: string
++    isSidechain?: boolean
++    isMeta?: boolean
++    isCompactSummary?: boolean
++    message?: { role?: string; content?: unknown }
++}
++
++function promptText(entry: Entry): string | null {
++    if (entry.type !== 'user' || entry.isMeta || entry.isCompactSummary || entry.message?.role !== 'user') return null
++    const content = entry.message.content
++    if (typeof content === 'string') return content
++    if (!Array.isArray(content)) return null
++    if (content.some((block) => block && typeof block === 'object' && (block as { type?: unknown }).type === 'tool_result')) return null
++    const text = content
++        .filter((block): block is { type: 'text'; text: string } => Boolean(block) && typeof block === 'object'
++            && (block as { type?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string')
++        .map((block) => block.text)
++        .join('\n')
++    return text || null
++}
++
++const normalize = (text: string): string => text.replace(/\r\n/g, '\n').trim()
++
++export function findClaudeForkResumePoint(jsonl: string, boundaryText: string, laterMatches: number): string {
++    const wanted = normalize(boundaryText)
++    if (!wanted) throw new Error('Fork boundary text is empty')
++    const byUuid = new Map<string, Entry>()
++    let leaf: Entry | null = null
++    for (const line of jsonl.split('\n')) {
++        if (!line.trim()) continue
++        let entry: Entry
++        try { entry = JSON.parse(line) as Entry } catch { continue }
++        if (!entry || typeof entry.uuid !== 'string') continue
++        byUuid.set(entry.uuid, entry)
++        if (!entry.isSidechain && (entry.type === 'user' || entry.type === 'assistant')) leaf = entry
++    }
++    // Active chain, oldest first. Compaction boundaries link back through logicalParentUuid.
++    const chain: Entry[] = []
++    const seen = new Set<string>()
++    for (let entry: Entry | undefined = leaf ?? undefined; entry?.uuid && !seen.has(entry.uuid);) {
++        seen.add(entry.uuid)
++        chain.push(entry)
++        const parent = entry.parentUuid ?? entry.logicalParentUuid ?? null
++        entry = parent ? byUuid.get(parent) : undefined
++    }
++    chain.reverse()
++    const matches = chain
++        .map((entry, index) => ({ index, text: promptText(entry) }))
++        .filter((item) => item.text !== null && normalize(item.text).includes(wanted))
++    const target = matches[matches.length - 1 - Math.max(0, laterMatches)]
++    if (!target) throw new Error('Could not find that message in the Claude transcript')
++    for (let i = target.index - 1; i >= 0; i--) {
++        const entry = chain[i]
++        if (entry.type === 'assistant' && entry.uuid) return entry.uuid
++    }
++    throw new Error('Nothing to branch from before the first message; start a new chat instead')
++}
+diff --git a/cli/src/claude/utils/forkBoundary.test.ts b/cli/src/claude/utils/forkBoundary.test.ts
+new file mode 100644
+index 0000000..2aef23a
+--- /dev/null
++++ b/cli/src/claude/utils/forkBoundary.test.ts
+@@ -0,0 +1,40 @@
++import { describe, expect, it } from 'vitest'
++import { findClaudeForkResumePoint } from './forkBoundary'
++
++const line = (entry: Record<string, unknown>) => JSON.stringify(entry)
++const user = (uuid: string, parentUuid: string | null, content: unknown, extra: Record<string, unknown> = {}) =>
++    line({ type: 'user', uuid, parentUuid, message: { role: 'user', content }, ...extra })
++const assistant = (uuid: string, parentUuid: string) =>
++    line({ type: 'assistant', uuid, parentUuid, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } })
++
++describe('findClaudeForkResumePoint', () => {
++    const transcript = [
++        user('u1', null, 'first task'),
++        assistant('a1', 'u1'),
++        user('u2', 'a1', [{ type: 'text', text: 'continue' }]),
++        assistant('a2a', 'u2'),
++        user('t2', 'a2a', [{ type: 'tool_result', tool_use_id: 'x', content: 'continue' }]),
++        assistant('a2', 't2'),
++        user('meta', 'a2', 'continue', { isMeta: true }),
++        user('u3', 'meta', '/home/file.png\ncontinue'),
++        assistant('a3', 'u3'),
++        user('side', 'a3', 'continue', { isSidechain: true }),
++    ].join('\n')
++
++    it('returns the last assistant entry before the matched prompt, counting matches from the end', () => {
++        expect(findClaudeForkResumePoint(transcript, 'continue', 0)).toBe('a2')
++        expect(findClaudeForkResumePoint(transcript, 'continue', 1)).toBe('a1')
++    })
++
++    it('follows compaction boundaries and refuses the first prompt or a missing one', () => {
++        const compacted = [
++            user('u1', null, 'first task'), assistant('a1', 'u1'),
++            line({ type: 'system', subtype: 'compact_boundary', uuid: 'c', parentUuid: null, logicalParentUuid: 'a1' }),
++            user('sum', 'c', 'summary', { isCompactSummary: true }),
++            user('u2', 'sum', 'next'), assistant('a2', 'u2'),
++        ].join('\n')
++        expect(findClaudeForkResumePoint(compacted, 'next', 0)).toBe('a1')
++        expect(() => findClaudeForkResumePoint(compacted, 'first task', 0)).toThrow(/first message/)
++        expect(() => findClaudeForkResumePoint(compacted, 'nope', 0)).toThrow(/Could not find/)
++    })
++})
