@@ -1,0 +1,1104 @@
+diff --git a/cli/src/agent/backends/acp/AcpMessageHandler.ts b/cli/src/agent/backends/acp/AcpMessageHandler.ts
+index 69aaec3..30745a1 100644
+--- a/cli/src/agent/backends/acp/AcpMessageHandler.ts
++++ b/cli/src/agent/backends/acp/AcpMessageHandler.ts
+@@ -42,6 +42,7 @@ function resolveToolInputFallbacks(
+ type DerivedToolName = ReturnType<typeof deriveToolNameWithSource>;
+ 
+ const REASONING_SNAPSHOT_INTERVAL_MS = 250;
++const TEXT_SNAPSHOT_INTERVAL_MS = 180;
+ 
+ /**
+  * Extracts _meta.kind from the first diff block in a content array.
+@@ -400,6 +401,10 @@ export class AcpMessageHandler {
+     private readonly toolCalls = new Map<string, { name: string; input: unknown }>();
+     private acceptingUpdates = true;
+     private bufferedText = '';
++    private textStreamId: string | null = null;
++    private lastTextSnapshotAt: number | null = null;
++    private lastTextSnapshotText = '';
++    private textSnapshotEmitted = false;
+     // Array buffer avoids the O(N²) string concatenation that per-token
+     // ACP streams (OpenCode/Zen emits one chunk per generated token) would
+     // otherwise incur — a 10k-token reasoning trace allocates 10k full-buffer
+@@ -426,7 +431,7 @@ export class AcpMessageHandler {
+     /** Drop late updates from a cancelled prompt before the next handler exists. */
+     deactivate(): void {
+         this.acceptingUpdates = false;
+-        this.bufferedText = '';
++        this.resetTextState();
+         this.bufferedReasoning = [];
+         this.resetReasoningState();
+     }
+@@ -447,14 +452,16 @@ export class AcpMessageHandler {
+      */
+     flushText(): void {
+         if (!this.bufferedText) {
++            this.resetTextState();
+             return;
+         }
+         const text = this.bufferedText;
+-        this.bufferedText = '';
++        const id = this.textSnapshotEmitted ? this.textStreamId ?? undefined : undefined;
++        this.resetTextState();
+         if (isInternalEventJson(text)) {
+             return;
+         }
+-        this.onMessage({ type: 'text', text });
++        this.onMessage(id ? { type: 'text', text, id, streamSnapshot: true } : { type: 'text', text });
+     }
+ 
+     /**
+@@ -506,6 +513,7 @@ export class AcpMessageHandler {
+         if (this.textChunkMode === 'delta') {
+             if (text) {
+                 this.bufferedText += text;
++                this.emitTextSnapshotIfDue();
+             }
+             return;
+         }
+@@ -515,6 +523,7 @@ export class AcpMessageHandler {
+         }
+         if (!this.bufferedText) {
+             this.bufferedText = text;
++            this.emitTextSnapshotIfDue();
+             return;
+         }
+         if (text === this.bufferedText) {
+@@ -522,6 +531,7 @@ export class AcpMessageHandler {
+         }
+         if (text.startsWith(this.bufferedText)) {
+             this.bufferedText = text;
++            this.emitTextSnapshotIfDue();
+             return;
+         }
+         if (this.bufferedText.startsWith(text)) {
+@@ -532,16 +542,56 @@ export class AcpMessageHandler {
+         }
+         if (text.endsWith(this.bufferedText)) {
+             this.bufferedText = text;
++            this.emitTextSnapshotIfDue();
+             return;
+         }
+ 
+         const overlap = getSuffixPrefixOverlap(this.bufferedText, text);
+         if (overlap > 0) {
+             this.bufferedText += text.slice(overlap);
++            this.emitTextSnapshotIfDue();
+             return;
+         }
+ 
+         this.bufferedText += text;
++        this.emitTextSnapshotIfDue();
++    }
++
++    private emitTextSnapshotIfDue(): void {
++        if (!this.textStreamId) {
++            this.textStreamId = randomUUID();
++        }
++        const now = Date.now();
++        if (this.lastTextSnapshotAt === null) {
++            this.lastTextSnapshotAt = now;
++            return;
++        }
++        if (now - this.lastTextSnapshotAt < TEXT_SNAPSHOT_INTERVAL_MS) {
++            return;
++        }
++        const text = this.bufferedText;
++        if (text.trim().length === 0 || text === this.lastTextSnapshotText || isInternalEventJson(text)) {
++            this.lastTextSnapshotAt = now;
++            return;
++        }
++        this.lastTextSnapshotAt = now;
++        this.lastTextSnapshotText = text;
++        this.textSnapshotEmitted = true;
++        this.onMessage({
++            type: 'text',
++            text,
++            id: this.textStreamId,
++            live: true,
++            streamSnapshot: true
++        });
++    }
++
++    private resetTextState(): void {
++        this.bufferedText = '';
++        this.textStreamId = null;
++        this.lastTextSnapshotAt = null;
++        this.lastTextSnapshotText = '';
++        this.textSnapshotEmitted = false;
+     }
+ 
+     private appendReasoningChunk(text: string): void {
+diff --git a/cli/src/agent/backends/acp/AcpSdkBackend.ts b/cli/src/agent/backends/acp/AcpSdkBackend.ts
+index ee388e6..740adb3 100644
+--- a/cli/src/agent/backends/acp/AcpSdkBackend.ts
++++ b/cli/src/agent/backends/acp/AcpSdkBackend.ts
+@@ -374,6 +374,24 @@ export class AcpSdkBackend implements AgentBackend {
+         return sessionId;
+     }
+ 
++    async forkSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
++        if (!this.transport) {
++            throw new Error('ACP transport not initialized');
++        }
++        await this.waitForResponseComplete();
++        const response = await this.transport.sendRequest('session/fork', {
++            sessionId: config.sessionId,
++            cwd: config.cwd,
++            mcpServers: config.mcpServers
++        });
++        const forkedSessionId = isObject(response) ? asString(response.sessionId) : null;
++        if (!forkedSessionId) {
++            throw new Error('Invalid session/fork response from ACP agent');
++        }
++        this.captureSessionMetadata(forkedSessionId, response);
++        return forkedSessionId;
++    }
++
+     async setModel(
+         sessionId: string,
+         modelId: string,
+@@ -429,11 +447,10 @@ export class AcpSdkBackend implements AgentBackend {
+ 
+         if (usedConfigOption) {
+             this.captureSessionMetadata(sessionId, response);
+-        } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok') {
+-            // OpenCode's set_model response only carries an opaque `_meta` block,
+-            // not `availableModels`/`currentModelId`. Optimistically update the
+-            // cached currentModelId (the call succeeded, so the agent has switched)
+-            // while preserving the availableModels list captured from session/new.
++        } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok' || opts?.flavor === 'agy') {
++            // OpenCode/Grok/Agy set_model responses may carry an empty object or
++            // opaque `_meta`, not `availableModels`/`currentModelId`. Optimistically
++            // update cached currentModelId while preserving availableModels.
+             this.updateCurrentModelOptimistic(sessionId, modelId);
+             if (opts.flavor === 'opencode') {
+                 const options = this.sessionConfigOptions.get(sessionId);
+diff --git a/cli/src/agent/types.ts b/cli/src/agent/types.ts
+index 6a39494..d61a1af 100644
+--- a/cli/src/agent/types.ts
++++ b/cli/src/agent/types.ts
+@@ -13,15 +13,23 @@ export type McpServerStdio = {
+     env: McpEnvVar[];
+ };
+ 
++export type McpServerHttp = {
++    type: 'http';
++    name: string;
++    url: string;
++    headers?: Array<{ name: string; value: string }>;
++};
++
++export type McpServerConfig = McpServerStdio | McpServerHttp;
++
+ export type AgentSessionConfig = {
+     cwd: string;
+-    mcpServers: McpServerStdio[];
++    mcpServers: McpServerConfig[];
+ };
+ 
+-export type PromptContent = {
+-    type: 'text';
+-    text: string;
+-};
++export type PromptContent =
++    | { type: 'text'; text: string }
++    | { type: 'image'; data: string; mimeType: string };
+ 
+ export type PlanItem = {
+     content: string;
+diff --git a/cli/src/agy/agyAcpLauncher.test.ts b/cli/src/agy/agyAcpLauncher.test.ts
+new file mode 100644
+index 0000000..8e80166
+--- /dev/null
++++ b/cli/src/agy/agyAcpLauncher.test.ts
+@@ -0,0 +1,100 @@
++import { describe, expect, it, vi } from 'vitest';
++import { AcpMessageHandler } from '@/agent/backends/acp/AcpMessageHandler';
++import { AgyPermissionHandler } from './utils/permissionHandler';
++import type { AgentBackend, AgentMessage, PermissionRequest } from '@/agent/types';
++import type { ApiSessionClient } from '@/api/apiSession';
++
++function createPermissionHarness(mode: 'always-proceed' | 'request-review') {
++    let requestCb: ((req: PermissionRequest) => void) | null = null;
++    const respondToPermission = vi.fn(async () => {});
++    const cancelPrompt = vi.fn(async () => {});
++    const backend = {
++        onPermissionRequest: (cb: (req: PermissionRequest) => void) => { requestCb = cb; },
++        respondToPermission,
++        cancelPrompt,
++    } as unknown as AgentBackend;
++    const agentState: Record<string, any> = { requests: {}, completedRequests: {} };
++    const rpcHandlers = new Map<string, (data: any) => Promise<any>>();
++    const session = {
++        rpcHandlerManager: {
++            registerHandler: (method: string, handler: (data: any) => Promise<any>) => {
++                rpcHandlers.set(method, handler);
++            }
++        },
++        updateAgentState: (mutator: (state: any) => any) => {
++            Object.assign(agentState, mutator(agentState));
++        },
++    } as unknown as ApiSessionClient;
++    const handler = new AgyPermissionHandler(session, backend, () => mode);
++    return { handler, backend, respondToPermission, cancelPrompt, agentState, rpcHandlers, emit: (req: PermissionRequest) => requestCb?.(req) };
++}
++
++describe('AgyPermissionHandler', () => {
++    it('auto-approves requests immediately in always-proceed mode', async () => {
++        const harness = createPermissionHarness('always-proceed');
++        harness.emit({
++            id: 'req-1',
++            sessionId: 'ses-1',
++            toolCallId: 'tc-1',
++            title: 'run_command',
++            kind: 'execute',
++            rawInput: { CommandLine: 'echo ok' },
++            options: [
++                { optionId: 'allow-always', name: 'Always allow', kind: 'allow_always' },
++                { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
++            ],
++        });
++        await new Promise((r) => setTimeout(r, 10));
++        expect(harness.respondToPermission).toHaveBeenCalledWith(
++            'ses-1',
++            expect.objectContaining({ id: 'req-1' }),
++            { outcome: 'selected', optionId: 'allow-always' }
++        );
++    });
++
++    it('queues interactive requests in request-review mode until approved', async () => {
++        const harness = createPermissionHarness('request-review');
++        harness.emit({
++            id: 'req-2',
++            sessionId: 'ses-1',
++            toolCallId: 'tc-2',
++            title: 'run_command',
++            kind: 'execute',
++            rawInput: { CommandLine: 'rm -rf tmp' },
++            options: [
++                { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
++                { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
++            ],
++        });
++        expect(harness.respondToPermission).not.toHaveBeenCalled();
++        expect(harness.agentState.requests['req-2']).toBeDefined();
++        await harness.rpcHandlers.get('permission')?.({ id: 'req-2', approved: true, decision: 'approved' });
++        expect(harness.respondToPermission).toHaveBeenCalledWith(
++            'ses-1',
++            expect.objectContaining({ id: 'req-2' }),
++            { outcome: 'selected', optionId: 'allow-once' }
++        );
++    });
++});
++
++describe('AcpMessageHandler live text streaming', () => {
++    it('emits throttled live text snapshots and settles with the same id on flushText', async () => {
++        vi.useFakeTimers();
++        try {
++            const emitted: AgentMessage[] = [];
++            const handler = new AcpMessageHandler((msg) => emitted.push(msg), { textChunkMode: 'delta', flavor: 'agy' });
++            await handler.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } });
++            vi.advanceTimersByTime(200);
++            await handler.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'world' } });
++            expect(emitted).toHaveLength(1);
++            expect(emitted[0]).toMatchObject({ type: 'text', text: 'Hello world', live: true, streamSnapshot: true });
++            const streamId = (emitted[0] as any).id;
++            expect(typeof streamId).toBe('string');
++            handler.flushText();
++            expect(emitted).toHaveLength(2);
++            expect(emitted[1]).toEqual({ type: 'text', text: 'Hello world', id: streamId, streamSnapshot: true });
++        } finally {
++            vi.useRealTimers();
++        }
++    });
++});
+diff --git a/cli/src/agy/agyAcpLauncher.ts b/cli/src/agy/agyAcpLauncher.ts
+new file mode 100644
+index 0000000..0be2e22
+--- /dev/null
++++ b/cli/src/agy/agyAcpLauncher.ts
+@@ -0,0 +1,362 @@
++import React from 'react';
++import { readFile } from 'node:fs/promises';
++import { extname } from 'node:path';
++import { logger } from '@/ui/logger';
++import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
++import {
++    RemoteLauncherBase,
++    type RemoteLauncherDisplayContext,
++    type RemoteLauncherExitReason,
++} from '@/modules/common/remote/RemoteLauncherBase';
++import { AcpSdkBackend, type AcpStderrError } from '@/agent/backends/acp';
++import { registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
++import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
++import { convertAgentMessage } from '@/agent/messageConverter';
++import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
++import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
++import { createAgyAcpBackend } from './utils/agyBackend';
++import { AgyPermissionHandler } from './utils/permissionHandler';
++import type { AgySession } from './session';
++import type { PermissionMode } from './types';
++import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle';
++import { readAgyConversationTitle } from './utils/agySessionTitle';
++
++const IMAGE_MIME_BY_EXT: Record<string, string> = {
++    '.png': 'image/png',
++    '.jpg': 'image/jpeg',
++    '.jpeg': 'image/jpeg',
++    '.gif': 'image/gif',
++    '.webp': 'image/webp',
++};
++const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024;
++
++function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
++    return Object.entries(config).map(([name, entry]) => ({
++        name,
++        command: entry.command,
++        args: entry.args,
++        env: [],
++    }));
++}
++
++async function buildAgyPromptContent(text: string): Promise<PromptContent[]> {
++    const content: PromptContent[] = [];
++    const seen = new Set<string>();
++    const attachmentPattern = /(?:^|\s)@(\/tmp\/hapi-blobs\/[^\s]+)/g;
++    let match: RegExpExecArray | null;
++    while ((match = attachmentPattern.exec(text)) !== null) {
++        const filePath = match[1];
++        if (!filePath || seen.has(filePath)) continue;
++        seen.add(filePath);
++        const mimeType = IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()];
++        if (!mimeType) continue;
++        try {
++            const bytes = await readFile(filePath);
++            if (bytes.byteLength > 0 && bytes.byteLength <= MAX_INLINE_IMAGE_BYTES) {
++                content.push({ type: 'image', data: bytes.toString('base64'), mimeType });
++            }
++        } catch {
++            // Fall back to text @path reference if the file is unreadable.
++        }
++    }
++    content.push({ type: 'text', text });
++    return content;
++}
++
++export class AgyAcpLauncher extends RemoteLauncherBase {
++    private readonly session: AgySession;
++    private readonly syncNativeTitle: (title: unknown) => void;
++    private readonly loopAbortController = new AbortController();
++    private backend: AcpSdkBackend | null = null;
++    private permissionHandler: AgyPermissionHandler | null = null;
++    private happyServer: { stop: () => void } | null = null;
++    private activeAcpSessionId: string | null = null;
++    private currentBackendModel: string | null = null;
++    private currentBackendEffort: string | null = null;
++    private currentPermissionMode: PermissionMode | undefined;
++    private mcpServerList: McpServerStdio[] = [];
++    private promptInFlight = false;
++
++    constructor(session: AgySession) {
++        super(process.env.DEBUG ? session.logPath : undefined);
++        this.session = session;
++        this.syncNativeTitle = createNativeSessionTitleMetadataSync(this.session.client);
++        this.currentPermissionMode = session.getPermissionMode() as PermissionMode | undefined;
++        this.session.setKillHandler(() => this.handleKill());
++    }
++
++    protected createDisplay(context: RemoteLauncherDisplayContext): React.ReactElement {
++        return React.createElement(RemoteModeDisplay, context);
++    }
++
++    protected getCurrentSessionId(): string | null {
++        return this.activeAcpSessionId ?? this.session.sessionId;
++    }
++
++    public async launch(): Promise<RemoteLauncherExitReason> {
++        return this.start({
++            onExit: () => this.handleExitFromUi(),
++        });
++    }
++
++    private async handleKill(): Promise<void> {
++        this.loopAbortController.abort();
++        await this.handleAbort();
++    }
++
++    private async handleExitFromUi(): Promise<void> {
++        await this.requestExit('exit', async () => {
++            this.loopAbortController.abort();
++            await this.handleAbort();
++        });
++    }
++
++    private async handleAbort(): Promise<void> {
++        logger.debug('[agy-acp] handleAbort');
++        if (this.backend && this.activeAcpSessionId && this.promptInFlight) {
++            try {
++                await this.backend.cancelPrompt(this.activeAcpSessionId);
++            } catch (error) {
++                logger.debug('[agy-acp] cancelPrompt error', error);
++            }
++        }
++        await this.permissionHandler?.cancelAll('Turn aborted');
++    }
++
++    private async syncTitleIfKnown(): Promise<void> {
++        const sid = this.activeAcpSessionId;
++        if (!sid) return;
++        try {
++            this.syncNativeTitle(await readAgyConversationTitle(sid));
++        } catch {
++            // Best-effort.
++        }
++    }
++
++    private handleAgentMessage(message: AgentMessage): void {
++        const converted = convertAgentMessage(message, this.currentBackendModel);
++        if (converted) {
++            this.session.sendAgentMessage(converted);
++        }
++        switch (message.type) {
++            case 'text':
++                if (!message.live) this.messageBuffer.addMessage(message.text, 'assistant');
++                break;
++            case 'reasoning':
++                if (!message.live) this.messageBuffer.addMessage(`[Thinking] ${message.text.slice(0, 100)}`, 'system');
++                break;
++            case 'tool_call':
++                this.messageBuffer.addMessage(`Tool: ${message.name}`, 'tool');
++                break;
++            case 'error':
++                this.messageBuffer.addMessage(message.message, 'status');
++                break;
++            default:
++                break;
++        }
++    }
++
++    private handleStderrError(error: AcpStderrError): void {
++        logger.debug('[agy-acp] stderr error', error);
++        this.session.sendSessionEvent({ type: 'error', message: error.message });
++    }
++
++    private async applyModelAndEffort(model: string | null | undefined, effort: string | null | undefined): Promise<void> {
++        if (!this.backend || !this.activeAcpSessionId) return;
++        if (model && model !== this.currentBackendModel) {
++            try {
++                await this.backend.setModel(this.activeAcpSessionId, model, { flavor: 'agy' });
++                this.currentBackendModel = model;
++            } catch (error) {
++                logger.debug(`[agy-acp] setModel(${model}) failed`, error);
++                this.session.sendSessionEvent({
++                    type: 'message',
++                    message: `Failed to switch Antigravity model to ${model}: ${error instanceof Error ? error.message : String(error)}`
++                });
++            }
++        }
++        if (effort && effort !== this.currentBackendEffort) {
++            const thoughtOption = this.backend.getThoughtLevelConfigOption(this.activeAcpSessionId);
++            if (thoughtOption) {
++                try {
++                    await this.backend.setConfigOption(this.activeAcpSessionId, thoughtOption.id, effort);
++                    this.currentBackendEffort = effort;
++                } catch (error) {
++                    logger.debug(`[agy-acp] setConfigOption(${thoughtOption.id}=${effort}) failed`, error);
++                }
++            }
++        }
++    }
++
++    protected async runMainLoop(): Promise<void> {
++        logger.debug('[agy-acp] Starting Antigravity ACP launcher');
++        const session = this.session;
++
++        const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
++            enableChangeTitle: true,
++            skillLookup: { workingDirectory: session.path, flavor: 'agy' },
++        });
++        this.happyServer = happyServer;
++        this.mcpServerList = toAcpMcpServers(mcpServers);
++
++        const backend = createAgyAcpBackend();
++        this.backend = backend;
++        registerAcpSessionTitleSync(backend, session.client);
++        backend.setUsageUpdateListener((usageMessage) => {
++            this.handleAgentMessage(usageMessage);
++        });
++        backend.onStderrError((error) => this.handleStderrError(error));
++
++        this.permissionHandler = new AgyPermissionHandler(
++            session.client,
++            backend,
++            () => this.currentPermissionMode ?? (session.getPermissionMode() as PermissionMode | undefined)
++        );
++
++        this.setupAbortHandlers(session.client.rpcHandlerManager, {
++            onAbort: () => this.handleAbort(),
++            onSwitch: () => {},
++        });
++
++        await backend.initialize();
++
++        let acpSessionId: string;
++        const resumeId = session.sessionId;
++        if (resumeId) {
++            try {
++                acpSessionId = await backend.loadSession({
++                    sessionId: resumeId,
++                    cwd: session.path,
++                    mcpServers: this.mcpServerList,
++                });
++            } catch (error) {
++                logger.warn('[agy-acp] loadSession failed, starting fresh session', error);
++                acpSessionId = await backend.newSession({
++                    cwd: session.path,
++                    mcpServers: this.mcpServerList,
++                });
++            }
++        } else {
++            acpSessionId = await backend.newSession({
++                cwd: session.path,
++                mcpServers: this.mcpServerList,
++            });
++        }
++
++        this.activeAcpSessionId = acpSessionId;
++        this.currentBackendModel = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null;
++        this.currentBackendEffort = backend.getThoughtLevelConfigOption(acpSessionId)?.currentValue ?? null;
++        session.onSessionFound(acpSessionId);
++        session.client.updateMetadata((metadata) => ({
++            ...metadata,
++            capabilities: {
++                ...metadata.capabilities,
++                terminal: true,
++                conversationHistory: { forkCurrent: true, forkAtMessage: false, rewindToMessage: false },
++            },
++        }));
++        await this.applyModelAndEffort(session.getModel(), session.getEffort());
++        session.client.emitSessionReady();
++        void this.syncTitleIfKnown();
++
++        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async () => {
++            if (!this.backend || !this.activeAcpSessionId) throw new Error('Antigravity ACP session is not ready');
++            if (this.promptInFlight) throw new Error('Session is busy');
++            const forkedId = await this.backend.forkSession({
++                sessionId: this.activeAcpSessionId,
++                cwd: session.path,
++                mcpServers: this.mcpServerList,
++            });
++            return { nativeSessionId: forkedId };
++        });
++
++        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ClearConversation, async () => {
++            if (!this.backend) throw new Error('Antigravity ACP backend is not ready');
++            if (this.promptInFlight) await this.handleAbort();
++            const freshId = await this.backend.newSession({
++                cwd: session.path,
++                mcpServers: this.mcpServerList,
++            });
++            this.activeAcpSessionId = freshId;
++            session.onSessionFound(freshId);
++            await this.applyModelAndEffort(session.getModel(), session.getEffort());
++            return { nativeSessionId: freshId };
++        });
++
++        try {
++            while (!this.exitReason && !this.loopAbortController.signal.aborted) {
++                const batch = await session.queue.waitForMessagesAndGetAsString(this.loopAbortController.signal);
++                if (!batch) break;
++
++                const localIds = batch.items
++                    .map((item) => item.localId)
++                    .filter((id): id is string => Boolean(id));
++                if (localIds.length > 0) {
++                    session.client.emitMessagesConsumed(localIds);
++                }
++
++                this.currentPermissionMode = batch.mode.permissionMode;
++                await this.applyModelAndEffort(batch.mode.model, batch.mode.effort);
++
++                const promptContent = await buildAgyPromptContent(batch.message);
++                this.promptInFlight = true;
++                session.onThinkingChange(true);
++                try {
++                    await backend.prompt(this.activeAcpSessionId!, promptContent, (msg) => {
++                        this.handleAgentMessage(msg);
++                    });
++                    void this.syncTitleIfKnown();
++                } catch (error) {
++                    const message = error instanceof Error ? error.message : String(error);
++                    logger.warn('[agy-acp] prompt failed', error);
++                    session.sendSessionEvent({ type: 'error', message: `Antigravity turn failed: ${message}` });
++                } finally {
++                    this.promptInFlight = false;
++                    session.onThinkingChange(false);
++                    await this.permissionHandler?.cancelAll('Prompt finished');
++                    if (session.queue.size() === 0 && !this.exitReason) {
++                        session.sendSessionEvent({ type: 'ready' });
++                    }
++                }
++            }
++        } finally {
++            await this.cleanup();
++        }
++    }
++
++    protected async cleanup(): Promise<void> {
++        this.clearAbortHandlers(this.session.client.rpcHandlerManager);
++        if (this.permissionHandler) {
++            try {
++                await this.permissionHandler.cancelAll('Session ended');
++            } catch {
++                // Best-effort.
++            } finally {
++                this.permissionHandler = null;
++            }
++        }
++        if (this.backend) {
++            try {
++                await this.backend.disconnect();
++            } catch {
++                // Best-effort.
++            } finally {
++                this.backend = null;
++            }
++        }
++        if (this.happyServer) {
++            try {
++                this.happyServer.stop();
++            } catch {
++                // Best-effort.
++            } finally {
++                this.happyServer = null;
++            }
++        }
++    }
++}
++
++export async function agyAcpLauncher(session: AgySession): Promise<RemoteLauncherExitReason> {
++    const launcher = new AgyAcpLauncher(session);
++    return launcher.launch();
++}
+diff --git a/cli/src/agy/headless/agyHeadlessDriver.test.ts b/cli/src/agy/headless/agyHeadlessDriver.test.ts
+index f66f795..5663f5f 100644
+--- a/cli/src/agy/headless/agyHeadlessDriver.test.ts
++++ b/cli/src/agy/headless/agyHeadlessDriver.test.ts
+@@ -99,7 +99,7 @@ describe('buildAgyHeadlessArgs', () => {
+         expect(args).toEqual([
+             '-p', 'hello',
+             '--output-format', 'stream-json',
+-            '--print-timeout', '30m',
++            '--print-timeout', '0',
+         ]);
+     });
+ 
+diff --git a/cli/src/agy/headless/agyHeadlessDriver.ts b/cli/src/agy/headless/agyHeadlessDriver.ts
+index dc0b04c..d3d10e3 100644
+--- a/cli/src/agy/headless/agyHeadlessDriver.ts
++++ b/cli/src/agy/headless/agyHeadlessDriver.ts
+@@ -18,7 +18,7 @@ import { killProcessByChildProcess } from '@/utils/process';
+ import { AGY_MODEL_LABELS } from '@hapi/protocol';
+ import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+ 
+-const AGY_PRINT_TIMEOUT = '30m';
++const AGY_PRINT_TIMEOUT = '0';
+ 
+ // Bound on consecutive turns agy fails to accept (spawn error, crash, exit
+ // before any transcript output). Beyond this the session ends with the messages
+@@ -123,6 +123,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
+                 stdio: ['pipe', 'pipe', 'pipe'],
+                 env: buildAgySpawnEnv(),
+             }) as ChildProcessWithoutNullStreams;
++            child.stdin.end();
+             return child;
+         });
+                 this.syncNativeTitle = createNativeSessionTitleMetadataSync(this.session.client);
+diff --git a/cli/src/agy/loop.ts b/cli/src/agy/loop.ts
+index 58ba064..e57285c 100644
+--- a/cli/src/agy/loop.ts
++++ b/cli/src/agy/loop.ts
+@@ -2,7 +2,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
+ import { logger } from '@/ui/logger';
+ import { runLocalRemoteSession } from '@/agent/loopBase';
+ import { AgySession } from './session';
+-import { agyHeadlessDriver } from './headless/agyHeadlessDriver';
++import { agyAcpLauncher } from './agyAcpLauncher';
+ import { ApiClient, ApiSessionClient } from '@/lib';
+ import type { AgyMode, PermissionMode } from './types';
+ import type { SessionEffort, SessionModel } from '@/api/types';
+@@ -58,7 +58,7 @@ export async function agyLoop(opts: AgyLoopOptions): Promise<void> {
+             logger.debug('[agy-loop] Local mode not supported; switching to remote');
+             return 'switch';
+         },
+-        runRemote: agyHeadlessDriver,
++        runRemote: agyAcpLauncher,
+         onSessionReady: opts.onSessionReady
+     });
+ }
+diff --git a/cli/src/agy/runAgy.ts b/cli/src/agy/runAgy.ts
+index 2a41364..c349c9f 100644
+--- a/cli/src/agy/runAgy.ts
++++ b/cli/src/agy/runAgy.ts
+@@ -125,6 +125,7 @@ export async function runAgy(opts: {
+             rpcHandlerManager: session.rpcHandlerManager,
+             flavor: 'agy',
+             modelMode: 'nullable',
++            effortMode: 'nullable',
+             onApply: async (config) => {
+                 if (config.permissionMode !== undefined) {
+                     currentPermissionMode = config.permissionMode;
+@@ -132,6 +133,9 @@ export async function runAgy(opts: {
+                 if (config.model !== undefined) {
+                     sessionModel = config.model;
+                 }
++                if (config.effort !== undefined) {
++                    sessionEffort = config.effort ?? undefined;
++                }
+             },
+             onAfterApply: syncSessionMode
+         });
+diff --git a/cli/src/agy/utils/agyBackend.ts b/cli/src/agy/utils/agyBackend.ts
+new file mode 100644
+index 0000000..0d46c80
+--- /dev/null
++++ b/cli/src/agy/utils/agyBackend.ts
+@@ -0,0 +1,25 @@
++import { AcpSdkBackend } from '@/agent/backends/acp';
++import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
++import { getHapiBlobsDir } from '@/constants/uploadPaths';
++
++function buildAgyAcpEnv(): Record<string, string> {
++    const result: Record<string, string> = {};
++    for (const [key, value] of Object.entries(process.env)) {
++        if (value === undefined) continue;
++        if (key === 'SSH_CLIENT' || key === 'SSH_CONNECTION' || key === 'SSH_TTY') continue;
++        result[key] = value;
++    }
++    result.GEMINI_FORCE_FILE_STORAGE = 'true';
++    return result;
++}
++
++export function createAgyAcpBackend(): AcpSdkBackend {
++    const args = ['acp', '--add-dir', getHapiBlobsDir()];
++    return new AcpSdkBackend({
++        command: getAgentLaunchCommand('agy'),
++        args,
++        env: buildAgyAcpEnv(),
++        textChunkMode: 'delta',
++        flavor: 'agy',
++    });
++}
+diff --git a/cli/src/agy/utils/permissionHandler.ts b/cli/src/agy/utils/permissionHandler.ts
+new file mode 100644
+index 0000000..efa9246
+--- /dev/null
++++ b/cli/src/agy/utils/permissionHandler.ts
+@@ -0,0 +1,143 @@
++import type { ApiSessionClient } from '@/api/apiSession';
++import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types';
++import type { AgyPermissionMode } from '@hapi/protocol/types';
++import { deriveToolInput, deriveToolName } from '@/agent/utils';
++import { logger } from '@/ui/logger';
++import {
++    BasePermissionHandler,
++    type AutoApprovalDecision,
++    type PendingPermissionRequest,
++    type PermissionCompletion
++} from '@/modules/common/permission/BasePermissionHandler';
++
++interface PermissionResponseMessage {
++    id: string;
++    approved: boolean;
++    decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
++    reason?: string;
++}
++
++function pickOptionId(request: PermissionRequest, preferredKinds: string[]): string | null {
++    for (const kind of preferredKinds) {
++        const match = request.options.find((option) => option.kind === kind);
++        if (match) return match.optionId;
++    }
++    return request.options.length > 0 ? request.options[0].optionId : null;
++}
++
++function mapDecisionToOutcome(request: PermissionRequest, decision: PermissionResponseMessage['decision']): PermissionResponse {
++    if (decision === 'abort') {
++        return { outcome: 'cancelled' };
++    }
++    if (decision === 'approved_for_session') {
++        const optionId = pickOptionId(request, ['allow_always', 'allow_once']);
++        return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
++    }
++    if (decision === 'approved') {
++        const optionId = pickOptionId(request, ['allow_once', 'allow_always']);
++        return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
++    }
++    const optionId = pickOptionId(request, ['reject_once', 'reject_always']);
++    return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
++}
++
++export class AgyPermissionHandler extends BasePermissionHandler<PermissionResponseMessage, void> {
++    private readonly pendingBackendRequests = new Map<string, PermissionRequest>();
++
++    constructor(
++        session: ApiSessionClient,
++        private readonly backend: AgentBackend,
++        private readonly getPermissionMode: () => AgyPermissionMode | undefined
++    ) {
++        super(session);
++        this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request));
++    }
++
++    private handlePermissionRequest(request: PermissionRequest): void {
++        const toolName = deriveToolName({
++            title: request.title,
++            kind: request.kind,
++            rawInput: request.rawInput
++        });
++        const toolInput = deriveToolInput(request);
++        const mode = this.getPermissionMode() ?? 'always-proceed';
++
++        const autoDecision = this.resolveAutoApprovalDecision(mode, toolName, request.toolCallId);
++        if (autoDecision) {
++            void this.autoApprove(request, toolName, toolInput, autoDecision);
++            return;
++        }
++
++        this.pendingBackendRequests.set(request.id, request);
++        this.addPendingRequest(request.id, toolName, toolInput, {
++            resolve: () => {},
++            reject: () => {}
++        });
++        logger.debug(`[agy-acp] Permission request queued for ${toolName} (${request.id})`);
++    }
++
++    private async autoApprove(
++        request: PermissionRequest,
++        toolName: string,
++        toolInput: unknown,
++        decision: AutoApprovalDecision
++    ): Promise<void> {
++        const outcome = mapDecisionToOutcome(request, decision);
++        await this.backend.respondToPermission(request.sessionId, request, outcome);
++        this.client.updateAgentState((currentState) => ({
++            ...currentState,
++            completedRequests: {
++                ...currentState.completedRequests,
++                [request.id]: {
++                    tool: toolName,
++                    arguments: toolInput,
++                    createdAt: Date.now(),
++                    completedAt: Date.now(),
++                    status: 'approved',
++                    decision
++                }
++            }
++        }));
++    }
++
++    protected async handlePermissionResponse(
++        response: PermissionResponseMessage,
++        pending: PendingPermissionRequest<void>
++    ): Promise<PermissionCompletion> {
++        const pendingRequest = this.pendingBackendRequests.get(response.id);
++        if (pendingRequest) {
++            this.pendingBackendRequests.delete(response.id);
++        }
++        const decision = response.decision ?? (response.approved ? 'approved' : 'denied');
++        if (decision === 'abort' && pendingRequest) {
++            await this.backend.cancelPrompt(pendingRequest.sessionId);
++        }
++        if (pendingRequest) {
++            const outcome = mapDecisionToOutcome(pendingRequest, decision);
++            await this.backend.respondToPermission(pendingRequest.sessionId, pendingRequest, outcome);
++        }
++        pending.resolve();
++        return {
++            status: response.approved ? 'approved' : 'denied',
++            decision,
++            reason: response.reason
++        };
++    }
++
++    protected handleMissingPendingResponse(response: PermissionResponseMessage): void {
++        logger.debug('[agy-acp] Permission response received for unknown request', response.id);
++    }
++
++    async cancelAll(reason: string): Promise<void> {
++        const pending = Array.from(this.pendingBackendRequests.values());
++        this.pendingBackendRequests.clear();
++        for (const request of pending) {
++            await this.backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' });
++        }
++        this.cancelPendingRequests({
++            completedReason: reason,
++            rejectMessage: reason,
++            decision: 'abort'
++        });
++    }
++}
+diff --git a/cli/src/modules/common/agyModels.ts b/cli/src/modules/common/agyModels.ts
+index d9c781b..f2c4357 100644
+--- a/cli/src/modules/common/agyModels.ts
++++ b/cli/src/modules/common/agyModels.ts
+@@ -226,6 +226,7 @@ function probeAgyModels(args: string[]): Promise<AgyModelsProbe> {
+             if (settled) return
+             settled = true
+             child.kill('SIGTERM')
++            setTimeout(() => { if (child.exitCode === null && !child.killed) child.kill('SIGKILL') }, 1000).unref?.()
+             resolve({ unreachable: true })
+         }, PROBE_TIMEOUT_MS)
+ 
+@@ -241,7 +242,7 @@ function probeAgyModels(args: string[]): Promise<AgyModelsProbe> {
+             clearTimeout(timeout)
+             resolve({ unreachable: true })
+         })
+-        child.on('exit', () => {
++        child.on('close', () => {
+             if (settled) return
+             settled = true
+             clearTimeout(timeout)
+diff --git a/cli/src/modules/common/skills.ts b/cli/src/modules/common/skills.ts
+index 14c6d27..5a14fd3 100644
+--- a/cli/src/modules/common/skills.ts
++++ b/cli/src/modules/common/skills.ts
+@@ -55,6 +55,8 @@ function getAgentConfigDir(flavor?: string): string {
+             return process.env.CODEX_HOME || join(getHomeDirectory(), '.codex');
+         case 'grok':
+             return process.env.GROK_HOME || join(getHomeDirectory(), '.grok');
++        case 'agy':
++            return join(getHomeDirectory(), '.gemini', 'antigravity-cli');
+         default:
+             return join(getHomeDirectory(), `.${normalizedFlavor}`);
+     }
+@@ -76,6 +78,10 @@ function getUserSkillsRoots(flavor?: string): string[] {
+         case 'copilot':
+             roots.push(join(getAgentConfigDir(flavor), 'skills'));
+             break;
++        case 'agy':
++            roots.push(join(getAgentConfigDir(flavor), 'skills'));
++            roots.push(join(home, '.gemini', 'skills'));
++            break;
+     }
+     return roots;
+ }
+@@ -100,6 +106,9 @@ function getProjectSkillsRoots(directory: string, flavor?: string): string[] {
+             roots.push(join(directory, '.copilot', 'skills'));
+             roots.push(join(directory, '.github', 'skills'));
+             break;
++        case 'agy':
++            roots.push(join(directory, '.gemini', 'skills'));
++            break;
+     }
+     return roots;
+ }
+diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+index f9582af..1057199 100644
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -3459,7 +3459,8 @@ export class SyncEngine {
+                 ?? session.permissionMode
+                 ?? metadataPermissionMode
+         const resumedStartingMode =
+-            (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
++            flavor !== 'agy'
++            && (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
+                 ? 'pty'
+                 : undefined
+         if (resumedStartingMode === 'pty') {
+diff --git a/shared/src/slashCommands.ts b/shared/src/slashCommands.ts
+index 2379c12..94b5f81 100644
+--- a/shared/src/slashCommands.ts
++++ b/shared/src/slashCommands.ts
+@@ -1,6 +1,19 @@
+ import type { SlashCommand } from './apiTypes'
+ 
+ export const BUILTIN_SLASH_COMMANDS = {
++    agy: [
++        { name: 'goal', description: 'Run autonomously until the goal is verified complete', source: 'builtin' },
++        { name: 'compact', description: 'Summarize conversation history into a compaction checkpoint', source: 'builtin' },
++        { name: 'plan', description: 'Explore the codebase and draft a reviewable implementation plan', source: 'builtin' },
++        { name: 'grill-me', description: 'Align on a plan through a focused interactive interview', source: 'builtin' },
++        { name: 'boost', description: 'Run on-demand multi-agent deep reasoning loops', source: 'builtin' },
++        { name: 'browser', description: 'Delegate web browsing and UI verification to the browser subagent', source: 'builtin' },
++        { name: 'teamwork', description: 'Coordinate a team of autonomous agents on a large project', source: 'builtin' },
++        { name: 'learn', description: 'Capture session corrections as persistent rules or skills', source: 'builtin' },
++        { name: 'schedule', description: 'Schedule a recurring task or one-time timer', source: 'builtin' },
++        { name: 'fork', description: 'Branch the conversation into a new parallel session', source: 'builtin' },
++        { name: 'clear', description: 'Start a fresh Antigravity conversation', source: 'builtin' },
++    ],
+     claude: [
+         { name: 'clear', description: 'Clear conversation history and free up context', source: 'builtin' },
+         { name: 'compact', description: 'Clear conversation history but keep a summary in context', source: 'builtin' },
+diff --git a/web/src/chat/normalizeAgent.ts b/web/src/chat/normalizeAgent.ts
+index f19250d..161dee0 100644
+--- a/web/src/chat/normalizeAgent.ts
++++ b/web/src/chat/normalizeAgent.ts
+@@ -639,15 +639,26 @@ type AgyToolSpec = { name: string; buildInput: (args: Record<string, unknown>) =
+ const AGY_TOOL_SPECS: Record<string, AgyToolSpec> = {
+     run_command: { name: 'Bash', buildInput: (a) => ({ command: a.CommandLine, cwd: a.Cwd }) },
+     view_file: { name: 'Read', buildInput: (a) => ({ file_path: a.AbsolutePath ?? a.RelativePath }) },
++    read_file: { name: 'Read', buildInput: (a) => ({ file_path: a.Path ?? a.AbsolutePath ?? a.RelativePath }) },
+     // Write: the view renders input.content under the file path.
+     write_to_file: { name: 'Write', buildInput: (a) => ({ file_path: a.TargetFile, content: a.CodeContent }) },
++    write_file: { name: 'Write', buildInput: (a) => ({ file_path: a.Path ?? a.TargetFile, content: a.Content ?? a.CodeContent }) },
+     // Edit: the view renders a diff from old_string → new_string.
+     replace_file_content: {
+         name: 'Edit',
+         buildInput: (a) => ({ file_path: a.TargetFile, old_string: a.TargetContent, new_string: a.ReplacementContent }),
+     },
++    edit_file: {
++        name: 'Edit',
++        buildInput: (a) => ({ file_path: a.Path ?? a.TargetFile, old_string: a.Target ?? a.TargetContent, new_string: a.Replacement ?? a.ReplacementContent }),
++    },
++    multi_replace_file_content: { name: 'MultiEdit', buildInput: (a) => ({ file_path: a.TargetFile, edits: a.ReplacementChunks }) },
+     grep_search: { name: 'Grep', buildInput: (a) => ({ pattern: a.Query ?? a.SearchQuery, path: a.SearchDirectory ?? a.SearchPath }) },
++    find_by_name: { name: 'Glob', buildInput: (a) => ({ pattern: a.Pattern, path: a.SearchDirectory }) },
+     list_dir: { name: 'LS', buildInput: (a) => ({ path: a.DirectoryPath ?? a.AbsolutePath }) },
++    search_web: { name: 'WebSearch', buildInput: (a) => ({ query: a.query ?? a.Query }) },
++    read_url_content: { name: 'WebFetch', buildInput: (a) => ({ url: a.Url ?? a.url }) },
++    invoke_subagent: { name: 'Agent', buildInput: (a) => ({ description: a.Role, prompt: a.Prompt, subagent_type: a.TypeName }) },
+ }
+ 
+ // agy arg keys → the canonical input field names the ToolCard presentations read
+diff --git a/web/src/components/AssistantChat/ChatPermissionMenu.tsx b/web/src/components/AssistantChat/ChatPermissionMenu.tsx
+index 92d2978..ff1a4df 100644
+--- a/web/src/components/AssistantChat/ChatPermissionMenu.tsx
++++ b/web/src/components/AssistantChat/ChatPermissionMenu.tsx
+@@ -10,7 +10,7 @@ const DESCRIPTIONS: Partial<Record<PermissionMode, string>> = {
+     'read-only': 'Reads files only; asks to change anything',
+     bypassPermissions: 'Full access, never asks',
+     yolo: 'Full access, never asks',
+-    'request-review': 'Uses configured allow rules; other requests are denied in headless mode',
++    'request-review': 'Asks before tools and commands not covered by allow rules',
+     'always-proceed': 'Full access, never asks',
+ }
+ const TONE_CLASS: Record<PermissionModeOption['tone'], string> = {
+diff --git a/web/src/components/NewSession/preferences.ts b/web/src/components/NewSession/preferences.ts
+index f2935e1..bf2bb2b 100644
+--- a/web/src/components/NewSession/preferences.ts
++++ b/web/src/components/NewSession/preferences.ts
+@@ -134,7 +134,7 @@ export function resolvePreferredLaunchSettings(
+ ): PreferredLaunchSettings {
+     const preferredModel = preferred?.model ?? 'auto'
+     const staticModelValues = MODEL_OPTIONS[agent].map((option) => option.value)
+-    const model = staticModelValues.length > 0 && agent !== 'codex' && agent !== 'copilot'
++    const model = staticModelValues.length > 0 && agent !== 'codex' && agent !== 'copilot' && agent !== 'agy'
+         ? resolvePreferredOptionValue(preferredModel, staticModelValues, 'auto')
+         : preferredModel
+     const effort = agent === 'claude'
+diff --git a/web/src/components/ToolCard/PermissionFooter.tsx b/web/src/components/ToolCard/PermissionFooter.tsx
+index 5466b94..95d5494 100644
+--- a/web/src/components/ToolCard/PermissionFooter.tsx
++++ b/web/src/components/ToolCard/PermissionFooter.tsx
+@@ -25,6 +25,7 @@ function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTo
+ function isCodexSession(metadata: SessionMetadataSummary | null, toolName: string): boolean {
+     return isCodexFamilyFlavor(metadata?.flavor)
+         || metadata?.flavor === 'cursor'
++        || metadata?.flavor === 'agy'
+         || toolName.startsWith('Codex')
+         || toolName.startsWith('Gemini')
+         || toolName.startsWith('OpenCode')

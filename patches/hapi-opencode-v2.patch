@@ -1,0 +1,526 @@
+diff --git a/cli/src/commands/agentCommandOptions.ts b/cli/src/commands/agentCommandOptions.ts
+index 1f193e6..0a4be74 100644
+--- a/cli/src/commands/agentCommandOptions.ts
++++ b/cli/src/commands/agentCommandOptions.ts
+@@ -77,12 +77,6 @@ export function parseRemoteAgentCommandOptions<
+                 throw new Error('Missing --resume value')
+             }
+             options.resumeSessionId = sessionId
+-        } else if (arg === '--existing-session-id') {
+-            const sessionId = args[++i]
+-            if (!sessionId || sessionId.startsWith('-')) {
+-                throw new Error('Missing --existing-session-id value')
+-            }
+-            options.existingSessionId = sessionId
+         } else if (arg === '-s' || arg === '--session') {
+             // OpenCode-native resume flags (hapi opencode -s / --session <id>)
+             const sessionId = args[++i]
+diff --git a/cli/src/commands/resume.ts b/cli/src/commands/resume.ts
+index 4582d0f..cb507d3 100644
+--- a/cli/src/commands/resume.ts
++++ b/cli/src/commands/resume.ts
+@@ -115,8 +115,9 @@ async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
+             resumeSessionId: base.resumeSessionId,
+             startedBy: base.startedBy,
+             permissionMode: base.permissionMode as OpencodePermissionMode | undefined,
+-            startingMode: 'local',
+-            model: target.model ?? undefined
++            startingMode: base.permissionMode === 'plan' ? 'remote' : 'local',
++            model: target.model ?? undefined,
++            modelReasoningEffort: target.modelReasoningEffort ?? undefined
+         })
+         return
+     }
+diff --git a/cli/src/modules/common/opencodeModelVariants.ts b/cli/src/modules/common/opencodeModelVariants.ts
+index 6b75fb1..54c75ef 100644
+--- a/cli/src/modules/common/opencodeModelVariants.ts
++++ b/cli/src/modules/common/opencodeModelVariants.ts
+@@ -1,5 +1,55 @@
++import { readFile } from 'node:fs/promises';
++import { homedir } from 'node:os';
++import { join } from 'node:path';
+ import { isObject } from '@hapi/protocol';
+ import type { OpencodeModelVariantsResponse } from '@hapi/protocol/apiTypes';
++import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
++import { parseJsonc } from '@/opencode/utils/config';
++
++async function readConfiguredOpencodeVariants(): Promise<Record<string, string[]>> {
++    const xdgConfig = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
++    const candidates = [
++        process.env.OPENCODE_CONFIG,
++        join(xdgConfig, 'opencode', 'opencode.jsonc'),
++        join(xdgConfig, 'opencode', 'opencode.json'),
++    ].filter((p): p is string => Boolean(p));
++
++    const out: Record<string, string[]> = {};
++    for (const filePath of candidates) {
++        let raw: string;
++        try { raw = await readFile(filePath, 'utf8'); } catch { continue; }
++        let parsed: unknown;
++        try { parsed = parseJsonc(raw); } catch { continue; }
++        if (!isObject(parsed)) continue;
++        // Support both v1 (`provider.*.models.*.variants` object) and v2 (`providers.*.models.*.variants` array).
++        for (const key of ['provider', 'providers'] as const) {
++            const providers = parsed[key];
++            if (!isObject(providers)) continue;
++            for (const [providerId, provider] of Object.entries(providers)) {
++                if (!isObject(provider) || !isObject(provider.models)) continue;
++                for (const [modelKey, rawModel] of Object.entries(provider.models)) {
++                    if (!isObject(rawModel)) continue;
++                    const modelId = typeof rawModel.modelID === 'string' && rawModel.modelID.trim()
++                        ? rawModel.modelID
++                        : modelKey;
++                    const variantsRaw = rawModel.variants;
++                    let variants: string[] = [];
++                    if (Array.isArray(variantsRaw)) {
++                        variants = variantsRaw
++                            .map((v) => (isObject(v) && typeof v.id === 'string' ? v.id : ''))
++                            .filter((v) => v.length > 0);
++                    } else if (isObject(variantsRaw)) {
++                        variants = Object.keys(variantsRaw).filter((v) => v.length > 0);
++                    }
++                    if (variants.length > 0) {
++                        out[`${providerId}/${modelId}`] = variants;
++                    }
++                }
++            }
++        }
++    }
++    return out;
++}
+ 
+ export type ListOpencodeModelVariantsResponse = OpencodeModelVariantsResponse;
+ 
+@@ -230,7 +280,7 @@ async function spawnServeWithCatalog(cwd: string | null): Promise<
+ 
+     let proc: ReturnType<typeof Bun.spawn> | null = null;
+     try {
+-        proc = Bun.spawn(['opencode', 'serve', '--port', String(port)], {
++        proc = Bun.spawn([getAgentLaunchCommand('opencode'), 'serve', '--port', String(port)], {
+             stdout: 'ignore',
+             stderr: 'ignore',
+             ...(cwd ? { cwd } : {}),
+@@ -258,10 +308,15 @@ async function spawnServeWithCatalog(cwd: string | null): Promise<
+ 
+         if (!payload || proc.exitCode !== null) {
+             proc.kill();
++            const configured = await readConfiguredOpencodeVariants();
++            if (Object.keys(configured).length > 0) {
++                return { success: true, proc, port, variants: configured };
++            }
+             return { success: false, error: 'OpenCode provider catalog did not become available in time' };
+         }
+ 
+-        return { success: true, proc, port, variants: parseOpencodeProviderVariants(payload) };
++        const configured = await readConfiguredOpencodeVariants();
++        return { success: true, proc, port, variants: { ...configured, ...parseOpencodeProviderVariants(payload) } };
+     } catch (error) {
+         proc?.kill();
+         return {
+diff --git a/cli/src/opencode/opencodeRemoteLauncher.ts b/cli/src/opencode/opencodeRemoteLauncher.ts
+index 9c01244..06a5cf5 100644
+--- a/cli/src/opencode/opencodeRemoteLauncher.ts
++++ b/cli/src/opencode/opencodeRemoteLauncher.ts
+@@ -13,6 +13,7 @@ import type { OpencodeSession } from './session';
+ import type { OpencodeMode, PermissionMode } from './types';
+ import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
+ import { allocateFreePort, createOpencodeBackend } from './utils/opencodeBackend';
++import { isOpencodeV2Session } from './utils/opencodeVersion';
+ import { captureCompactionMarkerSnapshot, fetchCompactionResult, splitProviderModel, triggerOpencodeCompact } from './utils/opencodeCompactBridge';
+ import { formatOpencodePromptError } from './utils/opencodeErrorText';
+ import {
+@@ -138,6 +139,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+     private eagerModelSwitch: Promise<void> | null = null;
+     private setEffortSupported: boolean | undefined = undefined;
+     private activeAcpSessionId: string | null = null;
++    private usingV2Backend = false;
++    private currentBackendMode: 'build' | 'plan' | null = null;
+     /** Subscription to the agent's own server event stream; null until the ACP session id is known, closed in cleanup(). */
+     private eventStream: OpencodeEventSubscription | null = null;
+     private stallErrorReportedForPrompt = false;
+@@ -171,24 +174,32 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+         });
+         this.happyServer = happyServer;
+ 
+-        // Pre-select a loopback port for the ACP subprocess's internal HTTP
+-        // API and pass it explicitly via --port/--hostname. opencode does not
+-        // announce the bound port anywhere (stdout/stderr/ACP responses) when
+-        // launched with --port 0, so HAPI must choose it up front to be able
+-        // to reach that HTTP API later (e.g. for /compact — see
+-        // opencodeCompactBridge.ts).
+-        const hostname = '127.0.0.1';
+-        const port = await allocateFreePort(hostname);
+-        const baseUrl = `http://${hostname}:${port}`;
+-        this.baseUrl = baseUrl;
+-
+-        const backend = createOpencodeBackend({
+-            cwd: session.path,
+-            port,
+-            hostname
+-        });
++        // Detect whether OpenCode 2.x is installed and this session is new or v2.
++        // OpenCode 2.x `acp` removed `--cwd`/`--port`/`--hostname` and the legacy
++        // v1 loopback HTTP server; existing v1-only sessions stay on v1 flags.
++        const useV2 = typeof isOpencodeV2Session === 'function' ? isOpencodeV2Session(session.sessionId) : false;
++        this.usingV2Backend = useV2;
++        let baseUrl: string | null = null;
++        let backend: ReturnType<typeof createOpencodeBackend>;
++        if (useV2) {
++            this.baseUrl = null;
++            backend = createOpencodeBackend({ cwd: session.path, v2: true });
++        } else {
++            const hostname = '127.0.0.1';
++            const port = await allocateFreePort(hostname);
++            baseUrl = `http://${hostname}:${port}`;
++            this.baseUrl = baseUrl;
++            backend = createOpencodeBackend({
++                cwd: session.path,
++                port,
++                hostname
++            });
++        }
+         this.backend = backend;
+         registerAcpSessionTitleSync(backend, session.client);
++        backend.setUsageUpdateListener?.((usageMessage) => {
++            this.handleAgentMessage(usageMessage);
++        });
+ 
+         backend.onStderrError((error) => {
+             this.handleAcpStderrError(error);
+@@ -239,13 +250,33 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+         // nothing else, so it is deliberately neither awaited nor
+         // error-checked; the subscription reports its own failures at debug
+         // level and keeps the session running.
+-        this.eventStream = subscribeToOpencodeEvents({
+-            baseUrl,
+-            // Required. Omitting it yields heartbeats and no session events
+-            // at all, with no error to notice — see the subscription's doc.
+-            directory: session.path,
+-            sessionId: acpSessionId,
+-            onRetry: (retry) => this.surfaceUpstreamRetry(retry)
++        if (baseUrl) {
++            this.eventStream = subscribeToOpencodeEvents({
++                baseUrl,
++                // Required. Omitting it yields heartbeats and no session events
++                // at all, with no error to notice — see the subscription's doc.
++                directory: session.path,
++                sessionId: acpSessionId,
++                onRetry: (retry) => this.surfaceUpstreamRetry(retry)
++            });
++        }
++        session.client.updateMetadata?.((metadata) => ({
++            ...metadata,
++            capabilities: {
++                ...metadata.capabilities,
++                conversationHistory: { forkCurrent: true, forkAtMessage: false, rewindToMessage: false }
++            }
++        }));
++        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async () => {
++            if (!this.backend || !this.activeAcpSessionId || typeof this.backend.forkSession !== 'function') {
++                throw new Error('OpenCode ACP fork is not available');
++            }
++            const forkedId = await this.backend.forkSession({
++                sessionId: this.activeAcpSessionId,
++                cwd: session.path,
++                mcpServers: mcpServerList
++            });
++            return { nativeSessionId: forkedId };
+         });
+ 
+         // Seed currentBackendModel from the ACP session metadata so the first
+@@ -708,7 +739,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+ 
+                 session.onThinkingChange(true);
+                 try {
+-                    await this.runCompactOperation(acpSessionId, compactAbortController, compactLocalId);
++                    if (this.usingV2Backend) {
++                        await backend.prompt(acpSessionId, [{ type: 'text', text: '/compact' }], (message: AgentMessage) => {
++                            this.handleAgentMessage(message);
++                        });
++                    } else {
++                        await this.runCompactOperation(acpSessionId, compactAbortController, compactLocalId);
++                    }
+                 } finally {
+                     session.onThinkingChange(false);
+                     if (session.queue.size() === 0 && !this.shouldExit) {
+@@ -718,9 +755,24 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+                 continue;
+             }
+ 
++            // Switch OpenCode's native ACP agent mode (build/plan) when available.
++            const desiredMode: 'build' | 'plan' = batch.mode.permissionMode === 'plan' ? 'plan' : 'build';
++            const modeConfig = typeof backend.getConfigOptionByCategory === 'function'
++                ? backend.getConfigOptionByCategory(acpSessionId, 'mode')
++                : undefined;
++            const supportsNativePlan = Boolean(modeConfig?.options.some((opt) => opt.value === desiredMode));
++            if (supportsNativePlan && modeConfig && this.currentBackendMode !== desiredMode && typeof backend.setConfigOption === 'function') {
++                try {
++                    await backend.setConfigOption(acpSessionId, modeConfig.id, desiredMode);
++                    this.currentBackendMode = desiredMode;
++                } catch (error) {
++                    logger.debug(`[opencode-remote] native mode switch to ${desiredMode} failed`, error);
++                }
++            }
++
+             // Inject title instructions on first prompt
+             let messageText = batch.message;
+-            if (batch.mode.permissionMode === 'plan') {
++            if (batch.mode.permissionMode === 'plan' && this.currentBackendMode !== 'plan') {
+                 messageText = `${PLAN_MODE_INSTRUCTION}\n\n${messageText}`;
+             }
+             if (!this.instructionsSent) {
+diff --git a/cli/src/opencode/utils/opencodeBackend.test.ts b/cli/src/opencode/utils/opencodeBackend.test.ts
+index 15b70d6..75e2b83 100644
+--- a/cli/src/opencode/utils/opencodeBackend.test.ts
++++ b/cli/src/opencode/utils/opencodeBackend.test.ts
+@@ -52,4 +52,9 @@ describe('createOpencodeBackend', () => {
+         createOpencodeBackend({ cwd: '/tmp/x' });
+         expect(constructorCalls[0]?.args).toEqual(['acp', '--cwd', '/tmp/x']);
+     });
++
++    it('uses bare acp args for OpenCode v2 sessions', () => {
++        createOpencodeBackend({ cwd: '/tmp/x', v2: true });
++        expect(constructorCalls[0]?.args).toEqual(['acp']);
++    });
+ });
+diff --git a/cli/src/opencode/utils/opencodeBackend.ts b/cli/src/opencode/utils/opencodeBackend.ts
+index 9e8d2ab..9588053 100644
+--- a/cli/src/opencode/utils/opencodeBackend.ts
++++ b/cli/src/opencode/utils/opencodeBackend.ts
+@@ -51,14 +51,19 @@ export function createOpencodeBackend(opts: {
+     cwd?: string;
+     port?: number;
+     hostname?: string;
++    v2?: boolean;
+ }): AcpSdkBackend {
+     const env = buildOpencodeEnv();
+-    const args = ['acp', '--cwd', opts.cwd ?? getInvokedCwd()];
+-    if (opts.port !== undefined) {
+-        args.push('--port', String(opts.port));
+-    }
+-    if (opts.hostname !== undefined) {
+-        args.push('--hostname', opts.hostname);
++    const args = opts.v2
++        ? ['acp']
++        : ['acp', '--cwd', opts.cwd ?? getInvokedCwd()];
++    if (!opts.v2) {
++        if (opts.port !== undefined) {
++            args.push('--port', String(opts.port));
++        }
++        if (opts.hostname !== undefined) {
++            args.push('--hostname', opts.hostname);
++        }
+     }
+ 
+     return new AcpSdkBackend({
+diff --git a/cli/src/opencode/utils/opencodeVersion.ts b/cli/src/opencode/utils/opencodeVersion.ts
+new file mode 100644
+index 0000000..d5406de
+--- /dev/null
++++ b/cli/src/opencode/utils/opencodeVersion.ts
+@@ -0,0 +1,54 @@
++import { existsSync } from 'node:fs';
++import { execFileSync } from 'node:child_process';
++import { createRequire } from 'node:module';
++import { homedir } from 'node:os';
++import { join } from 'node:path';
++import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
++
++let cachedSystemOpencodeMajor: number | null | undefined;
++
++function detectOpencodeMajorVersion(): number | null {
++    if (cachedSystemOpencodeMajor !== undefined) return cachedSystemOpencodeMajor;
++    try {
++        const out = execFileSync(getAgentLaunchCommand('opencode'), ['--version'], {
++            encoding: 'utf8',
++            timeout: 3000,
++            stdio: ['ignore', 'pipe', 'ignore']
++        });
++        const match = /(\d+)\.\d+/.exec(out);
++        cachedSystemOpencodeMajor = match ? Number(match[1]) : null;
++    } catch {
++        cachedSystemOpencodeMajor = null;
++    }
++    return cachedSystemOpencodeMajor;
++}
++
++/**
++ * Returns true when OpenCode 2.x is installed AND the session being opened is
++ * either brand new or already stored in OpenCode's v2 `session_v2` table.
++ * Existing v1-only sessions stay on the v1 flags so legacy history resumes cleanly.
++ */
++export function isOpencodeV2Session(resumeSessionId?: string | null): boolean {
++    if (process.env.VITEST && !process.env.HAPI_TEST_OPENCODE_V2) return false;
++    const major = detectOpencodeMajorVersion();
++    if (major === null || major < 2) return false;
++    if (!resumeSessionId) return true;
++    const xdgData = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share');
++    const dbPath = join(xdgData, 'opencode', 'opencode.db');
++    if (!existsSync(dbPath)) return true;
++    try {
++        const req = createRequire(import.meta.url);
++        const { Database } = req('bun:sqlite') as { Database: new (path: string, opts: { readonly: boolean }) => { query: (sql: string) => { get: (id: string) => unknown }; close: () => void } };
++        const db = new Database(dbPath, { readonly: true });
++        try {
++            const inV2 = db.query('SELECT 1 FROM session_v2 WHERE id = ? LIMIT 1').get(resumeSessionId);
++            if (inV2) return true;
++            const inV1 = db.query('SELECT 1 FROM session WHERE id = ? LIMIT 1').get(resumeSessionId);
++            return !inV1;
++        } finally {
++            db.close();
++        }
++    } catch {
++        return true;
++    }
++}
+diff --git a/hub/src/chatStatistics.ts b/hub/src/chatStatistics.ts
+index 036b770..e345a1c 100644
+--- a/hub/src/chatStatistics.ts
++++ b/hub/src/chatStatistics.ts
+@@ -118,25 +118,62 @@ export function summarizeOpencodeMessages(rows: Array<{ data: string }>, context
+     return latest
+ }
+ 
++function stripJsonc(raw: string): string {
++    let out = ''
++    let inString = false
++    let escape = false
++    for (let i = 0; i < raw.length; i++) {
++        const ch = raw[i]!
++        const next = raw[i + 1]
++        if (inString) {
++            out += ch
++            if (escape) { escape = false; continue }
++            if (ch === '\\') { escape = true; continue }
++            if (ch === '"') inString = false
++            continue
++        }
++        if (ch === '"') { inString = true; out += ch; continue }
++        if (ch === '/' && next === '/') {
++            while (i < raw.length && raw[i] !== '\n') i++
++            out += '\n'
++            continue
++        }
++        if (ch === '/' && next === '*') {
++            i += 2
++            while (i + 1 < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++
++            i++
++            continue
++        }
++        out += ch
++    }
++    return out.replace(/,\s*([}\]])/g, '$1')
++}
++
+ export async function readOpencodeStatistics(metadata: RecordValue): Promise<OpencodeStatistics | null> {
+     const id = metadata.opencodeSessionId
+     if (metadata.flavor !== 'opencode' || typeof id !== 'string' || !/^ses_[a-zA-Z0-9]+$/.test(id)) return null
+-    const dbPath = join(homedir(), '.local/share/opencode/opencode.db')
++    const xdgData = process.env.XDG_DATA_HOME || join(homedir(), '.local/share')
++    const xdgConfig = process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
++    const dbPath = join(xdgData, 'opencode/opencode.db')
+     if (!existsSync(dbPath)) return null
+     let db: Database | null = null
+     try {
+         db = new Database(dbPath, { readonly: true })
+         const rows = db.query('SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id').all(id) as Array<{ data: string }>
+         const contexts: Record<string, number> = {}
+-        try {
+-            const config = JSON.parse(await readFile(join(homedir(), '.config/opencode/opencode.jsonc'), 'utf8'))
+-            for (const [providerId, provider] of Object.entries(record(config.provider))) {
+-                for (const [modelId, model] of Object.entries(record(record(provider).models))) {
+-                    const limit = record(record(model).limit).context
+-                    if (typeof limit === 'number' && limit > 0) contexts[`${providerId}/${modelId}`] = limit
++        for (const cfgFile of [join(xdgConfig, 'opencode/opencode.jsonc'), join(xdgConfig, 'opencode/opencode.json')]) {
++            try {
++                const config = record(JSON.parse(stripJsonc(await readFile(cfgFile, 'utf8'))))
++                for (const section of ['provider', 'providers'] as const) {
++                    for (const [providerId, provider] of Object.entries(record(config[section]))) {
++                        for (const [modelId, model] of Object.entries(record(record(provider).models))) {
++                            const limit = record(record(model).limit).context
++                            if (typeof limit === 'number' && limit > 0) contexts[`${providerId}/${modelId}`] = limit
++                        }
++                    }
+                 }
+-            }
+-        } catch { /* context capacity is optional */ }
++            } catch { /* context capacity is optional */ }
++        }
+         return summarizeOpencodeMessages(rows, contexts)
+     } catch { return null } finally { db?.close() }
+ }
+diff --git a/shared/src/slashCommands.ts b/shared/src/slashCommands.ts
+index 94b5f81..92a4489 100644
+--- a/shared/src/slashCommands.ts
++++ b/shared/src/slashCommands.ts
+@@ -74,6 +74,14 @@ export const BUILTIN_SLASH_COMMANDS = {
+         { name: 'status', description: 'Show current OpenCode session config', source: 'builtin' },
+         { name: 'plan', description: 'Enable plan mode; use /plan off to return to default', source: 'builtin' },
+         { name: 'default', description: 'Return OpenCode permission mode to default', source: 'builtin' },
++        { name: 'compact', description: 'Summarize conversation history to free context window', source: 'builtin' },
++        { name: 'clear', description: 'Start a fresh OpenCode conversation', source: 'builtin' },
++        { name: 'fork', description: 'Branch the current OpenCode conversation into a new session', source: 'builtin' },
++        { name: 'model', description: 'Show or switch the active OpenCode model', source: 'builtin' },
++        { name: 'reasoning', description: 'Show or switch reasoning effort', source: 'builtin' },
++        { name: 'effort', description: 'Alias for /reasoning', source: 'builtin' },
++        { name: 'permissions', description: 'Show or set OpenCode permission mode (default, plan, yolo)', source: 'builtin' },
++        { name: 'review', description: 'Review current changes', source: 'builtin' },
+         { name: 'init', description: 'Generate or refresh AGENTS.md for this project', source: 'builtin' },
+     ],
+     cursor: [
+diff --git a/web/src/components/NewSession/preferences.test.ts b/web/src/components/NewSession/preferences.test.ts
+index 7791971..be01986 100644
+--- a/web/src/components/NewSession/preferences.test.ts
++++ b/web/src/components/NewSession/preferences.test.ts
+@@ -238,7 +238,7 @@ describe('NewSession preferences', () => {
+         }).permissionMode).toBe('request-review')
+     })
+ 
+-    it('drops an OpenCode reasoning value that is not offered at launch', () => {
++    it('preserves xhigh reasoning effort for OpenCode models', () => {
+         expect(resolvePreferredLaunchSettings('opencode', {
+             model: 'provider/model',
+             cursorSelectedBase: 'auto',
+@@ -248,7 +248,7 @@ describe('NewSession preferences', () => {
+             model: 'provider/model',
+             cursorSelectedBase: 'auto',
+             effort: 'auto',
+-            modelReasoningEffort: 'default',
++            modelReasoningEffort: 'xhigh',
+             permissionMode: 'default'
+         })
+     })
+diff --git a/web/src/components/NewSession/preferences.ts b/web/src/components/NewSession/preferences.ts
+index bf2bb2b..fa0f06c 100644
+--- a/web/src/components/NewSession/preferences.ts
++++ b/web/src/components/NewSession/preferences.ts
+@@ -147,9 +147,7 @@ export function resolvePreferredLaunchSettings(
+     const modelReasoningEffort = agent === 'opencode'
+         ? resolvePreferredOptionValue(
+             preferred?.modelReasoningEffort ?? 'default',
+-            CODEX_REASONING_EFFORT_OPTIONS
+-                .filter((option) => option.value !== 'xhigh')
+-                .map((option) => option.value),
++            CODEX_REASONING_EFFORT_OPTIONS.map((option) => option.value),
+             'default'
+         )
+         : (preferred?.modelReasoningEffort ?? 'default')
+diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+index cd464c6..ea8c78e 100644
+--- a/web/src/components/SessionChat.tsx
++++ b/web/src/components/SessionChat.tsx
+@@ -1061,12 +1061,12 @@ function SessionChatInner(props: SessionChatProps) {
+     const opencodeModelsState = useOpencodeModels({
+         api: props.api,
+         sessionId: props.session.id,
+-        enabled: agentFlavor === 'opencode' && props.session.active
++        enabled: agentFlavor === 'opencode' && props.session.active && !controlledByUser
+     })
+     const opencodeReasoningEffortState = useOpencodeReasoningEffortOptions({
+         api: props.api,
+         sessionId: props.session.id,
+-        enabled: agentFlavor === 'opencode' && props.session.active,
++        enabled: agentFlavor === 'opencode' && props.session.active && !controlledByUser,
+         sessionModel: props.session.model
+     })
+     const opencodeModelOptions = useMemo(() => {
