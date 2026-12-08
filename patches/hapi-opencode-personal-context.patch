@@ -74,38 +74,6 @@
      /** Claude: spawn with --fork-session after --resume. */
      forkSession?: boolean
      /** Claude historical fork: native message uuid for --resume-session-at (with forkSession). */
---- a/cli/src/opencode/runOpencode.ts
-+++ b/cli/src/opencode/runOpencode.ts
-@@ -28,6 +28,8 @@
-     resumeSessionId?: string;
-     existingSessionId?: string;
-     workingDirectory?: string;
-+    /** Auto-load the owner's personal context (CLAUDE.md, synced skills, personal MCP servers). Unset = legacy (load). */
-+    personalContext?: boolean;
- } = {}): Promise<void> {
-     const workingDirectory = opts.workingDirectory ?? getInvokedCwd();
-     const startedBy = opts.startedBy ?? 'terminal';
-@@ -54,6 +56,10 @@
-     // Mid-session selections are persisted by the hub via the set-session-config RPC,
-     // not by this initial bootstrap.
-     const initialModel = opts.model ?? null;
-+    // One OpenCode child per CLI process: buildOpencodeEnv() reads this when it launches the backend.
-+    if (typeof opts.personalContext === 'boolean') {
-+        process.env.HAPI_OPENCODE_PERSONAL_CONTEXT = opts.personalContext ? '1' : '0';
-+    }
-     const initialModelReasoningEffort = opts.modelReasoningEffort ?? null;
- 
-     const bootstrap = opts.existingSessionId
-@@ -69,7 +75,8 @@
-             workingDirectory,
-             agentState: initialState,
-             model: initialModel ?? undefined,
--            modelReasoningEffort: initialModelReasoningEffort ?? undefined
-+            modelReasoningEffort: initialModelReasoningEffort ?? undefined,
-+            ...(typeof opts.personalContext === 'boolean' ? { metadataOverrides: { personalContext: opts.personalContext } } : {})
-         });
-     const { api, session } = bootstrap;
- 
 --- a/cli/src/opencode/utils/config.ts
 +++ b/cli/src/opencode/utils/config.ts
 @@ -1,5 +1,88 @@
@@ -650,3 +618,78 @@
 +        expect(parseJsonc('{"a":"//not a comment", /* x */ "b":[1,2,],}')).toEqual({ a: '//not a comment', b: [1, 2] })
 +    })
 +})
+--- a/cli/src/opencode/runOpencode.ts
++++ b/cli/src/opencode/runOpencode.ts
+@@ -28,6 +28,8 @@
+     resumeSessionId?: string;
+     existingSessionId?: string;
+     workingDirectory?: string;
++    /** Auto-load the owner's personal context (CLAUDE.md, synced skills, personal MCP servers). Unset = legacy (load). */
++    personalContext?: boolean;
+ } = {}): Promise<void> {
+     const workingDirectory = opts.workingDirectory ?? getInvokedCwd();
+     const startedBy = opts.startedBy ?? 'terminal';
+@@ -54,6 +56,10 @@
+     // Mid-session selections are persisted by the hub via the set-session-config RPC,
+     // not by this initial bootstrap.
+     const initialModel = opts.model ?? null;
++    // One OpenCode child per CLI process: buildOpencodeEnv() reads this when it launches the backend.
++    if (typeof opts.personalContext === 'boolean') {
++        process.env.HAPI_OPENCODE_PERSONAL_CONTEXT = opts.personalContext ? '1' : '0';
++    }
+     const initialModelReasoningEffort = opts.modelReasoningEffort ?? null;
+ 
+     const bootstrap = opts.existingSessionId
+@@ -69,9 +75,18 @@
+             workingDirectory,
+             agentState: initialState,
+             model: initialModel ?? undefined,
+-            modelReasoningEffort: initialModelReasoningEffort ?? undefined
++            modelReasoningEffort: initialModelReasoningEffort ?? undefined,
++            ...(typeof opts.personalContext === 'boolean' ? { metadataOverrides: { personalContext: opts.personalContext } } : {})
+         });
+     const { api, session } = bootstrap;
++    // An existing hub row (a temporary chat, or a resume) is not rewritten by bootstrap, so record an explicit
++    // choice on it too; otherwise a promoted temporary chat would lose it on its next resume.
++    if (opts.existingSessionId && typeof opts.personalContext === 'boolean') {
++        const personalContext = opts.personalContext;
++        session.updateMetadata((metadata) => metadata.personalContext === personalContext
++            ? metadata
++            : { ...metadata, personalContext });
++    }
+ 
+     setControlledByUser(session, startingMode);
+ 
+--- a/cli/src/opencode/runOpencode.test.ts
++++ b/cli/src/opencode/runOpencode.test.ts
+@@ -204,6 +204,30 @@
+         }]);
+     });
+ 
++    it('records an explicit personal-context choice on an existing hub row and exports it to the backend env', async () => {
++        const updates: Array<(metadata: Record<string, unknown>) => Record<string, unknown>> = []
++        ;(harness.session as Record<string, unknown>).updateMetadata = (fn: (m: Record<string, unknown>) => Record<string, unknown>) => { updates.push(fn) }
++        delete process.env.HAPI_OPENCODE_PERSONAL_CONTEXT
++        try {
++            await runOpencode({ existingSessionId: 'reserved-id', personalContext: false, workingDirectory: '/tmp/project' })
++            expect(process.env.HAPI_OPENCODE_PERSONAL_CONTEXT).toBe('0')
++            expect(updates).toHaveLength(1)
++            expect(updates[0]({ path: '/x' })).toEqual({ path: '/x', personalContext: false })
++            // Already recorded: the metadata object is returned unchanged.
++            const same = { path: '/x', personalContext: false }
++            expect(updates[0](same)).toBe(same)
++            // No explicit choice: nothing is written and the env is not touched.
++            updates.length = 0
++            delete process.env.HAPI_OPENCODE_PERSONAL_CONTEXT
++            await runOpencode({ existingSessionId: 'reserved-id', workingDirectory: '/tmp/project' })
++            expect(updates).toHaveLength(0)
++            expect(process.env.HAPI_OPENCODE_PERSONAL_CONTEXT).toBeUndefined()
++        } finally {
++            delete process.env.HAPI_OPENCODE_PERSONAL_CONTEXT
++            delete (harness.session as Record<string, unknown>).updateMetadata
++        }
++    })
++
+     it('rejects plan mode for local OpenCode startup', async () => {
+         await expect(runOpencode({ permissionMode: 'plan' })).rejects.toThrow(
+             'OpenCode plan mode is only supported in remote mode'
