@@ -1,0 +1,816 @@
+diff --git a/cli/src/agent/backends/acp/AcpSdkBackend.test.ts b/cli/src/agent/backends/acp/AcpSdkBackend.test.ts
+index 7222e6d..f198c5b 100644
+--- a/cli/src/agent/backends/acp/AcpSdkBackend.test.ts
++++ b/cli/src/agent/backends/acp/AcpSdkBackend.test.ts
+@@ -1864,4 +1864,30 @@ describe('AcpSdkBackend abortSoftSteers', () => {
+         expect(() => backend.abortSoftSteers()).not.toThrow();
+         expect(backend.processingMessage).toBe(false);
+     });
++
++    it('detects native _session/steering capability and dispatches steerPrompt', async () => {
++        const backend = new AcpSdkBackend({ command: 'opencode' });
++        const sendRequest = vi.fn()
++            .mockResolvedValueOnce({ outcome: 'injected' })
++            .mockResolvedValueOnce({ outcome: 'promptRequired', reason: 'noRunningTurn' });
++        const backendInternal = backend as unknown as {
++            initializeResult: { protocolVersion: number; nativeSteeringSupported?: boolean } | null;
++            transport: { sendRequest: typeof sendRequest } | null;
++        };
++        expect(backend.supportsNativeSteering()).toBe(false);
++        backendInternal.initializeResult = { protocolVersion: 1, nativeSteeringSupported: true };
++        backendInternal.transport = { sendRequest };
++        expect(backend.supportsNativeSteering()).toBe(true);
++
++        const first = await backend.steerPrompt('ses_1', [{ type: 'text', text: 'focus on tests' }]);
++        expect(first).toEqual({ outcome: 'injected' });
++        expect(sendRequest).toHaveBeenCalledWith(
++            '_session/steering',
++            { sessionId: 'ses_1', prompt: [{ type: 'text', text: 'focus on tests' }] },
++            { timeoutMs: 20_000 }
++        );
++
++        const second = await backend.steerPrompt('ses_1', [{ type: 'text', text: 'late' }]);
++        expect(second).toEqual({ outcome: 'promptRequired', reason: 'noRunningTurn' });
++    });
+ });
+diff --git a/cli/src/agent/backends/acp/AcpSdkBackend.ts b/cli/src/agent/backends/acp/AcpSdkBackend.ts
+index 740adb3..4f81ed2 100644
+--- a/cli/src/agent/backends/acp/AcpSdkBackend.ts
++++ b/cli/src/agent/backends/acp/AcpSdkBackend.ts
+@@ -53,6 +53,7 @@ export type AcpConfigOptionDescriptor = {
+ type AcpInitializeResult = {
+     protocolVersion: number;
+     authMethods?: Array<{ id: string; name?: string }>;
++    nativeSteeringSupported?: boolean;
+     agentCapabilities?: {
+         loadSession?: boolean;
+         promptCapabilities?: unknown;
+@@ -223,8 +224,11 @@ export class AcpSdkBackend implements AgentBackend {
+ 
+         this.captureAvailableCommands(null, response);
+ 
++        const responseMeta = isObject(response._meta) ? response._meta : null;
++        const steeringMeta = responseMeta && isObject(responseMeta.steering) ? responseMeta.steering : null;
+         this.initializeResult = {
+             protocolVersion: response.protocolVersion,
++            nativeSteeringSupported: steeringMeta?.supported === true,
+             authMethods: Array.isArray(response.authMethods)
+                 ? response.authMethods
+                     .filter((entry): entry is Record<string, unknown> => isObject(entry))
+@@ -271,6 +275,10 @@ export class AcpSdkBackend implements AgentBackend {
+         return this.initializeResult?.agentCapabilities?.loadSession === true;
+     }
+ 
++    supportsNativeSteering(): boolean {
++        return this.initializeResult?.nativeSteeringSupported === true;
++    }
++
+     getSessionConfigOptions(sessionId: string): AcpConfigOptionDescriptor[] | undefined {
+         return this.sessionConfigOptions.get(sessionId);
+     }
+@@ -722,6 +730,38 @@ export class AcpSdkBackend implements AgentBackend {
+         this.transport.sendNotification('session/cancel', { sessionId });
+     }
+ 
++    /** Immediately stop accepting late ACP updates on the active turn handler. */
++    deactivateMessageHandler(): void {
++        this.messageHandler?.drainBuffers();
++        this.messageHandler?.deactivate?.();
++    }
++
++    /**
++     * Mid-turn steering via ACP `_session/steering` (OpenCode v2+, advertised via
++     * `initialize` `_meta.steering.supported === true`). Injects input before the
++     * agent's next model call without interrupting or cancelling the active turn.
++     */
++    async steerPrompt(
++        sessionId: string,
++        content: PromptContent[]
++    ): Promise<{ outcome: 'injected' | 'promptRequired'; reason?: string }> {
++        if (!this.transport) {
++            throw new Error('ACP transport not initialized');
++        }
++        const raw = await this.transport.sendRequest('_session/steering', {
++            sessionId,
++            prompt: content
++        }, { timeoutMs: 20_000 });
++        const result = isObject(raw) ? raw : {};
++        if (result.outcome === 'injected') {
++            return { outcome: 'injected' };
++        }
++        return {
++            outcome: 'promptRequired',
++            reason: asString(result.reason) ?? undefined
++        };
++    }
++
+     /**
+      * Soft-inject a follow-up `session/prompt` while another prompt is in flight.
+      *
+@@ -779,13 +819,21 @@ export class AcpSdkBackend implements AgentBackend {
+                 await request.completed;
+             } finally {
+                 try {
+-                    await this.waitForSessionUpdateQuiet(
+-                        AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
+-                        AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
+-                    );
+-                    this.messageHandler?.drainBuffers();
+-                    await this.drainLateBuffers();
+-                    this.messageHandler?.drainBuffers();
++                    if (promptRequestEpoch === this.promptRequestEpoch) {
++                        await this.waitForSessionUpdateQuiet(
++                            AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
++                            AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
++                        );
++                        await this.sessionUpdateQueue;
++                        if (promptRequestEpoch === this.promptRequestEpoch) {
++                            this.messageHandler?.drainBuffers();
++                            await this.drainLateBuffers();
++                            await this.sessionUpdateQueue;
++                            if (promptRequestEpoch === this.promptRequestEpoch) {
++                                this.messageHandler?.drainBuffers();
++                            }
++                        }
++                    }
+                 } finally {
+                     this.finishPromptRequest(promptRequestEpoch);
+                 }
+diff --git a/cli/src/agy/agyAcpLauncher.ts b/cli/src/agy/agyAcpLauncher.ts
+index d18e97a..44efc53 100644
+--- a/cli/src/agy/agyAcpLauncher.ts
++++ b/cli/src/agy/agyAcpLauncher.ts
+@@ -9,6 +9,7 @@ import {
+     type RemoteLauncherExitReason,
+ } from '@/modules/common/remote/RemoteLauncherBase';
+ import { AcpSdkBackend, type AcpStderrError } from '@/agent/backends/acp';
++import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
+ import { registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
+ import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+ import { convertAgentMessage } from '@/agent/messageConverter';
+@@ -30,6 +31,7 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
+     '.webp': 'image/webp',
+ };
+ const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024;
++const AGY_ABORT_DRAIN_TIMEOUT_MS = 5_000;
+ 
+ function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
+     return Object.entries(config).map(([name, entry]) => ({
+@@ -67,7 +69,7 @@ async function buildAgyPromptContent(text: string): Promise<PromptContent[]> {
+ export class AgyAcpLauncher extends RemoteLauncherBase {
+     private readonly session: AgySession;
+     private readonly syncNativeTitle: (title: unknown) => void;
+-    private readonly loopAbortController = new AbortController();
++    private turnAbortController = new AbortController();
+     private backend: AcpSdkBackend | null = null;
+     private permissionHandler: AgyPermissionHandler | null = null;
+     private happyServer: { stop: () => void } | null = null;
+@@ -77,6 +79,9 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+     private currentPermissionMode: PermissionMode | undefined;
+     private mcpServerList: McpServerStdio[] = [];
+     private promptInFlight = false;
++    private activePromptModeHash: string | null = null;
++    private userAbortRequested = false;
++    private softSteerWaiters: Array<Promise<void>> = [];
+     private lastEmittedGenIdx = -1;
+ 
+     constructor(session: AgySession) {
+@@ -102,27 +107,57 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+     }
+ 
+     private async handleKill(): Promise<void> {
+-        this.loopAbortController.abort();
+-        await this.handleAbort();
++        this.shouldExit = true;
++        await this.requestExit('exit', () => this.handleAbort());
+     }
+ 
+     private async handleExitFromUi(): Promise<void> {
+-        await this.requestExit('exit', async () => {
+-            this.loopAbortController.abort();
+-            await this.handleAbort();
+-        });
++        this.shouldExit = true;
++        await this.requestExit('exit', () => this.handleAbort());
+     }
+ 
+     private async handleAbort(): Promise<void> {
+         logger.debug('[agy-acp] handleAbort');
+-        if (this.backend && this.activeAcpSessionId && this.promptInFlight) {
++        this.userAbortRequested = true;
++        const backend = this.backend;
++        const sessionId = this.activeAcpSessionId ?? this.session.sessionId;
++        if (backend && sessionId) {
++            const pendingSoftSteers = [...this.softSteerWaiters];
+             try {
+-                await this.backend.cancelPrompt(this.activeAcpSessionId);
++                await backend.cancelPrompt(sessionId);
+             } catch (error) {
+                 logger.debug('[agy-acp] cancelPrompt error', error);
+             }
++            backend.abortSoftSteers();
++            if (!this.shouldExit) {
++                let timeout: ReturnType<typeof setTimeout> | null = null;
++                const drained = await Promise.race([
++                    Promise.all([
++                        backend.waitForResponseComplete(),
++                        Promise.allSettled(pendingSoftSteers),
++                    ]).then(() => true),
++                    new Promise<boolean>((resolve) => {
++                        timeout = setTimeout(() => resolve(false), AGY_ABORT_DRAIN_TIMEOUT_MS);
++                        timeout.unref?.();
++                    }),
++                ]);
++                if (timeout) clearTimeout(timeout);
++                if (!drained) {
++                    logger.warn('[agy-acp] abort drain timed out; ending session to isolate late ACP updates');
++                    this.shouldExit = true;
++                }
++            }
+         }
+         await this.permissionHandler?.cancelAll('Turn aborted');
++        this.session.queue.reset({ preserveDispatchingReservations: true });
++        this.promptInFlight = false;
++        this.activePromptModeHash = null;
++        this.softSteerWaiters = [];
++        this.session.client.updateAgentState?.((state) => ({ ...state, steeringActive: false }));
++        this.session.onThinkingChange(false);
++        this.turnAbortController.abort();
++        this.turnAbortController = new AbortController();
++        this.messageBuffer.addMessage('Turn aborted', 'status');
+     }
+ 
+     private async syncTitleIfKnown(): Promise<void> {
+@@ -267,10 +302,12 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+         this.currentBackendModel = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null;
+         this.currentBackendEffort = backend.getThoughtLevelConfigOption(acpSessionId)?.currentValue ?? null;
+         session.onSessionFound(acpSessionId);
++        session.client.updateAgentState?.((state) => ({ ...state, steeringActive: false }));
+         session.client.updateMetadata((metadata) => ({
+             ...metadata,
+             capabilities: {
+                 ...metadata.capabilities,
++                nativeSteer: true,
+                 terminal: true,
+                 conversationHistory: { forkCurrent: true, forkAtMessage: false, rewindToMessage: false },
+             },
+@@ -280,6 +317,129 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+         session.client.emitSessionReady();
+         void this.syncTitleIfKnown();
+ 
++        // Native mid-turn steering: `agy acp` supports steering a running turn
++        // by sending a concurrent `session/prompt` (except while waiting on a
++        // pending permission/question request).
++        session.client.rpcHandlerManager.registerHandler(
++            RPC_METHODS.SteerQueuedMessage,
++            async (payload: unknown) => {
++                const request = payload as { localId?: unknown; priority?: unknown } | null;
++                if (request?.priority === 'next') {
++                    return { steered: false, error: 'Tool-boundary delivery is only available for Claude' };
++                }
++                const localId = typeof request?.localId === 'string' ? request.localId : '';
++                if (!localId) {
++                    return { steered: false, error: 'Missing localId' };
++                }
++                const activeBackend = this.backend;
++                const activeSessionId = this.activeAcpSessionId;
++                if (!this.promptInFlight || !activeSessionId || !activeBackend || this.shouldExit) {
++                    return { steered: false, error: 'No active steerable Antigravity turn' };
++                }
++                if (this.permissionHandler?.hasPendingRequests()) {
++                    return { steered: false, error: 'Answer the pending permission request before steering' };
++                }
++                const targetPromptGeneration = activeBackend.getPromptGeneration();
++                for (let attempt = 0; attempt < 10 && !session.queue.peekByLocalId(localId); attempt++) {
++                    await new Promise((resolve) => setTimeout(resolve, 25));
++                    if (!this.promptInFlight || this.shouldExit || activeBackend.getPromptGeneration() !== targetPromptGeneration) {
++                        return { steered: false, error: 'Active Antigravity turn has already ended' };
++                    }
++                }
++                const taken = session.queue.takeByLocalId(localId);
++                if (!taken) {
++                    return { steered: false, error: 'Message not in queue' };
++                }
++                if (taken.item.isolate || taken.item.message.trimStart().startsWith('/')) {
++                    session.queue.restoreReservation(taken);
++                    return { steered: false, error: 'Control commands cannot be steered mid-turn' };
++                }
++                if (this.activePromptModeHash !== null && this.activePromptModeHash !== taken.item.modeHash) {
++                    session.queue.restoreReservation(taken);
++                    return { steered: false, error: 'Queued message mode differs from the active turn' };
++                }
++                if (!session.queue.beginReservationDispatch(taken)) {
++                    return { steered: false, error: 'Steer cancelled' };
++                }
++                const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
++                if (!dispatchStatePersisted) {
++                    session.queue.markReservationIndeterminate(taken);
++                    session.client.emitSteerIndeterminate([localId]);
++                    return { steered: false, error: 'Steer state is indeterminate' };
++                }
++                const restoreQueuedReservation = async (): Promise<boolean> => {
++                    if (!taken.originIndeterminate) {
++                        const persisted = await session.client.setSteerDeliveryState([localId], 'queued');
++                        if (!persisted) {
++                            session.queue.markReservationIndeterminate(taken);
++                            session.client.emitSteerIndeterminate([localId]);
++                            return false;
++                        }
++                    }
++                    if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
++                        session.client.emitSteerIndeterminate([localId]);
++                        return false;
++                    }
++                    return true;
++                };
++                if (taken.state !== 'dispatching') {
++                    session.client.emitSteerIndeterminate([localId]);
++                    return { steered: false, error: 'Steer cancelled' };
++                }
++                if (!this.promptInFlight
++                    || this.backend !== activeBackend
++                    || this.activeAcpSessionId !== activeSessionId
++                    || activeBackend.getPromptGeneration() !== targetPromptGeneration) {
++                    await restoreQueuedReservation();
++                    return { steered: false, error: 'Active turn changed' };
++                }
++                const steerContent = await buildAgyPromptContent(taken.item.message);
++                let steer: { dispatched: Promise<void>; completed: Promise<void> };
++                try {
++                    steer = activeBackend.beginSoftSteerPrompt(activeSessionId, steerContent);
++                } catch (error) {
++                    if (isAcpIndeterminateError(error)) {
++                        if (session.queue.markReservationIndeterminate(taken)) {
++                            session.client.emitSteerIndeterminate([localId]);
++                        }
++                        logger.debug('[agy-acp] soft-steer dispatch outcome unknown', error);
++                        return { steered: false, error: 'Steer outcome is being reconciled' };
++                    }
++                    logger.debug('[agy-acp] soft-steer failed to start', error);
++                    await restoreQueuedReservation();
++                    return { steered: false, error: 'Failed to steer active Antigravity turn' };
++                }
++                const steerDone = Promise.all([steer.dispatched, steer.completed]).then(() => {}, (error) => {
++                    logger.debug('[agy-acp] soft-steer completion failed after dispatch', error);
++                });
++                this.softSteerWaiters.push(steerDone);
++                const removeWaiter = () => {
++                    const idx = this.softSteerWaiters.indexOf(steerDone);
++                    if (idx !== -1) this.softSteerWaiters.splice(idx, 1);
++                };
++                void steerDone.finally(removeWaiter);
++                try {
++                    await steer.dispatched;
++                } catch (error) {
++                    removeWaiter();
++                    if (isAcpIndeterminateError(error)) {
++                        if (session.queue.markReservationIndeterminate(taken)) {
++                            session.client.emitSteerIndeterminate([localId]);
++                        }
++                        logger.debug('[agy-acp] soft-steer dispatch outcome unknown', error);
++                        return { steered: false, error: 'Steer outcome is being reconciled' };
++                    }
++                    logger.debug('[agy-acp] soft-steer dispatch rejected', error);
++                    await restoreQueuedReservation();
++                    return { steered: false, error: error instanceof Error ? error.message : 'Failed to steer active Antigravity turn' };
++                }
++                session.queue.commitReservation(taken);
++                session.client.emitMessagesConsumed([localId], { steered: true });
++                this.messageBuffer.addMessage(taken.item.message, 'user');
++                return { steered: true };
++            }
++        );
++
+         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async () => {
+             if (!this.backend || !this.activeAcpSessionId) throw new Error('Antigravity ACP session is not ready');
+             if (this.promptInFlight) throw new Error('Session is busy');
+@@ -294,6 +454,8 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ClearConversation, async () => {
+             if (!this.backend) throw new Error('Antigravity ACP backend is not ready');
+             if (this.promptInFlight) await this.handleAbort();
++            await this.backend.waitForResponseComplete();
++            session.queue.reset({ preserveDispatchingReservations: true });
+             const freshId = await this.backend.newSession({
+                 cwd: session.path,
+                 mcpServers: this.mcpServerList,
+@@ -305,31 +467,57 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+             return { nativeSessionId: freshId };
+         });
+ 
+-        try {
+-            while (!this.exitReason && !this.loopAbortController.signal.aborted) {
+-                const batch = await session.queue.waitForMessagesAndGetAsString(this.loopAbortController.signal);
+-                if (!batch) break;
++        while (!this.shouldExit && !this.exitReason) {
++            const waitSignal = this.turnAbortController.signal;
++            const batch = await session.queue.waitForMessagesAndGetAsString(waitSignal, false);
++            if (!batch) {
++                if (waitSignal.aborted && !this.shouldExit && !this.exitReason) {
++                    continue;
++                }
++                break;
++            }
++
++            const localIds = batch.items
++                .map((item) => item.localId)
++                .filter((id): id is string => Boolean(id));
++
++            this.userAbortRequested = false;
++            this.currentPermissionMode = batch.mode.permissionMode;
++            await this.applyModelAndEffort(batch.mode.model, batch.mode.effort);
++            const promptContent = await buildAgyPromptContent(batch.message);
+ 
+-                const localIds = batch.items
+-                    .map((item) => item.localId)
+-                    .filter((id): id is string => Boolean(id));
++            if (this.userAbortRequested || this.shouldExit || this.exitReason) {
+                 if (localIds.length > 0) {
+                     session.client.emitMessagesConsumed(localIds);
+                 }
++                if (this.userAbortRequested && batch.message.trim().length > 0) {
++                    session.sendSessionEvent({ type: 'abort-restore', text: batch.message });
++                }
++                continue;
++            }
+ 
+-                this.currentPermissionMode = batch.mode.permissionMode;
+-                await this.applyModelAndEffort(batch.mode.model, batch.mode.effort);
++            if (localIds.length > 0) {
++                session.client.emitMessagesConsumed(localIds);
++            }
++            this.messageBuffer.addMessage(batch.message, 'user');
+ 
+-                const promptContent = await buildAgyPromptContent(batch.message);
+-                this.promptInFlight = true;
+-                session.onThinkingChange(true);
+-                try {
+-                    await backend.prompt(this.activeAcpSessionId!, promptContent, (msg) => {
+-                        this.handleAgentMessage(msg);
+-                    });
+-                    this.emitLatestUsageFromDb();
+-                    void this.syncTitleIfKnown();
+-                } catch (error) {
++            this.promptInFlight = true;
++            this.activePromptModeHash = batch.hash;
++            session.onThinkingChange(true);
++            session.client.updateAgentState?.((state) => ({ ...state, steeringActive: true }));
++            try {
++                await backend.prompt(this.activeAcpSessionId!, promptContent, (msg) => {
++                    this.handleAgentMessage(msg);
++                });
++                if (this.softSteerWaiters.length > 0) {
++                    await Promise.allSettled([...this.softSteerWaiters]);
++                }
++                this.emitLatestUsageFromDb();
++                void this.syncTitleIfKnown();
++            } catch (error) {
++                if (this.userAbortRequested) {
++                    logger.debug('[agy-acp] prompt cancelled by user abort');
++                } else {
+                     const rawMessage = error instanceof Error ? error.message : String(error);
+                     logger.warn('[agy-acp] prompt failed', error);
+                     const message = /authentication|not signed in|keyring/i.test(rawMessage)
+@@ -340,22 +528,35 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+                                 ? `Antigravity turn timed out: ${rawMessage}`
+                                 : `Antigravity turn failed: ${rawMessage}`;
+                     session.sendSessionEvent({ type: 'error', message });
+-                } finally {
+-                    this.promptInFlight = false;
+-                    session.onThinkingChange(false);
+-                    await this.permissionHandler?.cancelAll('Prompt finished');
+-                    if (session.queue.size() === 0 && !this.exitReason) {
+-                        session.sendSessionEvent({ type: 'ready' });
+-                    }
++                }
++            } finally {
++                this.promptInFlight = false;
++                this.activePromptModeHash = null;
++                this.softSteerWaiters = [];
++                session.client.updateAgentState?.((state) => ({ ...state, steeringActive: false }));
++                session.onThinkingChange(false);
++                await this.permissionHandler?.cancelAll('Prompt finished');
++                if (session.queue.size() === 0 && !this.shouldExit && !this.exitReason) {
++                    session.sendSessionEvent({ type: 'ready' });
+                 }
+             }
+-        } finally {
+-            await this.cleanup();
+         }
+     }
+ 
+     protected async cleanup(): Promise<void> {
+         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
++        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async () => ({
++            steered: false,
++            error: 'Antigravity session is no longer active',
++        }));
++        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async () => {
++            throw new Error('Antigravity session is no longer active');
++        });
++        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ClearConversation, async () => {
++            throw new Error('Antigravity session is no longer active');
++        });
++        this.session.client.updateAgentState?.((state) => ({ ...state, steeringActive: false }));
++        this.session.onThinkingChange(false);
+         if (this.permissionHandler) {
+             try {
+                 await this.permissionHandler.cancelAll('Session ended');
+diff --git a/cli/src/agy/runAgy.ts b/cli/src/agy/runAgy.ts
+index c349c9f..53713d8 100644
+--- a/cli/src/agy/runAgy.ts
++++ b/cli/src/agy/runAgy.ts
+@@ -79,7 +79,7 @@ export async function runAgy(opts: {
+     });
+ 
+     lifecycle.registerProcessHandlers();
+-    registerKillSessionHandler(session.rpcHandlerManager, lifecycle.cleanupAndExit);
++    registerKillSessionHandler(session.rpcHandlerManager, lifecycle);
+     registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle);
+ 
+     let crashed = false;
+@@ -117,10 +117,16 @@ export async function runAgy(opts: {
+                 return true;
+             }
+             const removed = messageQueue.cancelByLocalId(localId);
+-            logger.debug(`[agy] cancelByLocalId(${localId}): ${removed ? 'removed' : 'not found'}`);
++            logger.debug(`[agy] cancelByLocalId(${localId}): ${removed === true ? 'removed' : String(removed)}`);
+             return removed;
+         });
+ 
++        session.onRetryQueuedMessage?.((localId) => {
++            const released = messageQueue.releaseIndeterminateReservation(localId);
++            logger.debug(`[agy] releaseIndeterminateReservation(${localId}): ${released ? 'released' : 'not found'}`);
++            return released;
++        });
++
+         registerSessionConfigRpc<PermissionMode>({
+             rpcHandlerManager: session.rpcHandlerManager,
+             flavor: 'agy',
+diff --git a/cli/src/agy/utils/permissionHandler.ts b/cli/src/agy/utils/permissionHandler.ts
+index efa9246..74878a9 100644
+--- a/cli/src/agy/utils/permissionHandler.ts
++++ b/cli/src/agy/utils/permissionHandler.ts
+@@ -128,6 +128,10 @@ export class AgyPermissionHandler extends BasePermissionHandler<PermissionRespon
+         logger.debug('[agy-acp] Permission response received for unknown request', response.id);
+     }
+ 
++    hasPendingRequests(): boolean {
++        return this.pendingBackendRequests.size > 0;
++    }
++
+     async cancelAll(reason: string): Promise<void> {
+         const pending = Array.from(this.pendingBackendRequests.values());
+         this.pendingBackendRequests.clear();
+diff --git a/cli/src/opencode/opencodeRemoteLauncher.ts b/cli/src/opencode/opencodeRemoteLauncher.ts
+index 06a5cf5..c07d543 100644
+--- a/cli/src/opencode/opencodeRemoteLauncher.ts
++++ b/cli/src/opencode/opencodeRemoteLauncher.ts
+@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
+ import { registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
+ import { logger } from '@/ui/logger';
+ import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+-import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
++import { isAcpIndeterminateError, type AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
+ import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
+ import { convertAgentMessage } from '@/agent/messageConverter';
+ import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
+@@ -141,6 +141,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+     private activeAcpSessionId: string | null = null;
+     private usingV2Backend = false;
+     private currentBackendMode: 'build' | 'plan' | null = null;
++    private activePromptModeHash: string | null = null;
++    private userAbortRequested = false;
+     /** Subscription to the agent's own server event stream; null until the ACP session id is known, closed in cleanup(). */
+     private eventStream: OpencodeEventSubscription | null = null;
+     private stallErrorReportedForPrompt = false;
+@@ -260,10 +262,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+                 onRetry: (retry) => this.surfaceUpstreamRetry(retry)
+             });
+         }
++        const nativeSteerSupported = typeof backend.supportsNativeSteering === 'function' && backend.supportsNativeSteering();
+         session.client.updateMetadata?.((metadata) => ({
+             ...metadata,
+             capabilities: {
+                 ...metadata.capabilities,
++                nativeSteer: nativeSteerSupported,
+                 conversationHistory: { forkCurrent: true, forkAtMessage: false, rewindToMessage: false }
+             }
+         }));
+@@ -438,22 +442,96 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async (payload: unknown) => {
+             const request = payload as { localId?: unknown; priority?: unknown } | null
+             if (request?.priority === 'next' || typeof request?.localId !== 'string' || !this.interruptiblePrompt || this.shouldExit) {
+-                return { steered: false, error: 'No active OpenCode prompt to interrupt' }
++                return { steered: false, error: 'No active OpenCode prompt to steer' }
+             }
++            const localId = request.localId
+             const target = this.interruptiblePrompt
+             // A live update and the following RPC arrive in order, but the
+             // update still has to run through the asynchronous input handler.
+-            for (let attempt = 0; attempt < 10 && !session.queue.peekByLocalId(request.localId); attempt++) {
++            for (let attempt = 0; attempt < 10 && !session.queue.peekByLocalId(localId); attempt++) {
+                 await new Promise(resolve => setTimeout(resolve, 25))
+                 if (this.interruptiblePrompt !== target || this.shouldExit) {
+                     return { steered: false, error: 'The requested OpenCode turn has already ended' }
+                 }
+             }
+-            if (!session.queue.prioritizeStandalone(request.localId)) {
++
++            // OpenCode v2 exposes native `_session/steering`, injecting mid-turn
++            // without cancelling or interrupting the running turn.
++            if (nativeSteerSupported && typeof backend.steerPrompt === 'function') {
++                const taken = session.queue.takeByLocalId(localId)
++                if (!taken) {
++                    return { steered: false, error: 'Message is no longer waiting in queue' }
++                }
++                if (taken.item.isolate || taken.item.message.trimStart().startsWith('/')) {
++                    session.queue.restoreReservation(taken)
++                    return { steered: false, error: 'Control commands cannot be steered mid-turn' }
++                }
++                if (this.activePromptModeHash !== null && this.activePromptModeHash !== taken.item.modeHash) {
++                    session.queue.restoreReservation(taken)
++                    return { steered: false, error: 'Queued message mode differs from the active turn' }
++                }
++                if (!session.queue.beginReservationDispatch(taken)) {
++                    return { steered: false, error: 'Steer cancelled' }
++                }
++                const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching')
++                if (!dispatchStatePersisted) {
++                    session.queue.markReservationIndeterminate(taken)
++                    session.client.emitSteerIndeterminate([localId])
++                    return { steered: false, error: 'Steer state is indeterminate' }
++                }
++                const restoreQueuedReservation = async (): Promise<boolean> => {
++                    if (!taken.originIndeterminate) {
++                        const persisted = await session.client.setSteerDeliveryState([localId], 'queued')
++                        if (!persisted) {
++                            session.queue.markReservationIndeterminate(taken)
++                            session.client.emitSteerIndeterminate([localId])
++                            return false
++                        }
++                    }
++                    if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
++                        session.client.emitSteerIndeterminate([localId])
++                        return false
++                    }
++                    return true
++                }
++                if (taken.state !== 'dispatching' || this.interruptiblePrompt !== target || this.shouldExit) {
++                    await restoreQueuedReservation()
++                    return { steered: false, error: 'The requested OpenCode turn has already ended' }
++                }
++                try {
++                    const steerResult = await backend.steerPrompt(acpSessionId, [{
++                        type: 'text',
++                        text: taken.item.message
++                    }])
++                    if (steerResult.outcome === 'injected') {
++                        session.queue.commitReservation(taken)
++                        session.client.emitMessagesConsumed([localId], { steered: true })
++                        return { steered: true }
++                    }
++                    await restoreQueuedReservation()
++                    return { steered: false, error: 'The active OpenCode turn has already ended' }
++                } catch (error) {
++                    if (isAcpIndeterminateError(error)) {
++                        if (session.queue.markReservationIndeterminate(taken)) {
++                            session.client.emitSteerIndeterminate([localId])
++                        }
++                        logger.debug('[opencode-remote] native steering outcome unknown', error)
++                        return { steered: false, error: 'Steer outcome is being reconciled' }
++                    }
++                    logger.debug('[opencode-remote] native steering failed', error)
++                    await restoreQueuedReservation()
++                    return { steered: false, error: error instanceof Error ? error.message : 'Failed to steer active turn' }
++                }
++            }
++
++            // OpenCode v1 fallback: interrupt active turn and immediately run this message next.
++            if (!session.queue.prioritizeStandalone(localId)) {
+                 return { steered: false, error: 'Message is no longer waiting or requires a normal queued turn' }
+             }
+             this.interruptiblePrompt = null
++            this.userAbortRequested = true
+             session.client.updateAgentState?.(state => ({ ...state, steeringActive: false }))
++            backend.deactivateMessageHandler?.()
+             await backend.cancelPrompt(acpSessionId)
+             return { steered: true }
+         })
+@@ -747,6 +825,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+                         await this.runCompactOperation(acpSessionId, compactAbortController, compactLocalId);
+                     }
+                 } finally {
++                    if (this.usingV2Backend) {
++                        if (this.compactAbortController === compactAbortController) {
++                            this.compactAbortController = null;
++                        }
++                        this.compactResultSuppressed = false;
++                        this.compactOperationPhase = 'idle';
++                    }
+                     session.onThinkingChange(false);
+                     if (session.queue.size() === 0 && !this.shouldExit) {
+                         sendReady();
+@@ -786,6 +871,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+             }];
+ 
+             this.stallErrorReportedForPrompt = false;
++            this.userAbortRequested = false;
++            this.activePromptModeHash = batch.hash;
+             session.onThinkingChange(true);
+             this.interruptiblePrompt = Symbol()
+             session.client.updateAgentState?.(state => ({ ...state, steeringActive: true }))
+@@ -796,10 +883,16 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+                 });
+                 void backend.refreshSessionInfo(acpSessionId, session.path);
+             } catch (error) {
+-                logger.warn('[opencode-remote] prompt failed', error);
+-                this.reportPromptFailure(error);
++                if (this.userAbortRequested) {
++                    logger.debug('[opencode-remote] prompt cancelled by user abort');
++                } else {
++                    logger.warn('[opencode-remote] prompt failed', error);
++                    this.reportPromptFailure(error);
++                }
+             } finally {
+                 this.interruptiblePrompt = null
++                this.activePromptModeHash = null;
++                this.userAbortRequested = false;
+                 session.client.updateAgentState?.(state => ({ ...state, steeringActive: false }))
+                 session.onThinkingChange(false);
+                 await this.permissionHandler?.cancelAll('Prompt finished');
+@@ -1241,6 +1334,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+      * disconnects the ACP subprocess right after.
+      */
+     private async handleAbort(leavingRemote = false): Promise<void> {
++        this.userAbortRequested = true;
+         this.interruptiblePrompt = null
+         this.session.client.updateAgentState?.(state => ({ ...state, steeringActive: false }))
+         // A hostile-review sweep found that a plain Stop during an in-flight
+@@ -1271,11 +1365,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
+             }
+         }
+         const backend = this.backend;
+-        if (backend && this.session.sessionId) {
+-            await backend.cancelPrompt(this.session.sessionId);
++        const cancelSessionId = this.activeAcpSessionId ?? this.session.sessionId;
++        if (backend && cancelSessionId) {
++            backend.deactivateMessageHandler?.();
++            await backend.cancelPrompt(cancelSessionId);
+         }
+         await this.permissionHandler?.cancelAll('User aborted');
+-        this.session.queue.reset();
++        this.session.queue.reset({ preserveDispatchingReservations: true });
+         this.abortController.abort();
+         this.abortController = new AbortController();
+         // Re-read here (not the snapshot taken above, before the awaits) in
+diff --git a/cli/src/opencode/runOpencode.ts b/cli/src/opencode/runOpencode.ts
+index fbfcc78..b0d7d5d 100644
+--- a/cli/src/opencode/runOpencode.ts
++++ b/cli/src/opencode/runOpencode.ts
+@@ -452,8 +452,8 @@ export async function runOpencode(opts: {
+ 
+     session.onCancelQueuedMessage((localId) => {
+         const removedFromQueue = messageQueue.cancelByLocalId(localId);
+-        if (removedFromQueue) {
+-            if (queuedClearLocalId === localId) {
++        if (removedFromQueue !== false) {
++            if (removedFromQueue === true && queuedClearLocalId === localId) {
+                 queuedClearLocalId = null;
+                 clearTransitionLatched = false;
+                 for (const held of heldDuringClear) {
+@@ -466,8 +466,8 @@ export async function runOpencode(opts: {
+                 }
+                 heldDuringClear.length = 0;
+             }
+-            logger.debug(`[opencode] cancelByLocalId(${localId}): removed from queue`);
+-            return true;
++            logger.debug(`[opencode] cancelByLocalId(${localId}): ${removedFromQueue === true ? 'removed from queue' : String(removedFromQueue)}`);
++            return removedFromQueue;
+         }
+         if (preparingLocalIds.has(localId)) {
+             cancelledBeforeEnqueue.add(localId);
+@@ -496,6 +496,12 @@ export async function runOpencode(opts: {
+         return false;
+     });
+ 
++    session.onRetryQueuedMessage?.((localId) => {
++        const released = messageQueue.releaseIndeterminateReservation(localId);
++        logger.debug(`[opencode] releaseIndeterminateReservation(${localId}): ${released ? 'released' : 'not found'}`);
++        return released;
++    });
++
+     registerSessionConfigRpc<PermissionMode>({
+         rpcHandlerManager: session.rpcHandlerManager,
+         flavor: 'opencode',
+diff --git a/shared/src/schemas.ts b/shared/src/schemas.ts
+index e3fe37e..7f6b30d 100644
+--- a/shared/src/schemas.ts
++++ b/shared/src/schemas.ts
+@@ -38,6 +38,7 @@ const SessionCapabilitiesSchema = z.object({
+     concurrentClients: z.boolean().optional(),
+     claudeInputPriorities: z.boolean().optional(),
+     claudeReadyMessages: z.boolean().optional(),
++    nativeSteer: z.boolean().optional(),
+     terminal: z.boolean().optional(),
+     conversationHistory: ConversationHistoryCapabilitiesSchema.optional()
+ })

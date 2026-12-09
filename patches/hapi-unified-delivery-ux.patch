@@ -1,0 +1,464 @@
+diff --git a/cli/src/api/types.ts b/cli/src/api/types.ts
+index 2eaf404..7a58a55 100644
+--- a/cli/src/api/types.ts
++++ b/cli/src/api/types.ts
+@@ -78,7 +78,7 @@ export const MessageMetaSchema = z.object({
+     isTranscriptEcho: z.boolean().optional(),
+     // Queue remains the default for existing clients. Pi-aware callers may
+     // explicitly request native steering while a turn is streaming.
+-    deliveryMode: z.enum(['queue', 'steer']).optional(),
++    deliveryMode: z.enum(['queue', 'steer', 'next']).optional(),
+     fallbackModel: z.string().nullable().optional(),
+     customSystemPrompt: z.string().nullable().optional(),
+     appendSystemPrompt: z.string().nullable().optional(),
+diff --git a/hub/src/sync/steerQueuedMessage.test.ts b/hub/src/sync/steerQueuedMessage.test.ts
+index e6e9818..59c29c9 100644
+--- a/hub/src/sync/steerQueuedMessage.test.ts
++++ b/hub/src/sync/steerQueuedMessage.test.ts
+@@ -108,10 +108,11 @@ describe('composer native priority', () => {
+ 
+     it.each([
+         ['claude', 'next', 'next'], ['claude', 'steer', 'now'], ['codex', 'steer', 'now'],
++        ['agy', 'steer', 'now'], ['opencode', 'steer', 'now'],
+     ] as const)('dispatches %s %s once after saving the message', async (flavor, deliveryMode, priority) => {
+         const { store, engine } = createEngine();
+         try {
+-            const session = engine.getOrCreateSession('native-input', { path: '/tmp', host: 'localhost', flavor, capabilities: { claudeInputPriorities: true } }, {}, 'default');
++            const session = engine.getOrCreateSession('native-input', { path: '/tmp', host: 'localhost', flavor, capabilities: { claudeInputPriorities: true, nativeSteer: true } }, {}, 'default');
+             engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true, mode: 'remote' });
+             const steer = spyOn(engine, 'steerQueuedMessage').mockResolvedValue({ status: 'steered', localId: 'native-1' });
+             const payload = { text: 'correction', localId: 'native-1', deliveryMode };
+diff --git a/hub/src/sync/syncEngine.ts b/hub/src/sync/syncEngine.ts
+index 1057199..f2aa0ad 100644
+--- a/hub/src/sync/syncEngine.ts
++++ b/hub/src/sync/syncEngine.ts
+@@ -1237,23 +1237,31 @@ export class SyncEngine {
+         const target = this.getSession(sessionId)
+         const wasThinking = target?.thinking === true
+         // Peer pings are coordination. Preserve explicit queueing, slash commands,
+-        // and scheduled input, and only use native priority on a busy Codex or
+-        // Claude chat (Claude backgrounds a blocking command to read it).
++        // and scheduled input, and use native non-interrupting mid-turn steer on
++        // busy chats whose runtime supports it (Claude, Codex, Antigravity ACP,
++        // and OpenCode v2).
++        const targetFlavor = target?.metadata?.flavor ?? 'claude'
++        const peerSupportsSteer = targetFlavor === 'codex'
++            || targetFlavor === 'claude'
++            || ((targetFlavor === 'agy' || targetFlavor === 'opencode') && target?.metadata?.capabilities?.nativeSteer === true)
+         const deliveryMode = payload.deliveryMode ?? (
+-            wasThinking && (target?.metadata?.flavor === 'codex' || (target?.metadata?.flavor ?? 'claude') === 'claude')
++            wasThinking && peerSupportsSteer
+             && payload.source === 'peer' && payload.scheduledAt == null
+             && !payload.text.trimStart().startsWith('/') ? 'steer' : undefined
+         )
+         const { actualSessionId, createdAt: activeTurnStartedAt, inserted, messageId } = await this.messageService.sendMessage(sessionId, { ...payload, deliveryMode })
+         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
+         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+-        const flavor = this.getSession(actualSessionId)?.metadata?.flavor
++        const currentSession = this.getSession(actualSessionId)
++        const flavor = currentSession?.metadata?.flavor
+         if (wasThinking && deliveryMode === 'next' && flavor !== 'claude') {
+             return { deliveryWarning: 'Message queued. Tool-boundary delivery is only available for Claude.' }
+         }
++        const canAutoDispatchSteer = flavor === 'claude'
++            || (flavor !== 'pi' && isSteeringSupportedForSession(currentSession?.metadata))
+         if (inserted && wasThinking && payload.scheduledAt == null
+             && (deliveryMode === 'steer' || deliveryMode === 'next')
+-            && (flavor === 'codex' || flavor === 'claude' || flavor === 'opencode')) {
++            && canAutoDispatchSteer) {
+             const result = await this.steerQueuedMessage(actualSessionId, messageId, deliveryMode === 'next' ? 'next' : 'now')
+             if (result.status !== 'steered' && result.status !== 'invoked') {
+                 return { deliveryWarning: `Message saved; priority delivery was not confirmed. Check the waiting queue before retrying. ${result.status === 'failed' ? result.error : ''}` }
+@@ -1306,9 +1314,9 @@ export class SyncEngine {
+         }
+         const legacyClaudeNow = session.metadata?.flavor === 'claude'
+             && session.metadata.capabilities?.claudeInputPriorities !== true && priority === 'now'
+-        const opencodeNow = session.metadata?.flavor === 'opencode'
+-            && session.active && session.agentState?.steeringActive === true && priority === 'now'
+-        if (!isSteeringSupportedForSession(session.metadata) && !legacyClaudeNow && !opencodeNow) {
++        const opencodeUnsupported = session.metadata?.flavor === 'opencode'
++            && (!session.active || session.agentState?.steeringActive !== true || priority !== 'now')
++        if ((!isSteeringSupportedForSession(session.metadata) && !legacyClaudeNow) || opencodeUnsupported) {
+             return { status: 'failed', error: 'This controller does not support native priority delivery', localId: null }
+         }
+         if (session.agentState?.controlledByUser === true && !session.metadata?.capabilities?.concurrentClients) {
+@@ -1510,7 +1518,13 @@ export class SyncEngine {
+                 const text = extractUserMessageText(record.content)
+                 if (text) this.createScratchlistEntry(sessionId, text, { entryId: m.id, createdAt: m.createdAt })
+             }),
+-            ...ready.filter(m => m.state === 'waiting').map(m => this.cancelNativeReadyMessage(sessionId, m.localId))
++            ...ready.filter(m => m.state === 'waiting').map(async m => {
++                const cancelled = await this.cancelNativeReadyMessage(sessionId, m.localId)
++                const text = m.text.trim()
++                if (cancelled.cancelled && text) {
++                    this.createScratchlistEntry(sessionId, text, { entryId: m.localId })
++                }
++            })
+         ])
+         await this.rpcGateway.abortSession(sessionId, true)
+     }
+diff --git a/shared/src/modes.ts b/shared/src/modes.ts
+index 70f1e80..22fcbb2 100644
+--- a/shared/src/modes.ts
++++ b/shared/src/modes.ts
+@@ -205,30 +205,32 @@ export function getCodexCollaborationModeOptions(): CodexCollaborationModeOption
+  *
+  * Claude: native stream-json priorities, advertised by updated controllers.
+  */
+-export const STEERING_SUPPORTED_FLAVORS = ['codex', 'cursor', 'pi'] as const
++export const STEERING_SUPPORTED_FLAVORS = ['agy', 'codex', 'cursor', 'opencode', 'pi'] as const
+ 
+ export function isSteeringSupportedForFlavor(flavor?: string | null): boolean {
+     return (STEERING_SUPPORTED_FLAVORS as readonly string[]).includes(flavor ?? '')
+ }
+ 
+-/**
+- * Session-aware steer gate. Prefer this over {@link isSteeringSupportedForFlavor}
+- * when metadata is available: legacy Cursor stream-json sessions advertise
+- * flavor `cursor` but cannot steer.
+- *
+- * Matches CLI legacy detection: explicit `stream-json`, or a pre-ACP session
+- * that has `cursorSessionId` without `cursorSessionProtocol: 'acp'`.
+- */
+-export function isSteeringSupportedForSession(metadata?: {
++type SteeringMetadata = {
+     flavor?: string | null
+-    capabilities?: { claudeInputPriorities?: boolean } | null
++    capabilities?: { claudeInputPriorities?: boolean; nativeSteer?: boolean } | null
+     cursorSessionId?: string | null
+     cursorSessionProtocol?: 'acp' | 'stream-json' | null
+-} | null): boolean {
++} | null | undefined
++
++/**
++ * Session-aware steer gate. Prefer this over {@link isSteeringSupportedForFlavor}
++ * when metadata is available: legacy Cursor stream-json and legacy headless
++ * Antigravity sessions cannot steer mid-turn.
++ */
++export function isSteeringSupportedForSession(metadata?: SteeringMetadata): boolean {
+     if (metadata?.flavor === 'claude') return metadata.capabilities?.claudeInputPriorities === true
+-    if (metadata?.flavor === 'codex' || metadata?.flavor === 'pi') {
++    if (metadata?.flavor === 'codex' || metadata?.flavor === 'pi' || metadata?.flavor === 'opencode') {
+         return true
+     }
++    if (metadata?.flavor === 'agy') {
++        return metadata.capabilities?.nativeSteer === true
++    }
+     if (metadata?.flavor !== 'cursor') {
+         return false
+     }
+@@ -240,3 +242,13 @@ export function isSteeringSupportedForSession(metadata?: {
+     }
+     return true
+ }
++
++/**
++ * True when "send now" stops/interrupts the active turn rather than injecting
++ * mid-turn without interrupting (legacy Claude and OpenCode v1).
++ */
++export function doesSteerStopActiveTurn(metadata?: SteeringMetadata): boolean {
++    if (metadata?.flavor === 'claude') return metadata.capabilities?.claudeInputPriorities !== true
++    if (metadata?.flavor === 'opencode') return metadata.capabilities?.nativeSteer !== true
++    return false
++}
+diff --git a/shared/src/rpcMethods.ts b/shared/src/rpcMethods.ts
+index 325a158..3dd097e 100644
+--- a/shared/src/rpcMethods.ts
++++ b/shared/src/rpcMethods.ts
+@@ -45,8 +45,9 @@ export const RPC_METHODS = {
+     ListCopilotModels: 'listCopilotModels',
+     ListOpencodeReasoningEffortOptions: 'listOpencodeReasoningEffortOptions',
+     ListAgyModels: 'listAgyModels',
+-    /** Deliver one queued message into the active Pi turn (native steer). */
++    /** Deliver one queued message into the active turn (native steer). */
+     SteerQueuedMessage: 'steer-queued-message',
++    CancelNativeReadyMessage: 'cancel-native-ready-message',
+     ForkConversation: 'fork-conversation',
+     RewindConversation: 'rewind-conversation',
+     ClearConversation: 'clear-conversation',
+diff --git a/web/src/components/AssistantChat/ComposerButtons.tsx b/web/src/components/AssistantChat/ComposerButtons.tsx
+index 9779dc2..3032aa4 100644
+--- a/web/src/components/AssistantChat/ComposerButtons.tsx
++++ b/web/src/components/AssistantChat/ComposerButtons.tsx
+@@ -613,8 +613,10 @@ export function ComposerButtons(props: {
+     onInterruptReady?: () => void
+     canSend: boolean
+     controlsDisabled: boolean
+-    nativePriorityFlavor?: 'claude' | 'codex' | 'opencode'
++    nativePriorityFlavor?: string
+     nativePriorityAvailable?: boolean
++    steerStopsTurn?: boolean
++    isSlashDraft?: boolean
+     statisticsButton?: React.ReactNode
+     showSettingsButton: boolean
+     settingsButtonRef?: Ref<HTMLButtonElement>
+@@ -880,7 +882,16 @@ export function ComposerButtons(props: {
+ 
+             {props.modelMenu ? <div className="ml-auto flex min-w-0 max-w-[55%] shrink-0 items-center gap-1 sm:max-w-none [&>button]:min-w-0 [&>button]:shrink">{props.modelMenu}</div> : null}
+ 
+-            {props.nativePriorityFlavor && props.canSend && !props.pendingSchedule && !props.scratchlistMode && props.voiceStatus === 'disconnected' ? (
++            {props.nativePriorityFlavor && props.canSend && !props.pendingSchedule && !props.scratchlistMode && props.voiceStatus === 'disconnected' ? (() => {
++                const stopsTurn = props.steerStopsTurn
++                    ?? (props.nativePriorityFlavor === 'opencode' || (props.nativePriorityFlavor === 'claude' && !props.nativePriorityAvailable))
++                const steerDisabled = props.controlsDisabled
++                    || Boolean(props.isSlashDraft)
++                    || (!props.nativePriorityAvailable && props.nativePriorityFlavor !== 'claude')
++                const nextDisabled = props.controlsDisabled
++                    || Boolean(props.isSlashDraft)
++                    || !props.nativePriorityAvailable
++                return (
+                 <Popover.Root>
+                     <Popover.Trigger asChild>
+                         <button type="button" aria-label="Send options" title="Send options" disabled={props.controlsDisabled}
+@@ -891,29 +902,31 @@ export function ComposerButtons(props: {
+                     <Popover.Portal>
+                         <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} aria-label="Send options"
+                             className="z-[100] w-64 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-xl">
+-                            {!props.nativePriorityAvailable ? <p className="px-3 py-2 text-xs text-[var(--app-hint)]">This older chat can stop and send now. Resume with the updated controller to enable delivery during the current turn.</p> : null}
++                            {!props.nativePriorityAvailable && props.nativePriorityFlavor === 'claude' ? <p className="px-3 py-2 text-xs text-[var(--app-hint)]">This older chat can stop and send now. Resume with the updated controller to enable delivery during the current turn.</p> : null}
++                            {props.isSlashDraft ? <p className="px-3 py-2 text-xs text-[var(--app-hint)]">Slash commands run after the current turn.</p> : null}
+                             <Popover.Close asChild>
+                                 <button type="button" onClick={() => props.onSend('queue')} disabled={props.controlsDisabled}
+                                     className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--app-secondary-bg)] disabled:opacity-40">
+-                                    <span className="block font-medium">After current turn</span><span className="text-xs text-[var(--app-hint)]">Wait for the current response to finish.</span>
++                                    <span className="block font-medium">After current turn{!props.sendWhenReady ? <span className="ml-1.5 text-xs font-normal text-[var(--app-hint)]">default</span> : null}</span><span className="text-xs text-[var(--app-hint)]">Wait for the current response to finish.</span>
+                                 </button>
+                             </Popover.Close>
+                             {props.nativePriorityFlavor === 'claude' ? <Popover.Close asChild>
+-                                <button type="button" onClick={() => props.onSend('next')} disabled={props.controlsDisabled || !props.nativePriorityAvailable}
++                                <button type="button" onClick={() => props.onSend('next')} disabled={nextDisabled}
+                                     className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--app-secondary-bg)] disabled:opacity-40">
+-                                    <span className="block font-medium">When ready</span><span className="text-xs text-[var(--app-hint)]">Deliver at Claude’s next tool boundary.</span>
++                                    <span className="block font-medium">When ready{props.sendWhenReady ? <span className="ml-1.5 text-xs font-normal text-[var(--app-hint)]">default</span> : null}</span><span className="text-xs text-[var(--app-hint)]">Deliver at Claude’s next tool boundary.</span>
+                                 </button>
+                             </Popover.Close> : null}
+                             <Popover.Close asChild>
+-                                <button type="button" onClick={() => props.onSend('steer')} disabled={props.controlsDisabled || (!props.nativePriorityAvailable && props.nativePriorityFlavor !== 'claude')}
++                                <button type="button" onClick={() => props.onSend('steer')} disabled={steerDisabled}
+                                     className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--app-secondary-bg)] disabled:opacity-40">
+-                                    <span className="block font-medium">{(props.nativePriorityFlavor === 'opencode' || (props.nativePriorityFlavor === 'claude' && !props.nativePriorityAvailable)) ? 'Stop & send now' : 'Send immediately'}</span><span className="text-xs text-[var(--app-hint)]">{props.nativePriorityFlavor === 'claude' ? (props.nativePriorityAvailable ? 'Use Claude’s native send-now priority.' : 'Stop the current response and process waiting messages.') : props.nativePriorityFlavor === 'opencode' ? 'Stop the current response and run this message next.' : 'Steer the active Codex turn.'}</span>
++                                    <span className="block font-medium">{stopsTurn ? 'Stop & send now' : 'Send immediately'}</span><span className="text-xs text-[var(--app-hint)]">{stopsTurn ? 'Stop the current response and run this message next.' : 'Send mid-turn without interrupting the current work.'}</span>
+                                 </button>
+                             </Popover.Close>
+                         </Popover.Content>
+                     </Popover.Portal>
+                 </Popover.Root>
+-            ) : null}
++                )
++            })() : null}
+ 
+             {props.dictation ? <DictationButton
+                 supported={props.dictation.supported}
+diff --git a/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx b/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
+index b17744e..ea0065b 100644
+--- a/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.modelEffortButtons.test.tsx
+@@ -227,7 +227,38 @@ describe('HappyComposer generic model/effort value buttons', () => {
+         await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send immediately/ })) })
+         expect(runtime.sentIntents).toEqual(['steer'])
+     })
+-    it.each(['metaKey'])('leaves Enter and Shift+Enter for newlines and sends with %s+Enter', async (modifier) => {
++    it('offers consistent mid-turn Send immediately for Antigravity ACP and OpenCode v2, and Stop & send now for OpenCode v1', async () => {
++        draft()
++        renderComposer('agy', { active: true, thinking: true, supportsNativePriority: true, steerStopsTurn: false })
++        fireEvent.click(screen.getByRole('button', { name: 'Send options' }))
++        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send immediately/ })) })
++        expect(runtime.sentIntents).toEqual(['steer'])
++        cleanup()
++
++        runtime.sentIntents = []
++        draft()
++        renderComposer('opencode', { active: true, thinking: true, supportsNativePriority: true, steerStopsTurn: false })
++        fireEvent.click(screen.getByRole('button', { name: 'Send options' }))
++        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send immediately/ })) })
++        expect(runtime.sentIntents).toEqual(['steer'])
++        cleanup()
++
++        runtime.sentIntents = []
++        draft()
++        renderComposer('opencode', { active: true, thinking: true, supportsNativePriority: true, steerStopsTurn: true })
++        fireEvent.click(screen.getByRole('button', { name: 'Send options' }))
++        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Stop & send now/ })) })
++        expect(runtime.sentIntents).toEqual(['steer'])
++    })
++    it('disables mid-turn steer in Send options while drafting a slash command', () => {
++        draft()
++        runtime.snapshot = { ...runtime.snapshot, composer: { ...runtime.snapshot.composer, text: '/status' } }
++        renderComposer('codex', { active: true, thinking: true, supportsNativePriority: true })
++        fireEvent.click(screen.getByRole('button', { name: 'Send options' }))
++        expect(screen.getByRole('button', { name: /Send immediately/ })).toBeDisabled()
++        expect(screen.getByText('Slash commands run after the current turn.')).toBeTruthy()
++    })
++    it.each(['metaKey', 'ctrlKey'])('leaves Enter and Shift+Enter for newlines and sends with %s+Enter', async (modifier) => {
+         draft()
+         runtime.enterBehavior = 'newline'
+         renderComposer('claude')
+diff --git a/web/src/components/AssistantChat/HappyComposer.tsx b/web/src/components/AssistantChat/HappyComposer.tsx
+index 93e6d8f..28a8ead 100644
+--- a/web/src/components/AssistantChat/HappyComposer.tsx
++++ b/web/src/components/AssistantChat/HappyComposer.tsx
+@@ -290,6 +290,7 @@ export function HappyComposer(props: {
+     defaultModel?: string | null
+     defaultReasoning?: string | null
+     supportsNativePriority?: boolean
++    steerStopsTurn?: boolean
+     statisticsButton?: ReactNode
+     sessionId?: string
+     focusInputRef?: MutableRefObject<(() => void) | null>
+@@ -991,8 +992,14 @@ export function HappyComposer(props: {
+ 
+     useEffect(() => {
+         if (!isAborting) return
+-        if (threadIsRunning) return
+-        setIsAborting(false)
++        if (!threadIsRunning) {
++            setIsAborting(false)
++            return
++        }
++        // Safety valve: if the abort HTTP request fails or drops while the turn
++        // stays active, re-enable Abort instead of leaving the spinner wedged.
++        const timer = setTimeout(() => setIsAborting(false), 10_000)
++        return () => clearTimeout(timer)
+     }, [isAborting, threadIsRunning])
+ 
+     useEffect(() => {
+@@ -1005,7 +1012,13 @@ export function HappyComposer(props: {
+         if (abortDisabled) return
+         haptic('error')
+         setIsAborting(true)
+-        api.thread().cancelRun()
++        try {
++            Promise.resolve(api.thread().cancelRun()).catch(() => {
++                setIsAborting(false)
++            })
++        } catch {
++            setIsAborting(false)
++        }
+     }, [abortDisabled, api, haptic])
+ 
+     const handleSwitch = useCallback(async () => {
+@@ -1277,8 +1290,9 @@ export function HappyComposer(props: {
+             return
+         }
+ 
+-        // Ctrl+Enter inserts a newline before suggestion/send handling.
+-        if (key === 'Enter' && e.ctrlKey) {
++        // Ctrl+Enter inserts a newline in send-on-Enter mode; in newline-on-Enter
++        // mode Ctrl+Enter/Cmd+Enter sends (handled below).
++        if (key === 'Enter' && e.ctrlKey && composerEnterBehavior !== 'newline') {
+             if (e.currentTarget instanceof HTMLTextAreaElement) {
+                 e.preventDefault()
+                 const input = e.currentTarget
+@@ -2432,8 +2446,15 @@ export function HappyComposer(props: {
+                             onInterruptReady={props.onInterruptReady}
+                             canSend={canSend}
+                             controlsDisabled={controlsDisabled}
+-                            nativePriorityFlavor={active && thinking && !controlledByUser && (agentFlavor === 'claude' || agentFlavor === 'codex' || (agentFlavor === 'opencode' && props.supportsNativePriority)) ? agentFlavor : undefined}
++                            nativePriorityFlavor={
++                                active && thinking && !controlledByUser && agentFlavor
++                                && (agentFlavor === 'claude' || props.supportsNativePriority === true)
++                                    ? agentFlavor
++                                    : undefined
++                            }
+                             nativePriorityAvailable={props.supportsNativePriority === true}
++                            steerStopsTurn={props.steerStopsTurn}
++                            isSlashDraft={composerText.trimStart().startsWith('/')}
+                             statisticsButton={props.statisticsButton}
+                             showSettingsButton={showSettingsButton}
+                             settingsButtonRef={settingsButtonRef}
+diff --git a/web/src/components/AssistantChat/QueuedMessagesBar.tsx b/web/src/components/AssistantChat/QueuedMessagesBar.tsx
+index ff8ad6c..ec5f9f8 100644
+--- a/web/src/components/AssistantChat/QueuedMessagesBar.tsx
++++ b/web/src/components/AssistantChat/QueuedMessagesBar.tsx
+@@ -569,7 +569,7 @@ export function QueuedMessagesBar({
+                                         <button
+                                             type="button"
+                                             aria-label={sendNowStopsTurn ? 'Stop & send now' : 'Send now'}
+-                                            title={sendNowStopsTurn ? 'Stop the current response and process waiting messages' : 'Deliver this queued message immediately'}
++                                            title={sendNowStopsTurn ? 'Stop the current response and run this message next' : 'Send mid-turn without interrupting'}
+                                             disabled={steerPending}
+                                             onClick={handleSteer}
+                                             onMouseDown={(e) => e.preventDefault()}
+diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+index 7444a3f..0099aa9 100644
+--- a/web/src/components/SessionChat.tsx
++++ b/web/src/components/SessionChat.tsx
+@@ -72,7 +72,7 @@ import {
+     type ComposerSendIntent,
+ } from '@/lib/messageDelivery'
+ import type { MessageDeliveryMode } from '@hapi/protocol'
+-import { isSteeringSupportedForSession } from '@hapi/protocol'
++import { doesSteerStopActiveTurn, isSteeringSupportedForSession } from '@hapi/protocol'
+ import { createAttachmentAdapter } from '@/lib/attachmentAdapter'
+ import { rewindMessageWindow, type HistoryPageOptions, type OlderLoadOutcome } from '@/lib/message-window-store'
+ import { ShareSeedConsumer } from '@/components/ShareSeedConsumer'
+@@ -2189,12 +2189,12 @@ function SessionChatInner(props: SessionChatProps) {
+                                     updatePendingSchedule(restored)
+                                 }}
+                                 canSteer={props.session.active
+-                                    && (agentFlavor === 'claude' || agentFlavor === 'opencode' || isSteeringSupportedForSession(props.session.metadata))
++                                    && (agentFlavor === 'claude' || isSteeringSupportedForSession(props.session.metadata))
+                                     && (agentFlavor === 'pi' || agentFlavor === 'claude'
+                                         ? props.session.thinking
+                                         : props.session.agentState?.steeringActive === true)
+                                     && !controlledByUser}
+-                                sendNowStopsTurn={agentFlavor === 'opencode' || agentFlavor === 'claude' && props.session.metadata?.capabilities?.claudeInputPriorities !== true}
++                                sendNowStopsTurn={doesSteerStopActiveTurn(props.session.metadata)}
+                             />
+                         </div>
+ 
+@@ -2205,7 +2205,17 @@ function SessionChatInner(props: SessionChatProps) {
+                         sendWhenReady={Boolean(nativeReady && props.session.thinking)}
+                         readyToInterrupt={Boolean(waitingReady) && !promoteReady.isPending}
+                         onInterruptReady={() => { if (waitingReady) interruptReady(waitingReady.localId) }}
+-                        supportsNativePriority={agentFlavor === 'opencode' ? props.session.agentState?.steeringActive === true : agentFlavor === 'codex' || (agentFlavor === 'claude' && props.session.metadata?.capabilities?.claudeInputPriorities === true)}
++                        supportsNativePriority={
++                            agentFlavor === 'claude'
++                                ? props.session.metadata?.capabilities?.claudeInputPriorities === true
++                                : agentFlavor === 'pi'
++                                    ? true
++                                    : agentFlavor === 'codex'
++                                        ? props.session.agentState?.steeringActive !== false
++                                        : isSteeringSupportedForSession(props.session.metadata)
++                                            && props.session.agentState?.steeringActive === true
++                        }
++                        steerStopsTurn={doesSteerStopActiveTurn(props.session.metadata)}
+                         statisticsButton={<ChatStatisticsButton api={props.api} sessionId={props.session.id}
+                             flavor={props.session.metadata?.flavor ?? null}
+                             contextSize={effectiveContextSize}
+diff --git a/web/src/lib/messageDelivery.test.ts b/web/src/lib/messageDelivery.test.ts
+index 3ee13f0..e5cda9f 100644
+--- a/web/src/lib/messageDelivery.test.ts
++++ b/web/src/lib/messageDelivery.test.ts
+@@ -68,6 +68,8 @@ describe('explicit native delivery', () => {
+         ['claude', 'next', 'next'], ['claude', 'steer', 'steer'],
+         ['codex', 'steer', 'steer'], ['codex', 'next', 'queue'],
+         ['opencode', 'steer', 'steer'], ['opencode', 'next', 'queue'],
++        ['agy', 'steer', 'steer'], ['agy', 'next', 'queue'],
++        ['pi', 'steer', 'steer'], ['cursor', 'steer', 'steer'],
+     ] as const)('%s %s maps to %s', (agentFlavor, intent, expected) => {
+         const input = { agentFlavor, intent, isSessionThinking: true };
+         expect(resolveMessageDeliveryMode(input)).toBe(expected);
+diff --git a/web/src/lib/messageDelivery.ts b/web/src/lib/messageDelivery.ts
+index 49051b1..29c56dc 100644
+--- a/web/src/lib/messageDelivery.ts
++++ b/web/src/lib/messageDelivery.ts
+@@ -53,7 +53,17 @@ export function resolveMessageDeliveryMode(input: {
+     if (input.text?.trimStart().startsWith('/')) return 'queue'
+     if (!input.isSessionThinking || input.scheduledAt != null || input.routesToScratchlist) return 'queue'
+     if (input.intent === 'default' && input.agentFlavor === 'claude' && input.nativeReady) return 'next'
+-    if (input.intent === 'steer' && (input.agentFlavor === 'codex' || input.agentFlavor === 'claude' || input.agentFlavor === 'opencode')) return 'steer'
++    if (
++        input.intent === 'steer'
++        && (
++            input.agentFlavor === 'codex'
++            || input.agentFlavor === 'claude'
++            || input.agentFlavor === 'opencode'
++            || input.agentFlavor === 'agy'
++            || input.agentFlavor === 'pi'
++            || input.agentFlavor === 'cursor'
++        )
++    ) return 'steer'
+     if (input.intent === 'next' && input.agentFlavor === 'claude') return 'next'
+     return 'queue'
+ }

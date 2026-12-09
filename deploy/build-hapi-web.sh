@@ -62,6 +62,9 @@ PATCHES+=(hapi-agy-acp.patch)
 PATCHES+=(hapi-opencode-v2.patch)
 PATCHES+=(hapi-agy-statistics.patch)
 PATCHES+=(hapi-chat-status-reporting.patch)
+PATCHES+=(hapi-acp-steer-and-abort.patch)
+PATCHES+=(hapi-claude-codex-queue-interrupt.patch)
+PATCHES+=(hapi-unified-delivery-ux.patch)
 if [[ ! -d "$SOURCE/.git" ]]; then
     git clone --branch v0.30.7 --depth 1 https://github.com/tiann/hapi.git "$SOURCE"
 fi
