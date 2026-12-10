@@ -1,0 +1,185 @@
+diff --git a/cli/src/codex/shared/projection.test.ts b/cli/src/codex/shared/projection.test.ts
+index c2abafc..d0aa5b4 100644
+--- a/cli/src/codex/shared/projection.test.ts
++++ b/cli/src/codex/shared/projection.test.ts
+@@ -164,4 +164,103 @@ describe('shared history projection', () => {
+             message: expect.objectContaining({ type: 'token_count', scope_role: 'child' })
+         }), expect.any(String));
+     });
++
++    it('omits durable localId on live text/reasoning snapshots, does not double-append cumulative text deltas, and settles under the durable localId', async () => {
++        vi.useFakeTimers();
++        try {
++            const send = vi.fn();
++            const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
++            const projection = new SharedCodexProjection(session, 'thread', async () => {});
++
++            await projection.notification('item/agentMessage/delta', { threadId: 'thread', turnId: 't1', itemId: 'm1', delta: 'I' });
++            await projection.notification('item/agentMessage/delta', { threadId: 'thread', turnId: 't1', itemId: 'm1', delta: ' will' });
++            await projection.notification('item/agentMessage/delta', { threadId: 'thread', turnId: 't1', itemId: 'm1', delta: ' check' });
++            vi.advanceTimersByTime(150);
++
++            expect(send).toHaveBeenNthCalledWith(
++                1,
++                expect.objectContaining({
++                    type: 'message',
++                    id: 'codex:thread:t1:m1:agent_message',
++                    message: 'I',
++                    streamSnapshot: true,
++                    live: true
++                }),
++                undefined
++            );
++            expect(send).toHaveBeenNthCalledWith(
++                2,
++                expect.objectContaining({
++                    type: 'message',
++                    id: 'codex:thread:t1:m1:agent_message',
++                    message: 'I will check',
++                    streamSnapshot: true,
++                    live: true
++                }),
++                undefined
++            );
++
++            await projection.notification('item/completed', {
++                threadId: 'thread',
++                turnId: 't1',
++                item: { id: 'm1', type: 'agentMessage', text: 'I will check the code.' }
++            });
++            expect(send).toHaveBeenNthCalledWith(
++                3,
++                expect.objectContaining({
++                    type: 'message',
++                    id: 'codex:thread:t1:m1:agent_message',
++                    message: 'I will check the code.',
++                    streamSnapshot: true,
++                    live: false
++                }),
++                'codex:thread:t1:m1:agent_message'
++            );
++
++            await projection.notification('item/reasoning/summaryTextDelta', { threadId: 'thread', turnId: 't1', itemId: 'r1', delta: 'Step ' });
++            await projection.notification('item/reasoning/summaryTextDelta', { threadId: 'thread', turnId: 't1', itemId: 'r1', delta: 'one' });
++            vi.advanceTimersByTime(150);
++            expect(send).toHaveBeenNthCalledWith(
++                4,
++                expect.objectContaining({
++                    type: 'reasoning',
++                    id: 'codex:thread:t1:r1:agent_reasoning',
++                    message: 'Step ',
++                    streamSnapshot: true,
++                    live: true
++                }),
++                undefined
++            );
++            expect(send).toHaveBeenNthCalledWith(
++                5,
++                expect.objectContaining({
++                    type: 'reasoning',
++                    id: 'codex:thread:t1:r1:agent_reasoning',
++                    message: 'Step one',
++                    streamSnapshot: true,
++                    live: true
++                }),
++                undefined
++            );
++
++            await projection.notification('item/completed', {
++                threadId: 'thread',
++                turnId: 't1',
++                item: { id: 'r1', type: 'reasoning', summary: ['Step one'] }
++            });
++            expect(send).toHaveBeenNthCalledWith(
++                6,
++                expect.objectContaining({
++                    type: 'reasoning',
++                    id: 'codex:thread:t1:r1:agent_reasoning',
++                    message: 'Step one',
++                    streamSnapshot: true,
++                    live: false
++                }),
++                'codex:thread:t1:r1:agent_reasoning'
++            );
++        } finally {
++            vi.useRealTimers();
++        }
++    });
+ });
+diff --git a/cli/src/codex/shared/projection.ts b/cli/src/codex/shared/projection.ts
+index d707991..11eb117 100644
+--- a/cli/src/codex/shared/projection.ts
++++ b/cli/src/codex/shared/projection.ts
+@@ -70,12 +70,12 @@ export class SharedCodexProjection {
+         this.converter = new AppServerEventConverter();
+         this.emitted.clear();
+     }
+-    private emitRaw(body: Record<string, unknown>, key: string): void {
++    private emitRaw(body: Record<string, unknown>, key: string, durable = true): void {
+         const id = `codex:${this.threadId}:${key}`;
+         this.session.sendAgentMessage(this.parentThreadId && !String(body.type).startsWith('agent-run-') ? {
+             type: 'agent-run-trace', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, message: { ...body, id }, id,
+             scope: { role: 'child', threadId: this.threadId, parentThreadId: this.parentThreadId }, scope_role: 'child'
+-        } : { ...body, id }, id);
++        } : { ...body, id }, durable ? id : undefined);
+     }
+     private send(body: Record<string, unknown>, key: string): void {
+         if (this.emitted.has(key)) return;
+@@ -94,7 +94,7 @@ export class SharedCodexProjection {
+         const now = Date.now();
+         for (const [id, entry] of this.liveText) {
+             if (entry.text && (entry.dirty || !live)) {
+-                this.emitRaw({ type: 'message', message: entry.text, streamSnapshot: true, live }, entry.key);
++                this.emitRaw({ type: 'message', message: entry.text, streamSnapshot: true, live }, entry.key, false);
+                 entry.dirty = false;
+                 entry.lastSentAt = now;
+             }
+@@ -102,7 +102,7 @@ export class SharedCodexProjection {
+         }
+         for (const [id, entry] of this.liveReasoning) {
+             if (entry.text && (entry.dirty || !live)) {
+-                this.emitRaw({ type: 'reasoning', message: entry.text, streamSnapshot: true, live }, entry.key);
++                this.emitRaw({ type: 'reasoning', message: entry.text, streamSnapshot: true, live }, entry.key, false);
+                 entry.dirty = false;
+                 entry.lastSentAt = now;
+             }
+@@ -183,11 +183,12 @@ export class SharedCodexProjection {
+                 const finalKey = `${turnId ?? 'thread'}:${eventItemId}:agent_message`;
+                 if (!this.emitted.has(finalKey)) {
+                     const prev = this.liveText.get(finalKey);
+-                    const nextText = (prev?.text ?? '') + event.message;
++                    // AppServerEventConverter already emits the cumulative text buffer in event.message.
++                    const nextText = event.message;
+                     const now = Date.now();
+                     if (!prev || now - prev.lastSentAt >= 120) {
+                         this.liveText.set(finalKey, { text: nextText, key: finalKey, lastSentAt: now, dirty: false });
+-                        this.emitRaw({ type: 'message', message: nextText, streamSnapshot: true, live: true }, finalKey);
++                        this.emitRaw({ type: 'message', message: nextText, streamSnapshot: true, live: true }, finalKey, false);
+                     } else {
+                         this.liveText.set(finalKey, { text: nextText, key: finalKey, lastSentAt: prev.lastSentAt, dirty: true });
+                         this.scheduleLiveFlush();
+@@ -205,7 +206,7 @@ export class SharedCodexProjection {
+                         const now = Date.now();
+                         if (!prev || now - prev.lastSentAt >= 120) {
+                             this.liveReasoning.set(finalKey, { text: nextText, key: finalKey, lastSentAt: now, dirty: false });
+-                            this.emitRaw({ type: 'reasoning', message: nextText, streamSnapshot: true, live: true }, finalKey);
++                            this.emitRaw({ type: 'reasoning', message: nextText, streamSnapshot: true, live: true }, finalKey, false);
+                         } else {
+                             this.liveReasoning.set(finalKey, { text: nextText, key: finalKey, lastSentAt: prev.lastSentAt, dirty: true });
+                             this.scheduleLiveFlush();
+@@ -213,11 +214,11 @@ export class SharedCodexProjection {
+                     }
+                 }
+             } else if (event.type === 'agent_message') {
+-                this.liveText.delete(key);
+-                this.send({ type: 'message', message: event.message }, key);
++                const hadLive = this.liveText.delete(key);
++                this.send({ type: 'message', message: event.message, ...(hadLive ? { streamSnapshot: true, live: false } : {}) }, key);
+             } else if (event.type === 'agent_reasoning') {
+-                this.liveReasoning.delete(key);
+-                this.send({ type: 'reasoning', message: event.text }, key);
++                const hadLive = this.liveReasoning.delete(key);
++                this.send({ type: 'reasoning', message: event.text, ...(hadLive ? { streamSnapshot: true, live: false } : {}) }, key);
+             } else if (event.type === 'turn_diff' && typeof event.unified_diff === 'string' && event.unified_diff.trim()) {
+                 const diffTurn = turnId ?? 'thread';
+                 const diffHash = createHash('sha256').update(event.unified_diff).digest('hex').slice(0, 12);
