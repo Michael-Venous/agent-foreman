@@ -1,0 +1,280 @@
+diff --git a/cli/src/agy/agyAcpLauncher.ts b/cli/src/agy/agyAcpLauncher.ts
+index 44efc53..6544f02 100644
+--- a/cli/src/agy/agyAcpLauncher.ts
++++ b/cli/src/agy/agyAcpLauncher.ts
+@@ -21,7 +21,11 @@ import type { AgySession } from './session';
+ import type { PermissionMode } from './types';
+ import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle';
+ import { readAgyConversationTitle } from './utils/agySessionTitle';
+-import { readLatestAgyGenerationUsage, toAgyUsageAgentMessage } from './utils/agyUsage';
++import {
++    readLatestAgyGenerationUsage,
++    resolveEffectiveAgyContextWindow,
++    toAgyUsageAgentMessage,
++} from './utils/agyUsage';
+ 
+ const IMAGE_MIME_BY_EXT: Record<string, string> = {
+     '.png': 'image/png',
+@@ -83,6 +87,7 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+     private userAbortRequested = false;
+     private softSteerWaiters: Array<Promise<void>> = [];
+     private lastEmittedGenIdx = -1;
++    private modelSwitchGenIdx = -1;
+ 
+     constructor(session: AgySession) {
+         super(process.env.DEBUG ? session.logPath : undefined);
+@@ -184,7 +189,20 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+     }
+ 
+     private handleAgentMessage(message: AgentMessage): void {
+-        const converted = convertAgentMessage(message, this.currentBackendModel);
++        let effectiveMessage = message;
++        if (message.type === 'usage') {
++            const dbUsage = readLatestAgyGenerationUsage(this.activeAcpSessionId);
++            const freshDbUsage = dbUsage && dbUsage.idx > this.modelSwitchGenIdx ? dbUsage : null;
++            const contextWindow = resolveEffectiveAgyContextWindow(
++                message.contextWindow,
++                freshDbUsage,
++                this.currentBackendModel ?? freshDbUsage?.model,
++            );
++            if (contextWindow !== message.contextWindow) {
++                effectiveMessage = { ...message, contextWindow };
++            }
++        }
++        const converted = convertAgentMessage(effectiveMessage, this.currentBackendModel);
+         if (converted) {
+             this.session.sendAgentMessage(converted);
+         }
+@@ -214,9 +232,13 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+     private async applyModelAndEffort(model: string | null | undefined, effort: string | null | undefined): Promise<void> {
+         if (!this.backend || !this.activeAcpSessionId) return;
+         if (model && model !== this.currentBackendModel) {
++            const prevModel = this.currentBackendModel;
+             try {
+                 await this.backend.setModel(this.activeAcpSessionId, model, { flavor: 'agy' });
+                 this.currentBackendModel = model;
++                if (prevModel && prevModel !== model) {
++                    this.modelSwitchGenIdx = readLatestAgyGenerationUsage(this.activeAcpSessionId)?.idx ?? this.modelSwitchGenIdx;
++                }
+             } catch (error) {
+                 logger.debug(`[agy-acp] setModel(${model}) failed`, error);
+                 this.session.sendSessionEvent({
+@@ -462,6 +484,7 @@ export class AgyAcpLauncher extends RemoteLauncherBase {
+             });
+             this.activeAcpSessionId = freshId;
+             this.lastEmittedGenIdx = -1;
++            this.modelSwitchGenIdx = -1;
+             session.onSessionFound(freshId);
+             await this.applyModelAndEffort(session.getModel(), session.getEffort());
+             return { nativeSessionId: freshId };
+diff --git a/cli/src/agy/utils/agyUsage.test.ts b/cli/src/agy/utils/agyUsage.test.ts
+index c0dfcb8..62af2bd 100644
+--- a/cli/src/agy/utils/agyUsage.test.ts
++++ b/cli/src/agy/utils/agyUsage.test.ts
+@@ -1,5 +1,9 @@
+ import { describe, expect, it } from 'vitest';
+-import { parseAgyGenerationUsage, toAgyUsageAgentMessage } from './agyUsage';
++import {
++    parseAgyGenerationUsage,
++    resolveEffectiveAgyContextWindow,
++    toAgyUsageAgentMessage,
++} from './agyUsage';
+ 
+ function encodeVarint(value: number): number[] {
+     const out: number[] = [];
+@@ -48,4 +52,28 @@ describe('agyUsage', () => {
+         expect(parseAgyGenerationUsage(0, Uint8Array.from([0xff, 0xff]))).toBeNull();
+         expect(parseAgyGenerationUsage(0, new Uint8Array())).toBeNull();
+     });
++
++    it('prefers the native gen_metadata compaction ceiling over raw ACP 1M windows', () => {
++        const geminiDb = {
++            idx: 10,
++            inputTokens: 4000,
++            outputTokens: 300,
++            cacheReadTokens: 310000,
++            contextTokens: 314000,
++            contextWindow: 512000,
++            model: 'gemini-4-neon',
++        };
++        const claudeDb = {
++            ...geminiDb,
++            contextWindow: 840000,
++            model: 'claude-opus-5-5-high',
++        };
++        expect(resolveEffectiveAgyContextWindow(1_048_576, geminiDb, 'gemini-4-neon-high')).toBe(512_000);
++        expect(resolveEffectiveAgyContextWindow(1_048_576, claudeDb, 'claude-opus-5-5-high')).toBe(840_000);
++        // If Antigravity raises the native compaction window to 1M, follow the DB value.
++        expect(resolveEffectiveAgyContextWindow(1_048_576, { ...geminiDb, contextWindow: 1_048_576 }, 'gemini-4-neon-high')).toBe(1_048_576);
++        // Before the first DB row flushes on turn 1, Gemini defaults to its 512k ceiling while Claude keeps ACP window.
++        expect(resolveEffectiveAgyContextWindow(1_048_576, null, 'gemini-4-neon-high')).toBe(512_000);
++        expect(resolveEffectiveAgyContextWindow(1_048_576, null, 'claude-opus-5-5-high')).toBe(1_048_576);
++    });
+ });
+diff --git a/cli/src/agy/utils/agyUsage.ts b/cli/src/agy/utils/agyUsage.ts
+index 30e7c16..6fed473 100644
+--- a/cli/src/agy/utils/agyUsage.ts
++++ b/cli/src/agy/utils/agyUsage.ts
+@@ -6,6 +6,7 @@ import type { AgentMessage } from '@/agent/types';
+ 
+ const CONVERSATIONS_DIR = join(homedir(), '.gemini', 'antigravity-cli', 'conversations');
+ const CANONICAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
++const AGY_DEFAULT_GEMINI_COMPACTION_WINDOW = 512_000;
+ 
+ export type AgyGenerationUsage = {
+     idx: number;
+@@ -136,6 +137,32 @@ export function toAgyUsageAgentMessage(usage: AgyGenerationUsage): Extract<Agent
+     };
+ }
+ 
++/**
++ * `agy acp` reports `usage_update.size` as the raw model window (e.g. 1,048,576)
++ * instead of Antigravity's active checkpointer compaction ceiling (`max_context_tokens`
++ * in `gen_metadata`, e.g. 512,000 for Gemini 4 or 840,000 for Claude Opus 5.5).
++ * Prefer the native compaction ceiling so mid-turn status updates match turn-end
++ * readings, Chat Statistics, and real distance to auto-compaction.
++ */
++export function resolveEffectiveAgyContextWindow(
++    acpContextWindow: number | undefined,
++    dbUsage: AgyGenerationUsage | null,
++    model?: string | null,
++): number | undefined {
++    const dbWindow = dbUsage?.contextWindow;
++    if (typeof dbWindow === 'number' && Number.isFinite(dbWindow) && dbWindow > 0) {
++        if (typeof acpContextWindow === 'number' && Number.isFinite(acpContextWindow) && acpContextWindow > 0) {
++            return Math.min(acpContextWindow, dbWindow);
++        }
++        return dbWindow;
++    }
++    const modelId = (model ?? '').trim().toLowerCase();
++    if (modelId.startsWith('gemini-') && (!acpContextWindow || acpContextWindow > AGY_DEFAULT_GEMINI_COMPACTION_WINDOW)) {
++        return AGY_DEFAULT_GEMINI_COMPACTION_WINDOW;
++    }
++    return acpContextWindow;
++}
++
+ export function readLatestAgyGenerationUsage(
+     brainUuid: string | null | undefined,
+     conversationsDir = CONVERSATIONS_DIR,
+diff --git a/web/src/components/SessionChat.test.ts b/web/src/components/SessionChat.test.ts
+index 2bd48ba..3688781 100644
+--- a/web/src/components/SessionChat.test.ts
++++ b/web/src/components/SessionChat.test.ts
+@@ -9,6 +9,7 @@ import {
+     isSelectAllTargetBlocked,
+     mergeStagedAttachmentsInOrder,
+     opencodeEffortOptionsInvalidationKey,
++    resolveEffectiveSessionContextWindow,
+     resolvePiContextWindow,
+     resolveLatestCompletedBoundaryIdForView,
+     shouldAutoClearPendingSchedule,
+@@ -582,3 +583,39 @@ describe('buildAgyComposerModelOptions', () => {
+         expect(buildAgyComposerModelOptions([])).toBeUndefined()
+     })
+ })
++
++describe('resolveEffectiveSessionContextWindow', () => {
++    it('replaces raw 1,048,576 agy ACP windows with the native compaction window when available', () => {
++        expect(resolveEffectiveSessionContextWindow({
++            agentFlavor: 'agy',
++            reportedWindow: 1_048_576,
++            nativeStatsWindow: 512_000
++        })).toBe(512_000)
++
++        expect(resolveEffectiveSessionContextWindow({
++            agentFlavor: 'agy',
++            reportedWindow: 1_048_576,
++            nativeStatsWindow: 840_000
++        })).toBe(840_000)
++    })
++
++    it('keeps reported windows when native stats agree or are unavailable, and leaves non-agy flavors untouched', () => {
++        expect(resolveEffectiveSessionContextWindow({
++            agentFlavor: 'agy',
++            reportedWindow: 1_048_576,
++            nativeStatsWindow: null
++        })).toBe(1_048_576)
++
++        expect(resolveEffectiveSessionContextWindow({
++            agentFlavor: 'agy',
++            reportedWindow: 512_000,
++            nativeStatsWindow: 840_000
++        })).toBe(512_000)
++
++        expect(resolveEffectiveSessionContextWindow({
++            agentFlavor: 'claude',
++            reportedWindow: 1_048_576,
++            nativeStatsWindow: 512_000
++        })).toBe(1_048_576)
++    })
++})
+diff --git a/web/src/components/SessionChat.tsx b/web/src/components/SessionChat.tsx
+index 0099aa9..47ee9a3 100644
+--- a/web/src/components/SessionChat.tsx
++++ b/web/src/components/SessionChat.tsx
+@@ -175,6 +175,35 @@ export function resolvePiContextWindow(
+     return model?.contextWindow
+ }
+ 
++const AGY_RAW_ACP_CONTEXT_WINDOW = 1_048_576
++
++/**
++ * Resolve the effective context window for the session status bar.
++ *
++ * Older/running `agy acp` workers emit the raw 1,048,576 model window in
++ * `usage_update` instead of Antigravity's active checkpointer compaction ceiling
++ * from `gen_metadata` (e.g. 512,000 for Gemini 4 or 840,000 for Claude Opus 5.5).
++ * When native chat statistics report the authoritative compaction ceiling, use it
++ * so the status bar matches Chat Statistics and real distance to compaction.
++ */
++export function resolveEffectiveSessionContextWindow(params: {
++    agentFlavor: string | null | undefined
++    reportedWindow: number | null | undefined
++    nativeStatsWindow: number | null | undefined
++    piContextWindow?: number | null | undefined
++}): number | null | undefined {
++    if (
++        params.agentFlavor === 'agy'
++        && params.reportedWindow === AGY_RAW_ACP_CONTEXT_WINDOW
++        && typeof params.nativeStatsWindow === 'number'
++        && Number.isFinite(params.nativeStatsWindow)
++        && params.nativeStatsWindow > 0
++    ) {
++        return params.nativeStatsWindow
++    }
++    return params.reportedWindow ?? params.nativeStatsWindow ?? params.piContextWindow
++}
++
+ /**
+  * Composer options for an agy session, from the same machine catalog New Session
+  * reads. `undefined` until the machine answers, so the picker falls back to the
+@@ -1464,12 +1493,13 @@ function SessionChatInner(props: SessionChatProps) {
+         }),
+         [normalizedMessages, normalizedGoalStateMessages, props.session.agentState]
+     )
++    const agyHasRawAcpWindow = agentFlavor === 'agy' && reduced.latestUsage?.contextWindow === AGY_RAW_ACP_CONTEXT_WINDOW
+     const fallbackNativeContextStats = useQuery({
+         queryKey: ['chat-statistics', props.session.id],
+         queryFn: () => props.api.getChatStatistics(props.session.id),
+         enabled: Boolean(
+-            (agentFlavor === 'agy' || agentFlavor === 'opencode')
+-            && reduced.latestUsage == null
++            (((agentFlavor === 'agy' || agentFlavor === 'opencode') && reduced.latestUsage == null)
++                || agyHasRawAcpWindow)
+             && typeof props.api?.getChatStatistics === 'function'
+         ),
+         staleTime: 30_000,
+@@ -1479,7 +1509,12 @@ function SessionChatInner(props: SessionChatProps) {
+     })
+     const fallbackNativeStats = fallbackNativeContextStats.data?.agy ?? fallbackNativeContextStats.data?.opencode ?? null
+     const effectiveContextSize = reduced.latestUsage?.contextSize ?? fallbackNativeStats?.contextSize
+-    const effectiveContextWindow = reduced.latestUsage?.contextWindow ?? fallbackNativeStats?.contextWindow ?? piContextWindow
++    const effectiveContextWindow = resolveEffectiveSessionContextWindow({
++        agentFlavor,
++        reportedWindow: reduced.latestUsage?.contextWindow,
++        nativeStatsWindow: fallbackNativeStats?.contextWindow,
++        piContextWindow
++    })
+     const effectiveContextModel = reduced.latestUsage?.model ?? fallbackNativeStats?.model ?? props.session.model
+     const reconciled = useMemo(
+         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
