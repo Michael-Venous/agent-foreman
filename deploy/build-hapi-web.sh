@@ -67,6 +67,7 @@ PATCHES+=(hapi-claude-codex-queue-interrupt.patch)
 PATCHES+=(hapi-unified-delivery-ux.patch)
 PATCHES+=(hapi-codex-live-stream-fix.patch)
 PATCHES+=(hapi-agy-effective-context-window.patch)
+PATCHES+=(hapi-slash-command-path-guard.patch)
 if [[ ! -d "$SOURCE/.git" ]]; then
     git clone --branch v0.30.7 --depth 1 https://github.com/tiann/hapi.git "$SOURCE"
 fi
