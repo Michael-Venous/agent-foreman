@@ -440,6 +440,14 @@ export function NodeGraphPage() {
   const [toolbarSize, setToolbarSize] = useState({ width: 180, height: 40 });
   const pointersRef = useRef(new Map<number, GraphPoint>());
   const gestureRef = useRef<Gesture | null>(null);
+  const touchHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelTouchHold = useCallback(() => {
+    if (touchHoldTimerRef.current !== null) {
+      clearTimeout(touchHoldTimerRef.current);
+      touchHoldTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => () => cancelTouchHold(), [cancelTouchHold]);
   const hasFittedInitial = useRef(false);
 
   const shellById = useMemo(() => {
@@ -858,6 +866,7 @@ export function NodeGraphPage() {
 
     // 2-finger pinch zoom on touch
     if (pointersRef.current.size >= 2) {
+      cancelTouchHold();
       const [a, b] = [...pointersRef.current.values()];
       if (a && b) {
         setPositionOverrides({});
@@ -1099,8 +1108,24 @@ export function NodeGraphPage() {
         },
         junctionIds: groupDots,
       };
+      if (event.pointerType === "touch") {
+        const ptr = event.pointerId;
+        const cx = event.clientX;
+        const cy = event.clientY;
+        const heldNodeId = nodeId;
+        cancelTouchHold();
+        touchHoldTimerRef.current = setTimeout(() => {
+          touchHoldTimerRef.current = null;
+          const cur = gestureRef.current;
+          if (cur?.kind !== "node" || cur.pointer !== ptr || cur.moved || pointersRef.current.size !== 1) {
+            return;
+          }
+          gestureRef.current = null;
+          openNodeContextMenu(heldNodeId, cx, cy);
+        }, 480);
+      }
     } else {
-      // Empty canvas (including frame interior!): mouse left-drag box selects, touch 1-finger pans!
+      // Empty canvas (including frame interior!): mouse left-drag box selects, touch 1-finger pans (hold to box-select)!
       const isMouse = !event.pointerType || event.pointerType === "mouse";
       if (isMouse) {
         gestureRef.current = {
@@ -1121,14 +1146,42 @@ export function NodeGraphPage() {
           moved: false,
         };
       } else {
+        const ptr = event.pointerId;
+        const cx = event.clientX;
+        const cy = event.clientY;
+        const prevSelectedNodes = selectedNodes;
+        const prevSelectedDots = selectedJunctions;
+        const prevSelectedTexts = selectedTexts;
         gestureRef.current = {
           kind: "pan",
-          pointer: event.pointerId,
-          x: event.clientX,
-          y: event.clientY,
+          pointer: ptr,
+          x: cx,
+          y: cy,
           view: viewportRef.current,
           moved: false,
         };
+        cancelTouchHold();
+        touchHoldTimerRef.current = setTimeout(() => {
+          touchHoldTimerRef.current = null;
+          const cur = gestureRef.current;
+          if (cur?.kind !== "pan" || cur.pointer !== ptr || cur.moved || pointersRef.current.size !== 1) {
+            return;
+          }
+          const origin = toGraph(cx, cy);
+          gestureRef.current = {
+            kind: "box",
+            pointer: ptr,
+            x: cx,
+            y: cy,
+            origin,
+            before: prevSelectedNodes,
+            beforeDots: prevSelectedDots,
+            beforeTexts: prevSelectedTexts,
+            mode: "replace",
+            moved: false,
+          };
+          setSelectionRect({ x: origin.x, y: origin.y, width: 0, height: 0 });
+        }, 500);
       }
     }
 
@@ -1164,6 +1217,10 @@ export function NodeGraphPage() {
     }
 
     if (g.pointer !== event.pointerId) return;
+
+    if ((g.kind === "pan" || g.kind === "node") && Math.hypot(event.clientX - g.x, event.clientY - g.y) >= 6) {
+      cancelTouchHold();
+    }
 
     if (g.kind === "pan") {
       if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) >= 4) g.moved = true;
@@ -1393,6 +1450,7 @@ export function NodeGraphPage() {
   };
 
   const handleCanvasPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    cancelTouchHold();
     pointersRef.current.delete(event.pointerId);
     const g = gestureRef.current;
     if (event.pointerType !== "touch" && event.currentTarget.hasPointerCapture?.(event.pointerId)) {
@@ -1866,20 +1924,35 @@ export function NodeGraphPage() {
   const activeWorkspace = snapshot?.workspaces.find((w) => w.id === snapshot.workspaceId) ?? null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[200] flex flex-col bg-background text-foreground">
+    <div
+      onClick={!isPopout ? closeModal : undefined}
+      className={cn(
+        "fixed inset-0 z-[200]",
+        isPopout
+          ? "flex flex-col bg-background text-foreground"
+          : "flex items-center justify-center bg-black/60 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[2px] sm:p-5",
+      )}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={cn(
+          "relative flex h-full w-full flex-col overflow-hidden bg-background text-foreground",
+          !isPopout && "max-w-[1440px] rounded-2xl border border-border/90 shadow-2xl",
+        )}
+      >
       {/* Top Bar */}
       <header
         data-graph-ui
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-background/95 px-3 py-2 backdrop-blur"
+        className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/80 bg-background/95 px-2.5 py-2 backdrop-blur sm:gap-2 sm:px-3"
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex items-center gap-1.5 font-semibold text-sm">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 text-sm font-semibold">
             <NetworkIcon className="size-4 text-primary" />
-            <span>Nodes</span>
+            <span className="hidden sm:inline">Nodes</span>
           </div>
 
           {snapshot ? (
-            <div className="flex items-center gap-1">
+            <div className="flex min-w-0 items-center gap-1">
               <select
                 aria-label="Workspace"
                 value={snapshot.workspaceId}
@@ -1897,7 +1970,7 @@ export function NodeGraphPage() {
                     })
                     .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                 }}
-                className="h-8 rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-foreground focus:outline-none"
+                className="h-8 max-w-[135px] truncate rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-foreground focus:outline-none sm:max-w-[200px]"
               >
                 {snapshot.workspaces.map((ws) => (
                   <option key={ws.id} value={ws.id}>
@@ -1924,28 +1997,36 @@ export function NodeGraphPage() {
                     })
                     .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                 }}
-                className="inline-flex h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
               >
                 <PlusIcon className="size-3.5" />
               </button>
             </div>
           ) : null}
 
-          <span className="hidden text-xs text-muted-foreground sm:inline">
+          <span className="hidden text-xs text-muted-foreground md:inline">
             {snapshot ? `${snapshot.nodes.length} nodes` : ""}
           </span>
           {selectedNodes.length > 1 ? (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
-              {selectedNodes.length} selected
-            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                openNodeContextMenu(null, rect.left, rect.bottom + 6);
+              }}
+              title="Open actions for selected nodes"
+              className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25"
+            >
+              {selectedNodes.length} sel
+            </button>
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             onClick={() => setAddPanelOpen((v) => !v)}
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/15 px-2.5 text-xs font-medium text-foreground hover:bg-primary/25"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/15 px-2 text-xs font-medium text-foreground hover:bg-primary/25 sm:px-2.5"
           >
             <PlusIcon className="size-3.5" />
             <span>Add</span>
@@ -2041,7 +2122,7 @@ export function NodeGraphPage() {
             type="button"
             onClick={fitView}
             title="Fit all nodes in view"
-            className="inline-flex h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
           >
             <Maximize2Icon className="size-3.5" />
           </button>
@@ -2050,7 +2131,7 @@ export function NodeGraphPage() {
             type="button"
             onClick={() => void handleAutoLayout()}
             title="Auto-arrange nodes (hierarchy + grid)"
-            className="inline-flex h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
           >
             <LayoutGridIcon className="size-3.5" />
           </button>
@@ -2081,7 +2162,7 @@ export function NodeGraphPage() {
               type="button"
               onClick={() => void handleImportHapi()}
               title="Sync workspaces, frames, and node positions from ~/.hapi/hapi.db"
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="hidden h-8 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
             >
               <DownloadIcon className="size-3.5" />
               <span className="hidden md:inline">Sync HAPI</span>
@@ -2092,7 +2173,7 @@ export function NodeGraphPage() {
             type="button"
             onClick={() => void loadSnapshot(selectedWorkspaceId)}
             title="Refresh graph"
-            className="inline-flex h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
           >
             <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </button>
@@ -2101,7 +2182,7 @@ export function NodeGraphPage() {
             type="button"
             onClick={closeModal}
             aria-label="Close Node Graph"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2.5 text-xs font-medium hover:bg-accent"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 text-xs font-medium hover:bg-accent sm:px-2.5"
           >
             <XIcon className="size-3.5" />
             <span className="hidden sm:inline">Chat</span>
@@ -2784,7 +2865,7 @@ export function NodeGraphPage() {
         {addPanelOpen ? (
           <div
             data-graph-ui
-            className="absolute top-3 right-3 z-40 flex max-h-[calc(100%-24px)] w-72 flex-col overflow-hidden rounded-xl border border-border bg-popover/98 shadow-2xl backdrop-blur"
+            className="absolute top-2.5 right-2.5 left-2.5 z-40 flex max-h-[calc(100%-20px)] flex-col overflow-hidden rounded-xl border border-border bg-popover/98 shadow-2xl backdrop-blur sm:top-3 sm:right-3 sm:left-auto sm:max-h-[calc(100%-24px)] sm:w-72"
           >
             <div className="flex items-center justify-between border-b border-border px-3 py-2">
               <span className="text-xs font-semibold">Add to Canvas</span>
@@ -3045,13 +3126,63 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
-        {/* Bottom-left helper pill */}
+        {/* Mobile floating bottom toolbar */}
+        <div
+          data-graph-ui
+          className="absolute bottom-2.5 left-2.5 z-20 flex items-center gap-1 rounded-xl border border-border/80 bg-background/90 p-1 shadow-xl backdrop-blur sm:hidden"
+        >
+          <button
+            type="button"
+            onClick={fitView}
+            aria-label="Fit all nodes in view"
+            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <Maximize2Icon className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleAutoLayout()}
+            aria-label="Auto-arrange nodes"
+            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <LayoutGridIcon className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoStack.length === 0}
+            aria-label="Undo"
+            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
+          >
+            <Undo2Icon className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            aria-label="Redo"
+            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
+          >
+            <Redo2Icon className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadSnapshot(selectedWorkspaceId)}
+            aria-label="Refresh graph"
+            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
+          </button>
+        </div>
+
+        {/* Bottom-left helper pill (desktop) */}
         <div className="pointer-events-none absolute bottom-3 left-3 hidden items-center gap-2 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur sm:flex">
           <span>
             Drag empty space to select · Middle-drag to pan · Drag frame border to move group ·
             Drag node onto frame to add · Drag input to empty space to unlink
           </span>
         </div>
+      </div>
       </div>
     </div>,
     document.body,
