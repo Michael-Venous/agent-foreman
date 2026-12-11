@@ -162,6 +162,19 @@ export const nodeGraphApi = {
       body: JSON.stringify({ positions, workspaceId }),
     });
   },
+  applyVisualEdit(
+    input: {
+      readonly positions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+      readonly annotations?: readonly NodeAnnotation[];
+      readonly junctions?: readonly NodeJunction[];
+    },
+    workspaceId?: string | null,
+  ) {
+    return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/visual", {
+      method: "POST",
+      body: JSON.stringify({ ...input, workspaceId }),
+    });
+  },
   connectEdge(owner: string, child: string, workspaceId?: string | null) {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/edges", {
       method: "POST",

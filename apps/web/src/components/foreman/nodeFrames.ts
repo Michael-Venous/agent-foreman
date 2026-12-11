@@ -1,0 +1,273 @@
+import type { NodeAnnotation, NodeJunction } from "./nodeGraphApi";
+
+export const DEFAULT_NODE_GRID_SIZE = 20;
+/** Whole default grid cells (10x4 = 200x80), so cards and centered ports align exactly on grid lines. */
+export const NODE_SIZE = {
+  width: DEFAULT_NODE_GRID_SIZE * 10,
+  height: DEFAULT_NODE_GRID_SIZE * 4,
+} as const;
+
+export interface GraphPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export type FramePoint = GraphPoint & {
+  readonly width?: number;
+  readonly height?: number;
+};
+
+export interface NodeVisualState {
+  readonly positions: Record<string, GraphPoint>;
+  readonly annotations: NodeAnnotation[];
+  readonly junctions: NodeJunction[];
+}
+
+export function framePoints(
+  positions: Readonly<Record<string, FramePoint>>,
+  annotations: readonly NodeAnnotation[],
+  junctions: readonly NodeJunction[],
+): Record<string, FramePoint> {
+  return {
+    ...positions,
+    ...Object.fromEntries(
+      annotations.map((a) => [
+        `${a.kind}:${a.id}`,
+        { x: a.x, y: a.y, width: a.width, height: a.height },
+      ]),
+    ),
+    ...Object.fromEntries(
+      junctions.map((j) => [
+        `junction:${j.id}`,
+        { x: j.x - 8, y: j.y - 8, width: 16, height: 16 },
+      ]),
+    ),
+  };
+}
+
+/** Tight bounds around members, reserving space for the frame title and ports. */
+export function fitNodeFrame(
+  frame: NodeAnnotation,
+  positions: Readonly<Record<string, FramePoint>>,
+): NodeAnnotation {
+  const points = (frame.members ?? []).flatMap((id) => (positions[id] ? [positions[id]!] : []));
+  if (frame.kind !== "frame" || !points.length) return frame;
+  // Card tops and junction centers are the same input-port alignment line.
+  // The top inset already covers the port/dot radius; do not add it twice.
+  const top = Math.min(
+    ...(frame.members ?? []).flatMap((id) =>
+      positions[id] ? [positions[id]!.y + (id.startsWith("junction:") ? 8 : 0)] : [],
+    ),
+  );
+  const x = Math.min(...points.map((p) => p.x)) - 12;
+  const y = top - 28;
+  const width = Math.max(
+    180,
+    Math.max(...points.map((p) => p.x + (p.width ?? NODE_SIZE.width))) + 12 - x,
+  );
+  const height = Math.max(
+    100,
+    Math.max(...points.map((p) => p.y + (p.height ?? NODE_SIZE.height))) + 12 - y,
+  );
+  if (width > 8000 || height > 8000) {
+    throw new Error("Frame contents are too far apart. Keep them within 8000 canvas units.");
+  }
+  return { ...frame, x, y, width, height };
+}
+
+/** Descendants are visual members only; cycle-safe even for a stale response. */
+export function frameMemberIds(
+  frame: NodeAnnotation,
+  annotations: readonly NodeAnnotation[],
+): string[] {
+  const members = new Set<string>();
+  const seen = new Set([frame.id]);
+  const visit = (value: NodeAnnotation) => {
+    for (const member of value.members ?? []) {
+      members.add(member);
+      if (member.startsWith("frame:")) {
+        const id = member.slice(6);
+        const child = annotations.find((a) => a.id === id);
+        if (seen.has(id)) throw new Error("Frames cannot form a cycle");
+        if (child) {
+          seen.add(id);
+          visit(child);
+        }
+      }
+    }
+  };
+  visit(frame);
+  return [...members];
+}
+
+/** Fit inner groups first, then propagate their changed bounds up the tree. */
+export function fitFrames(
+  annotations: readonly NodeAnnotation[],
+  positions: Readonly<Record<string, FramePoint>>,
+): NodeAnnotation[] {
+  const points = framePoints(positions, annotations, []);
+  const fitted = new Map<string, NodeAnnotation>();
+  const visiting = new Set<string>();
+  const fit = (a: NodeAnnotation): NodeAnnotation => {
+    if (fitted.has(a.id)) return fitted.get(a.id)!;
+    if (visiting.has(a.id)) throw new Error("Frames cannot form a cycle");
+    visiting.add(a.id);
+    for (const member of a.members ?? []) {
+      if (member.startsWith("frame:")) {
+        const child = annotations.find((b) => b.id === member.slice(6));
+        if (child) fit(child);
+      }
+    }
+    const value = fitNodeFrame(a, points);
+    fitted.set(a.id, value);
+    visiting.delete(a.id);
+    points[`${a.kind}:${a.id}`] = value;
+    return value;
+  };
+  return annotations.map(fit);
+}
+
+function targetFrame(
+  annotations: readonly NodeAnnotation[],
+  id: string,
+  positions: Readonly<Record<string, FramePoint>>,
+  detach = false,
+  sticky = true,
+  dropPoint?: GraphPoint,
+): NodeAnnotation | undefined {
+  const p = positions[id];
+  const current = annotations.find((a) => a.kind === "frame" && a.members?.includes(id));
+  if (detach || !p) return undefined;
+  const own = id.startsWith("frame:")
+    ? annotations.find((a) => a.id === id.slice(6))
+    : undefined;
+  const excluded = new Set(own ? [id, ...frameMemberIds(own, annotations)] : []);
+  const overlapsFrame = (a: NodeAnnotation) => {
+    const width = p.width ?? NODE_SIZE.width;
+    const height = p.height ?? NODE_SIZE.height;
+    const ox = Math.max(0, Math.min(p.x + width, a.x + a.width) - Math.max(p.x, a.x));
+    const oy = Math.max(0, Math.min(p.y + height, a.y + a.height) - Math.max(p.y, a.y));
+    return ox * oy >= width * height * 0.25;
+  };
+  return (
+    annotations
+      .filter(
+        (a) =>
+          a.kind === "frame" &&
+          !excluded.has(`frame:${a.id}`) &&
+          (own
+            ? dropPoint
+              ? dropPoint.x >= a.x &&
+                dropPoint.x <= a.x + a.width &&
+                dropPoint.y >= a.y &&
+                dropPoint.y <= a.y + a.height
+              : p.x >= a.x &&
+                p.y >= a.y &&
+                p.x + (p.width ?? 0) <= a.x + a.width &&
+                p.y + (p.height ?? 0) <= a.y + a.height
+            : overlapsFrame(a)),
+      )
+      .sort((a, b) => a.width * a.height - b.width * b.height)[0] ??
+    (sticky ? current : undefined)
+  );
+}
+
+/** Existing membership is sticky; explicit Remove from frame releases it. */
+export function placeInFrame(
+  annotations: readonly NodeAnnotation[],
+  id: string,
+  positions: Readonly<Record<string, FramePoint>>,
+  detach = false,
+  dropPoint?: GraphPoint,
+): NodeAnnotation[] {
+  const target = targetFrame(annotations, id, positions, detach, true, dropPoint);
+  return fitFrames(
+    annotations.map((a) => {
+      if (a.kind !== "frame") return a;
+      const members = (a.members ?? []).filter((member) => member !== id);
+      if (a === target) members.push(id);
+      return members.length || a.members ? { ...a, members } : a;
+    }),
+    positions,
+  );
+}
+
+/** Resolve every drop against the same frame geometry, then fit once. */
+export function placeSelectionInFrames(
+  annotations: readonly NodeAnnotation[],
+  ids: readonly string[],
+  positions: Readonly<Record<string, FramePoint>>,
+  anchorId?: string,
+): NodeAnnotation[] {
+  // Dropping a selected object onto a frame expresses intent for the whole
+  // selection, even when other selected objects lie outside its tight bounds.
+  const target =
+    ids.length > 1 && anchorId && ids.includes(anchorId)
+      ? targetFrame(annotations, anchorId, positions, false, false)
+      : undefined;
+  const descendants = new Set(target ? frameMemberIds(target, annotations) : []);
+  const targets = new Map(
+    ids.map((id) => [
+      id,
+      target
+        ? descendants.has(id)
+          ? annotations.find((a) => a.kind === "frame" && a.members?.includes(id))?.id
+          : target.id
+        : targetFrame(annotations, id, positions)?.id,
+    ]),
+  );
+  return fitFrames(
+    annotations.map((frame) => {
+      if (frame.kind !== "frame") return frame;
+      const members = (frame.members ?? []).filter(
+        (id) => !targets.has(id) || targets.get(id) === frame.id,
+      );
+      for (const id of [...ids].sort()) {
+        if (targets.get(id) === frame.id && !members.includes(id)) members.push(id);
+      }
+      return members.length || frame.members ? { ...frame, members } : frame;
+    }),
+    positions,
+  );
+}
+
+export function translateFrame(
+  frame: NodeAnnotation,
+  annotations: readonly NodeAnnotation[],
+  positions: Readonly<Record<string, FramePoint>>,
+  junctions: readonly NodeJunction[],
+  delta: GraphPoint,
+  dropPoint?: GraphPoint,
+): NodeVisualState {
+  const members = new Set(frameMemberIds(frame, annotations));
+  const moved: Record<string, FramePoint> = Object.fromEntries(
+    Object.entries(positions)
+      .filter(([id]) => members.has(id))
+      .map(([id, p]) => [id, { ...p, x: p.x + delta.x, y: p.y + delta.y }]),
+  );
+  const changed = annotations.map((a) =>
+    a.id === frame.id || members.has(`${a.kind}:${a.id}`)
+      ? { ...a, x: a.x + delta.x, y: a.y + delta.y }
+      : a,
+  );
+  const nextJunctions = junctions.map((j) =>
+    members.has(`junction:${j.id}`) ? { ...j, x: j.x + delta.x, y: j.y + delta.y } : j,
+  );
+  const next = fitFrames(changed, { ...positions, ...moved });
+  const realPositions: Record<string, GraphPoint> = Object.fromEntries(
+    Object.entries(moved)
+      .filter(([id]) => !/^(text|junction|frame):/.test(id))
+      .map(([id, p]) => [id, { x: p.x, y: p.y }]),
+  );
+  return {
+    positions: realPositions,
+    annotations: placeInFrame(
+      next,
+      `frame:${frame.id}`,
+      framePoints({ ...positions, ...moved }, next, nextJunctions),
+      false,
+      dropPoint,
+    ),
+    junctions: nextJunctions,
+  };
+}

@@ -1,6 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
-  BoxSelectIcon,
   DownloadIcon,
   GitBranchIcon,
   GridIcon,
@@ -21,64 +20,93 @@ import {
   Undo2Icon,
   XIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
-import { createPortal } from "react-dom";
 import { cn } from "~/lib/utils";
 import { useProjects, useThreadShells } from "~/state/entities";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
+import { ANNOTATION_HEX, GraphAnnotationLayer } from "./GraphAnnotations";
+import {
+  DEFAULT_NODE_GRID_SIZE,
+  NODE_SIZE,
+  fitFrames,
+  fitNodeFrame,
+  frameMemberIds,
+  framePoints,
+  placeInFrame,
+  placeSelectionInFrames,
+  translateFrame,
+  type GraphPoint,
+} from "./nodeFrames";
 import {
   nodeGraphApi,
   type NodeAnnotation,
   type NodeAnnotationColor,
+  type NodeEdge,
   type NodeGraphSnapshot,
   type NodeJunction,
   type NodeLegacyMeta,
 } from "./nodeGraphApi";
 
-const CARD_W = 216;
-const CARD_H = 84;
-const GRID_STEP = 20;
+const CARD_W = NODE_SIZE.width;
+const CARD_H = NODE_SIZE.height;
+const NODE_GRID_KEY = "foreman-node-grid-v1";
 
-const ANNOTATION_COLORS: Record<
-  NodeAnnotationColor,
-  { readonly border: string; readonly bg: string; readonly header: string; readonly dot: string }
-> = {
-  slate: {
-    border: "border-slate-500/40",
-    bg: "bg-slate-500/8",
-    header: "text-slate-300",
-    dot: "bg-slate-400",
-  },
-  blue: {
-    border: "border-blue-500/45",
-    bg: "bg-blue-500/10",
-    header: "text-blue-300",
-    dot: "bg-blue-400",
-  },
-  violet: {
-    border: "border-violet-500/45",
-    bg: "bg-violet-500/10",
-    header: "text-violet-300",
-    dot: "bg-violet-400",
-  },
-  green: {
-    border: "border-emerald-500/45",
-    bg: "bg-emerald-500/10",
-    header: "text-emerald-300",
-    dot: "bg-emerald-400",
-  },
-  amber: {
-    border: "border-amber-500/45",
-    bg: "bg-amber-500/10",
-    header: "text-amber-300",
-    dot: "bg-amber-400",
-  },
+interface NodeGridSettings {
+  readonly enabled: boolean;
+  readonly visible: boolean;
+  readonly size: number;
+}
+
+const DEFAULT_GRID: NodeGridSettings = {
+  enabled: true,
+  visible: true,
+  size: DEFAULT_NODE_GRID_SIZE,
 };
 
-function snapValue(value: number, enabled: boolean): number {
-  return enabled ? Math.round(value / GRID_STEP) * GRID_STEP : Math.round(value);
+function readNodeGrid(): NodeGridSettings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NODE_GRID_KEY) ?? "null") as Partial<NodeGridSettings> | null;
+    if (
+      raw &&
+      typeof raw.enabled === "boolean" &&
+      typeof raw.visible === "boolean" &&
+      typeof raw.size === "number" &&
+      Number.isFinite(raw.size)
+    ) {
+      return {
+        enabled: raw.enabled,
+        visible: raw.visible,
+        size: Math.max(4, Math.min(200, Math.round(raw.size))),
+      };
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return DEFAULT_GRID;
+}
+
+function snapPoint(point: GraphPoint, grid: NodeGridSettings): GraphPoint {
+  const step = grid.enabled ? grid.size : 1;
+  return {
+    x: Math.round(point.x / step) * step,
+    y: Math.round(point.y / step) * step,
+  };
+}
+
+function clampZoom(scale: number): number {
+  return Math.max(0.15, Math.min(2.5, scale));
 }
 
 function providerBadge(flavorOrInstance: string | null | undefined): {
@@ -98,7 +126,10 @@ function providerBadge(flavorOrInstance: string | null | undefined): {
   if (raw.includes("opencode")) {
     return { label: "OpenCode", className: "bg-violet-500/15 text-violet-400 border-violet-500/30" };
   }
-  return { label: raw ? raw.slice(0, 8) : "Agent", className: "bg-muted text-muted-foreground border-border" };
+  return {
+    label: raw ? raw.slice(0, 8) : "Agent",
+    className: "bg-muted text-muted-foreground border-border",
+  };
 }
 
 function getShellStatus(
@@ -109,12 +140,8 @@ function getShellStatus(
   readonly dotClass: string;
   readonly pulse: boolean;
 } {
-  if (frozen) {
-    return { label: "Frozen", dotClass: "bg-cyan-400", pulse: false };
-  }
-  if (!shell) {
-    return { label: "Imported", dotClass: "bg-zinc-500", pulse: false };
-  }
+  if (frozen) return { label: "Frozen", dotClass: "bg-cyan-400", pulse: false };
+  if (!shell) return { label: "Imported", dotClass: "bg-zinc-500", pulse: false };
   if (shell.hasPendingApprovals || shell.hasPendingUserInput) {
     return { label: "Needs input", dotClass: "bg-amber-400", pulse: true };
   }
@@ -125,14 +152,12 @@ function getShellStatus(
   if ((shell.runningSubagentCount ?? 0) > 0 || shell.remoteWorking) {
     return { label: "Subagents", dotClass: "bg-blue-400", pulse: true };
   }
-  if (runStatus === "failed") {
-    return { label: "Failed", dotClass: "bg-red-500", pulse: false };
-  }
+  if (runStatus === "failed") return { label: "Failed", dotClass: "bg-red-500", pulse: false };
   return { label: "Idle", dotClass: "bg-emerald-400", pulse: false };
 }
 
 function computeBezierPath(x1: number, y1: number, x2: number, y2: number): string {
-  const dy = Math.max(48, Math.abs(y2 - y1) * 0.5);
+  const dy = Math.max(40, Math.abs(y2 - y1) * 0.5);
   return `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
 }
 
@@ -141,6 +166,110 @@ interface ViewportState {
   readonly y: number;
   readonly scale: number;
 }
+
+interface SelectionRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface VisualSnapshot {
+  readonly positions: Record<string, GraphPoint>;
+  readonly annotations: readonly NodeAnnotation[];
+  readonly junctions: readonly NodeJunction[];
+}
+
+interface LinkPreview {
+  readonly fixed: string;
+  readonly direction: "child" | "owner";
+  readonly to: GraphPoint;
+  readonly target: string | null;
+  readonly movingChild?: string;
+}
+
+type Gesture =
+  | {
+      readonly kind: "box";
+      readonly pointer: number;
+      readonly x: number;
+      readonly y: number;
+      readonly origin: GraphPoint;
+      readonly before: readonly string[];
+      readonly beforeDots: readonly string[];
+      readonly beforeTexts: readonly string[];
+      readonly mode: "replace" | "add" | "subtract";
+      moved: boolean;
+    }
+  | {
+      readonly kind: "pan";
+      readonly pointer: number;
+      readonly x: number;
+      readonly y: number;
+      readonly view: ViewportState;
+      moved: boolean;
+    }
+  | {
+      readonly kind: "pinch";
+      readonly distance: number;
+      readonly mid: GraphPoint;
+      readonly view: ViewportState;
+    }
+  | {
+      readonly kind: "node";
+      readonly pointer: number;
+      readonly id: string;
+      readonly x: number;
+      readonly y: number;
+      readonly origin: GraphPoint;
+      last: GraphPoint;
+      moved: boolean;
+      readonly frames: readonly NodeAnnotation[];
+      readonly junctions: readonly NodeJunction[];
+      readonly origins: Readonly<Record<string, GraphPoint>>;
+      readonly positions: Readonly<Record<string, GraphPoint>>;
+      readonly junctionIds: readonly string[];
+    }
+  | {
+      readonly kind: "annotation";
+      readonly editLabel: boolean;
+      readonly pointer: number;
+      readonly x: number;
+      readonly y: number;
+      readonly origin: NodeAnnotation;
+      last: NodeAnnotation;
+      moved: boolean;
+      readonly resize: boolean;
+      readonly members: Readonly<Record<string, GraphPoint>>;
+      readonly frames: readonly NodeAnnotation[];
+      readonly junctions: readonly NodeJunction[];
+    }
+  | {
+      readonly kind: "junction-move";
+      readonly pointer: number;
+      readonly id: string;
+      readonly x: number;
+      readonly y: number;
+      readonly origin: GraphPoint;
+      last: GraphPoint;
+      moved: boolean;
+      readonly frames: readonly NodeAnnotation[];
+      readonly junctions: readonly NodeJunction[];
+    }
+  | {
+      readonly kind: "link";
+      readonly pointer: number;
+      readonly from: string;
+    }
+  | {
+      readonly kind: "input";
+      readonly pointer: number;
+      readonly child: string;
+      readonly edge?: NodeEdge;
+      readonly x: number;
+      readonly y: number;
+      moved: boolean;
+    };
 
 export function NodeGraphPage() {
   const navigate = useNavigate();
@@ -159,38 +288,61 @@ export function NodeGraphPage() {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const [viewport, setViewport] = useState<ViewportState>({ x: 80, y: 80, scale: 0.9 });
-  const [snapEnabled, setSnapEnabled] = useState(true);
-  const [localPositions, setLocalPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+
+  const [grid, setGridState] = useState<NodeGridSettings>(readNodeGrid);
+  const [gridMenuOpen, setGridMenuOpen] = useState(false);
+  const [gridSizeDraft, setGridSizeDraft] = useState(String(grid.size));
+  const gridRef = useRef(grid);
+  gridRef.current = grid;
+
+  const setGrid = useCallback((next: NodeGridSettings) => {
+    const clean: NodeGridSettings = {
+      enabled: next.enabled,
+      visible: next.visible,
+      size: Math.max(4, Math.min(200, Math.round(next.size) || DEFAULT_NODE_GRID_SIZE)),
+    };
+    setGridState(clean);
+    setGridSizeDraft(String(clean.size));
+    try {
+      localStorage.setItem(NODE_GRID_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, []);
+
+  // Draft overlays while dragging (cleared when server snapshot echoes back)
+  const [positionOverrides, setPositionOverrides] = useState<Record<string, GraphPoint>>({});
+  const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, NodeAnnotation>>({});
+  const [junctionDrafts, setJunctionDrafts] = useState<Record<string, GraphPoint>>({});
+
+  // Selection state (matching legacy NodeGraphView)
+  const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
+  const [selectedTexts, setSelectedTexts] = useState<string[]>([]);
+  const [selectedJunctions, setSelectedJunctions] = useState<string[]>([]);
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
+  const boxSelectionRef = useRef(false);
+
   const [openMenuNodeId, setOpenMenuNodeId] = useState<string | null>(null);
   const [addPanelOpen, setAddPanelOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
-  const [editingAnnotation, setEditingAnnotation] = useState<NodeAnnotation | null>(null);
+  const [editingAnnotation, setEditingAnnotation] = useState<{
+    readonly before: NodeAnnotation | null;
+    readonly value: NodeAnnotation;
+  } | null>(null);
   const [selectedLegacyNode, setSelectedLegacyNode] = useState<NodeLegacyMeta | null>(null);
-  const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [marquee, setMarquee] = useState<{
-    readonly startX: number;
-    readonly startY: number;
-    readonly curX: number;
-    readonly curY: number;
-  } | null>(null);
-  const [undoStack, setUndoStack] = useState<
-    ReadonlyArray<Record<string, { x: number; y: number }>>
-  >([]);
-  const [redoStack, setRedoStack] = useState<
-    ReadonlyArray<Record<string, { x: number; y: number }>>
-  >([]);
+  const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
 
-  // Wiring drag state (output port -> target node)
-  const [wiringFrom, setWiringFrom] = useState<{
-    readonly ownerId: string;
-    readonly detachChild?: string;
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
+  const [undoStack, setUndoStack] = useState<ReadonlyArray<VisualSnapshot>>([]);
+  const [redoStack, setRedoStack] = useState<ReadonlyArray<VisualSnapshot>>([]);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const layoutSaveTimer = useRef<number | null>(null);
-  const pendingPositions = useRef<Record<string, { x: number; y: number }>>({});
+  const annotationToolbarRef = useRef<HTMLDivElement | null>(null);
+  const [toolbarSize, setToolbarSize] = useState({ width: 180, height: 40 });
+  const pointersRef = useRef(new Map<number, GraphPoint>());
+  const gestureRef = useRef<Gesture | null>(null);
   const hasFittedInitial = useRef(false);
 
   const shellById = useMemo(() => {
@@ -211,7 +363,9 @@ export function NodeGraphPage() {
       const data = await nodeGraphApi.get(wsId);
       setSnapshot(data);
       setSelectedWorkspaceId(data.workspaceId);
-      setLocalPositions({});
+      setPositionOverrides({});
+      setAnnotationDrafts({});
+      setJunctionDrafts({});
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -224,9 +378,259 @@ export function NodeGraphPage() {
     void loadSnapshot(null);
   }, [loadSnapshot]);
 
-  // Escape closes graph modal (unless a sub-popover is open)
+  // Compute resolved positions (base snapshot + live drag overrides)
+  const positions = useMemo(() => {
+    const out: Record<string, GraphPoint> = {};
+    if (!snapshot) return out;
+    let fallbackIndex = 0;
+    for (const node of snapshot.nodes) {
+      const override = positionOverrides[node.nodeId];
+      if (override) {
+        out[node.nodeId] = override;
+        continue;
+      }
+      if (typeof node.x === "number" && typeof node.y === "number") {
+        out[node.nodeId] = { x: node.x, y: node.y };
+      } else {
+        const col = fallbackIndex % 4;
+        const row = Math.floor(fallbackIndex / 4);
+        out[node.nodeId] = {
+          x: col * (CARD_W + DEFAULT_NODE_GRID_SIZE * 2),
+          y: row * (CARD_H + DEFAULT_NODE_GRID_SIZE * 2),
+        };
+        fallbackIndex += 1;
+      }
+    }
+    return out;
+  }, [positionOverrides, snapshot]);
+  const positionsRef = useRef(positions);
+  positionsRef.current = positions;
+
+  const junctions = useMemo(
+    () =>
+      (snapshot?.junctions ?? []).map((j) =>
+        junctionDrafts[j.id] ? { ...j, ...junctionDrafts[j.id] } : j,
+      ),
+    [junctionDrafts, snapshot],
+  );
+  const junctionsRef = useRef(junctions);
+  junctionsRef.current = junctions;
+
+  const annotations = useMemo(
+    () => (snapshot?.annotations ?? []).map((a) => annotationDrafts[a.id] ?? a),
+    [annotationDrafts, snapshot],
+  );
+  const annotationsRef = useRef(annotations);
+  annotationsRef.current = annotations;
+
+  const edges = useMemo(() => snapshot?.edges ?? [], [snapshot]);
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
+
+  const ownerByChild = useMemo(() => {
+    const map = new Map<string, NodeEdge>();
+    for (const e of edges) map.set(e.child, e);
+    return map;
+  }, [edges]);
+
+  const selectedAnnotation = useMemo(
+    () => annotations.find((a) => a.id === selectedAnnotationId) ?? null,
+    [annotations, selectedAnnotationId],
+  );
+
+  const selectedAnnotationHasParent = Boolean(
+    selectedAnnotation &&
+      annotations.some((a) =>
+        a.members?.includes(`${selectedAnnotation.kind}:${selectedAnnotation.id}`),
+      ),
+  );
+
+  useLayoutEffect(() => {
+    const el = annotationToolbarRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      setToolbarSize({ width: rect.width, height: rect.height });
+    }
+  }, [selectedAnnotation?.id, selectedAnnotationHasParent]);
+
+  const annotationActionPoint = useMemo(() => {
+    if (!selectedAnnotation) return undefined;
+    const cw = canvasRef.current?.clientWidth || 900;
+    const ch = canvasRef.current?.clientHeight || 600;
+    return {
+      left: Math.max(
+        8,
+        Math.min(
+          viewport.x + (selectedAnnotation.x + selectedAnnotation.width / 2) * viewport.scale - toolbarSize.width / 2,
+          cw - toolbarSize.width - 8,
+        ),
+      ),
+      top: Math.max(
+        8,
+        Math.min(
+          viewport.y + (selectedAnnotation.y + selectedAnnotation.height) * viewport.scale + 8,
+          ch - toolbarSize.height - 8,
+        ),
+      ),
+    };
+  }, [selectedAnnotation, toolbarSize, viewport]);
+
+  const toGraph = useCallback((clientX: number, clientY: number): GraphPoint => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const v = viewportRef.current;
+    return {
+      x: (clientX - (rect?.left ?? 0) - v.x) / v.scale,
+      y: (clientY - (rect?.top ?? 0) - v.y) / v.scale,
+    };
+  }, []);
+
+  const captureVisualSnapshot = useCallback((): VisualSnapshot => {
+    return {
+      positions: { ...positionsRef.current },
+      annotations: snapshot?.annotations ?? [],
+      junctions: snapshot?.junctions ?? [],
+    };
+  }, [snapshot]);
+
+  const pushUndo = useCallback((before: VisualSnapshot) => {
+    setUndoStack((prev) => [...prev.slice(-29), before]);
+    setRedoStack([]);
+  }, []);
+
+  const commitVisual = useCallback(
+    async (
+      before: VisualSnapshot,
+      after: {
+        readonly positions?: Readonly<Record<string, GraphPoint>>;
+        readonly annotations?: readonly NodeAnnotation[];
+        readonly junctions?: readonly NodeJunction[];
+      },
+    ) => {
+      pushUndo(before);
+      try {
+        const next = await nodeGraphApi.applyVisualEdit(after, selectedWorkspaceId);
+        setSnapshot(next);
+        setError(null);
+        return next;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [pushUndo, selectedWorkspaceId],
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1]!;
+      const current = captureVisualSnapshot();
+      setRedoStack((r) => [...r.slice(-29), current]);
+      void nodeGraphApi
+        .applyVisualEdit(target, selectedWorkspaceId)
+        .then((next) => {
+          setSnapshot(next);
+          setPositionOverrides({});
+          setAnnotationDrafts({});
+          setJunctionDrafts({});
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+      return prev.slice(0, -1);
+    });
+  }, [captureVisualSnapshot, selectedWorkspaceId]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1]!;
+      const current = captureVisualSnapshot();
+      setUndoStack((u) => [...u.slice(-29), current]);
+      void nodeGraphApi
+        .applyVisualEdit(target, selectedWorkspaceId)
+        .then((next) => {
+          setSnapshot(next);
+          setPositionOverrides({});
+          setAnnotationDrafts({});
+          setJunctionDrafts({});
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+      return prev.slice(0, -1);
+    });
+  }, [captureVisualSnapshot, selectedWorkspaceId]);
+
+  // Fit all content into viewport
+  const fitView = useCallback(() => {
+    if (!snapshot || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+
+    for (const node of snapshot.nodes) {
+      const p = positionsRef.current[node.nodeId];
+      if (!p) continue;
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + CARD_W);
+      maxY = Math.max(maxY, p.y + CARD_H);
+    }
+    for (const ann of annotationsRef.current) {
+      minX = Math.min(minX, ann.x);
+      minY = Math.min(minY, ann.y);
+      maxX = Math.max(maxX, ann.x + ann.width);
+      maxY = Math.max(maxY, ann.y + ann.height);
+    }
+    for (const j of junctionsRef.current) {
+      minX = Math.min(minX, j.x - 16);
+      minY = Math.min(minY, j.y - 16);
+      maxX = Math.max(maxX, j.x + 16);
+      maxY = Math.max(maxY, j.y + 16);
+    }
+    if (!Number.isFinite(minX)) {
+      setViewport({ x: 80, y: 80, scale: 1 });
+      return;
+    }
+
+    const pad = 64;
+    const contentW = Math.max(200, maxX - minX);
+    const contentH = Math.max(150, maxY - minY);
+    const scale = Math.max(
+      0.2,
+      Math.min(1.15, Math.min((rect.width - pad * 2) / contentW, (rect.height - pad * 2) / contentH)),
+    );
+    const x = (rect.width - contentW * scale) / 2 - minX * scale;
+    const y = (rect.height - contentH * scale) / 2 - minY * scale;
+    setViewport({ x, y, scale });
+  }, [snapshot]);
+
+  useEffect(() => {
+    if (snapshot && !hasFittedInitial.current) {
+      hasFittedInitial.current = true;
+      const timer = window.setTimeout(() => fitView(), 30);
+      return () => window.clearTimeout(timer);
+    }
+  }, [fitView, snapshot]);
+
+  // Keyboard shortcuts: Escape closes modals/canvas, Ctrl+Z / Ctrl+Shift+Z undo/redo
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isInput = Boolean(
+        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable),
+      );
+      if (!isInput && (event.ctrlKey || event.metaKey)) {
+        const k = event.key.toLowerCase();
+        if (k === "z" || k === "y") {
+          event.preventDefault();
+          if (k === "y" || event.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+      }
       if (event.key !== "Escape") return;
       if (editingAnnotation) {
         setEditingAnnotation(null);
@@ -234,6 +638,10 @@ export function NodeGraphPage() {
       }
       if (selectedLegacyNode) {
         setSelectedLegacyNode(null);
+        return;
+      }
+      if (gridMenuOpen) {
+        setGridMenuOpen(false);
         return;
       }
       if (addPanelOpen) {
@@ -244,206 +652,862 @@ export function NodeGraphPage() {
         setOpenMenuNodeId(null);
         return;
       }
+      if (selectedAnnotationId || selectedNodes.length > 0) {
+        setSelectedAnnotationId(null);
+        setSelectedNodes([]);
+        setSelectedTexts([]);
+        setSelectedJunctions([]);
+        return;
+      }
       closeModal();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [addPanelOpen, closeModal, editingAnnotation, openMenuNodeId, selectedLegacyNode]);
+  }, [
+    addPanelOpen,
+    closeModal,
+    editingAnnotation,
+    gridMenuOpen,
+    handleRedo,
+    handleUndo,
+    openMenuNodeId,
+    selectedAnnotationId,
+    selectedLegacyNode,
+    selectedNodes.length,
+  ]);
 
-  // Compute resolved position for every node (falling back to tidy grid for unpositioned nodes)
-  const resolvedPositions = useMemo(() => {
-    const map = new Map<string, { x: number; y: number }>();
-    if (!snapshot) return map;
-    let fallbackIndex = 0;
-    for (const node of snapshot.nodes) {
-      const override = localPositions[node.nodeId];
-      if (override) {
-        map.set(node.nodeId, override);
-        continue;
+  // Port lookup helpers for wire dragging & input-end rewiring/detaching
+  const portPoint = useCallback((id: string, direction: "input" | "output"): GraphPoint | null => {
+    const j = junctionsRef.current.find((item) => item.id === id);
+    if (j) return { x: j.x, y: j.y };
+    const p = positionsRef.current[id];
+    if (!p) return null;
+    return direction === "input"
+      ? { x: p.x + CARD_W / 2, y: p.y }
+      : { x: p.x + CARD_W / 2, y: p.y + CARD_H };
+  }, []);
+
+  const nodeAtPoint = useCallback((point: GraphPoint): string | null => {
+    const entries = Object.entries(positionsRef.current).reverse();
+    for (const [id, p] of entries) {
+      if (point.x >= p.x && point.x <= p.x + CARD_W && point.y >= p.y && point.y <= p.y + CARD_H) {
+        return id;
       }
-      if (node.x !== null && node.y !== null) {
-        map.set(node.nodeId, { x: node.x, y: node.y });
-      } else {
-        const col = fallbackIndex % 4;
-        const row = Math.floor(fallbackIndex / 4);
-        map.set(node.nodeId, { x: col * (CARD_W + 44), y: row * (CARD_H + 56) });
-        fallbackIndex += 1;
+    }
+    return null;
+  }, []);
+
+  const portAt = useCallback(
+    (point: GraphPoint, direction: "input" | "output"): string | null => {
+      const k = viewportRef.current.scale;
+      const radius = Math.max(20, 14 / k);
+      for (const [id] of Object.entries(positionsRef.current).reverse()) {
+        const pp = portPoint(id, direction);
+        if (pp && Math.hypot(point.x - pp.x, point.y - pp.y) <= radius) return id;
       }
-    }
-    return map;
-  }, [localPositions, snapshot]);
-
-  const fitView = useCallback(() => {
-    const container = canvasRef.current;
-    if (!container || !snapshot) return;
-    const rect = container.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
-    let minX = Number.POSITIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
-
-    for (const pos of resolvedPositions.values()) {
-      minX = Math.min(minX, pos.x);
-      minY = Math.min(minY, pos.y);
-      maxX = Math.max(maxX, pos.x + CARD_W);
-      maxY = Math.max(maxY, pos.y + CARD_H);
-    }
-    for (const ann of snapshot.annotations) {
-      minX = Math.min(minX, ann.x);
-      minY = Math.min(minY, ann.y);
-      maxX = Math.max(maxX, ann.x + ann.width);
-      maxY = Math.max(maxY, ann.y + ann.height);
-    }
-
-    if (!Number.isFinite(minX)) {
-      setViewport({ x: 80, y: 80, scale: 1 });
-      return;
-    }
-
-    const pad = 64;
-    const contentW = Math.max(200, maxX - minX);
-    const contentH = Math.max(200, maxY - minY);
-    const scale = Math.max(
-      0.2,
-      Math.min(1.1, Math.min((rect.width - pad * 2) / contentW, (rect.height - pad * 2) / contentH)),
-    );
-    const x = (rect.width - contentW * scale) / 2 - minX * scale;
-    const y = (rect.height - contentH * scale) / 2 - minY * scale;
-    setViewport({ x, y, scale });
-  }, [resolvedPositions, snapshot]);
-
-  useEffect(() => {
-    if (snapshot && !hasFittedInitial.current) {
-      hasFittedInitial.current = true;
-      requestAnimationFrame(() => fitView());
-    }
-  }, [fitView, snapshot]);
-
-  const scheduleLayoutSave = useCallback(
-    (updates: Record<string, { x: number; y: number }>) => {
-      Object.assign(pendingPositions.current, updates);
-      if (layoutSaveTimer.current !== null) {
-        window.clearTimeout(layoutSaveTimer.current);
-      }
-      layoutSaveTimer.current = window.setTimeout(() => {
-        const batch = { ...pendingPositions.current };
-        pendingPositions.current = {};
-        layoutSaveTimer.current = null;
-        if (Object.keys(batch).length === 0) return;
-        void nodeGraphApi
-          .setLayout(batch, selectedWorkspaceId)
-          .then((next) => setSnapshot(next))
-          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-      }, 300);
+      // Also accept dropping directly onto a node card body for connecting
+      const card = nodeAtPoint(point);
+      return card;
     },
-    [selectedWorkspaceId],
+    [nodeAtPoint, portPoint],
   );
 
-  // Canvas pan + pinch zoom
-  const panState = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
-  }>({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
-
-  const pinchState = useRef<{
-    active: boolean;
-    dist: number;
-    scale: number;
-    midX: number;
-    midY: number;
-    originX: number;
-    originY: number;
-  }>({ active: false, dist: 0, scale: 1, midX: 0, midY: 0, originX: 0, originY: 0 });
-
-  const handleCanvasPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 1 && event.target !== event.currentTarget && !(event.target as HTMLElement).dataset.graphBackdrop) {
-      return;
-    }
-    setOpenMenuNodeId(null);
-    if (event.button === 2) return;
-    if (event.button === 1) { event.preventDefault(); event.stopPropagation(); }
-    if (event.button === 0 && event.pointerType !== "touch" && canvasRef.current) {
-      const rect = canvasRef.current.getBoundingClientRect();
-      const wx = (event.clientX - rect.left - viewport.x) / viewport.scale;
-      const wy = (event.clientY - rect.top - viewport.y) / viewport.scale;
-      setMarquee({ startX: wx, startY: wy, curX: wx, curY: wy });
-      event.currentTarget.setPointerCapture(event.pointerId);
-      return;
-    }
-
-    panState.current = {
-      active: true,
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: viewport.x,
-      originY: viewport.y,
+  // Move selection helper (nodes + texts + junctions -> atomic frame recalculation)
+  const buildMovedSelection = (
+    g: Extract<Gesture, { kind: "node" }>,
+    moved: Record<string, GraphPoint>,
+  ) => {
+    const realPositions: Record<string, GraphPoint> = Object.fromEntries(
+      Object.entries(moved).filter(([id]) => !id.startsWith("junction:") && !id.startsWith("text:")),
+    );
+    const updatedAnnotations = g.frames.map((a) =>
+      a.kind === "text" && moved[`text:${a.id}`] ? { ...a, ...moved[`text:${a.id}`] } : a,
+    );
+    const updatedJunctions = g.junctions.map((j) =>
+      moved[`junction:${j.id}`] ? { ...j, ...moved[`junction:${j.id}`] } : j,
+    );
+    const allPoints = framePoints(
+      { ...g.positions, ...realPositions },
+      updatedAnnotations,
+      updatedJunctions,
+    );
+    const ids = Object.keys(moved);
+    const fittedAnnotations =
+      ids.length > 1
+        ? placeSelectionInFrames(updatedAnnotations, ids, allPoints, g.id)
+        : placeInFrame(updatedAnnotations, g.id, allPoints);
+    return {
+      positions: realPositions,
+      annotations: fittedAnnotations,
+      junctions: updatedJunctions,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
-  const handleCanvasPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (marquee && canvasRef.current) {
-      const rect = canvasRef.current.getBoundingClientRect();
-      const wx = (event.clientX - rect.left - viewport.x) / viewport.scale;
-      const wy = (event.clientY - rect.top - viewport.y) / viewport.scale;
-      setMarquee((prev) => (prev ? { ...prev, curX: wx, curY: wy } : null));
+  // Unified canvas pointer gesture handlers (exact legacy NodeGraphView behavior)
+  const handleCanvasPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const target = event.target as Element;
+    if (!event.currentTarget.contains(target)) return;
+    if (target.closest("[data-graph-ui]")) return;
+    if (event.button !== 0 && event.button !== 1) return;
+
+    setOpenMenuNodeId(null);
+    setGridMenuOpen(false);
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+    // 2-finger pinch zoom on touch
+    if (pointersRef.current.size >= 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      if (a && b) {
+        setPositionOverrides({});
+        setAnnotationDrafts({});
+        setJunctionDrafts({});
+        setSelectionRect(null);
+        setLinkPreview(null);
+        gestureRef.current = {
+          kind: "pinch",
+          distance: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+          mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+          view: viewportRef.current,
+        };
+      }
       return;
     }
-    if (wiringFrom && canvasRef.current) {
-      const rect = canvasRef.current.getBoundingClientRect();
-      setWiringFrom({
-        ...wiringFrom,
-        x: (event.clientX - rect.left - viewport.x) / viewport.scale,
-        y: (event.clientY - rect.top - viewport.y) / viewport.scale,
+
+    // Middle-click anywhere (even on nodes/frames/junctions) pans the canvas!
+    if (event.button === 1) {
+      event.preventDefault();
+      gestureRef.current = {
+        kind: "pan",
+        pointer: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        view: viewportRef.current,
+        moved: false,
+      };
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      return;
+    }
+
+    // Detect what was clicked using legacy data-* attributes
+    const annotationEl = target.closest("[data-annotation-move], [data-annotation-resize]");
+    const annotationId =
+      annotationEl?.getAttribute("data-annotation-move") ??
+      annotationEl?.getAttribute("data-annotation-resize") ??
+      null;
+    const annotation = annotationId
+      ? annotationsRef.current.find((a) => a.id === annotationId) ?? null
+      : null;
+
+    if (!annotation) {
+      setSelectedAnnotationId(
+        target.closest("[data-annotation-select]")?.getAttribute("data-annotation-select") ?? null,
+      );
+    }
+
+    const inputHandle = target.closest("[data-input-handle]")?.getAttribute("data-input-handle") ?? null;
+    const linkHandle = target.closest("[data-link-handle]")?.getAttribute("data-link-handle") ?? null;
+    const nodeId = target.closest("[data-node-id]")?.getAttribute("data-node-id") ?? null;
+    const dotId = target.closest("[data-junction-id]")?.getAttribute("data-junction-id") ?? null;
+
+    const dotGroup = Boolean(dotId && boxSelectionRef.current && selectedJunctions.includes(dotId));
+    const textGroup = Boolean(
+      annotation?.kind === "text" &&
+        !annotationEl?.hasAttribute("data-annotation-resize") &&
+        boxSelectionRef.current &&
+        selectedTexts.includes(annotation.id),
+    );
+
+    if (
+      (annotation && !textGroup) ||
+      linkHandle ||
+      inputHandle ||
+      (!dotGroup && !textGroup && (!nodeId || !selectedNodes.includes(nodeId)))
+    ) {
+      boxSelectionRef.current = false;
+    }
+
+    if (!boxSelectionRef.current && (annotation || nodeId || dotId)) {
+      setSelectedTexts(annotation?.kind === "text" ? [annotation.id] : []);
+    }
+    if (!annotation && !nodeId && !dotId && !(event.shiftKey || event.ctrlKey || event.metaKey)) {
+      setSelectedTexts([]);
+      setSelectedJunctions([]);
+    }
+    if (
+      !nodeId &&
+      !dotGroup &&
+      !textGroup &&
+      (annotation ||
+        dotId ||
+        linkHandle ||
+        inputHandle ||
+        event.pointerType === "touch" ||
+        !(event.shiftKey || event.ctrlKey || event.metaKey))
+    ) {
+      setSelectedNodes([]);
+    }
+
+    const groupDots = boxSelectionRef.current ? selectedJunctions : [];
+    const textOrigins: Record<string, GraphPoint> = Object.fromEntries(
+      annotationsRef.current
+        .filter((a) => boxSelectionRef.current && a.kind === "text" && selectedTexts.includes(a.id))
+        .map((a) => [`text:${a.id}`, { x: a.x, y: a.y }]),
+    );
+    const dotOrigins: Record<string, GraphPoint> = Object.fromEntries(
+      junctionsRef.current
+        .filter((j) => groupDots.includes(j.id))
+        .map((j) => [`junction:${j.id}`, { x: j.x, y: j.y }]),
+    );
+
+    if (inputHandle) {
+      const existingEdge = edgesRef.current.find((e) => e.child === inputHandle);
+      gestureRef.current = {
+        kind: "input",
+        pointer: event.pointerId,
+        child: inputHandle,
+        ...(existingEdge ? { edge: existingEdge } : {}),
+        x: event.clientX,
+        y: event.clientY,
+        moved: false,
+      };
+    } else if (linkHandle) {
+      gestureRef.current = { kind: "link", pointer: event.pointerId, from: linkHandle };
+      setLinkPreview({
+        fixed: linkHandle,
+        direction: "child",
+        to: toGraph(event.clientX, event.clientY),
+        target: null,
+      });
+    } else if (dotId) {
+      const dot = junctionsRef.current.find((j) => j.id === dotId);
+      if (dot) {
+        if (!dotGroup) setSelectedJunctions([dotId]);
+        if (dotGroup) {
+          gestureRef.current = {
+            kind: "node",
+            pointer: event.pointerId,
+            id: `junction:${dotId}`,
+            x: event.clientX,
+            y: event.clientY,
+            origin: { x: dot.x, y: dot.y },
+            last: { x: dot.x, y: dot.y },
+            moved: false,
+            frames: snapshot?.annotations ?? [],
+            junctions: snapshot?.junctions ?? [],
+            positions: { ...positionsRef.current },
+            origins: {
+              ...Object.fromEntries(
+                selectedNodes
+                  .filter((id) => positionsRef.current[id])
+                  .map((id) => [id, positionsRef.current[id]!]),
+              ),
+              ...dotOrigins,
+              ...textOrigins,
+            },
+            junctionIds: groupDots,
+          };
+        } else {
+          gestureRef.current = {
+            kind: "junction-move",
+            pointer: event.pointerId,
+            id: dotId,
+            x: event.clientX,
+            y: event.clientY,
+            origin: { x: dot.x, y: dot.y },
+            last: { x: dot.x, y: dot.y },
+            moved: false,
+            frames: snapshot?.annotations ?? [],
+            junctions: snapshot?.junctions ?? [],
+          };
+        }
+      }
+    } else if (annotation && textGroup) {
+      gestureRef.current = {
+        kind: "node",
+        pointer: event.pointerId,
+        id: `text:${annotation.id}`,
+        x: event.clientX,
+        y: event.clientY,
+        origin: { x: annotation.x, y: annotation.y },
+        last: { x: annotation.x, y: annotation.y },
+        moved: false,
+        frames: snapshot?.annotations ?? [],
+        junctions: snapshot?.junctions ?? [],
+        positions: { ...positionsRef.current },
+        origins: {
+          ...Object.fromEntries(
+            selectedNodes
+              .filter((id) => positionsRef.current[id])
+              .map((id) => [id, positionsRef.current[id]!]),
+          ),
+          ...dotOrigins,
+          ...textOrigins,
+        },
+        junctionIds: groupDots,
+      };
+    } else if (annotation) {
+      setSelectedAnnotationId(annotation.id);
+      const allPts = framePoints(
+        positionsRef.current,
+        annotationsRef.current,
+        junctionsRef.current,
+      );
+      const memberPositions: Record<string, GraphPoint> = Object.fromEntries(
+        frameMemberIds(annotation, annotationsRef.current).flatMap((id) =>
+          allPts[id] ? [[id, { x: allPts[id]!.x, y: allPts[id]!.y }]] : [],
+        ),
+      );
+      gestureRef.current = {
+        kind: "annotation",
+        editLabel: Boolean(target.closest("[data-annotation-label]")),
+        pointer: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        origin: annotation,
+        last: annotation,
+        moved: false,
+        resize: Boolean(annotationEl?.hasAttribute("data-annotation-resize")),
+        members: memberPositions,
+        frames: snapshot?.annotations ?? [],
+        junctions: snapshot?.junctions ?? [],
+      };
+    } else if (nodeId && positionsRef.current[nodeId]) {
+      const movingIds = selectedNodes.includes(nodeId) ? selectedNodes : [nodeId];
+      if (!selectedNodes.includes(nodeId)) setSelectedNodes([nodeId]);
+      gestureRef.current = {
+        kind: "node",
+        pointer: event.pointerId,
+        id: nodeId,
+        x: event.clientX,
+        y: event.clientY,
+        origin: positionsRef.current[nodeId]!,
+        last: positionsRef.current[nodeId]!,
+        moved: false,
+        frames: snapshot?.annotations ?? [],
+        junctions: snapshot?.junctions ?? [],
+        positions: { ...positionsRef.current },
+        origins: {
+          ...Object.fromEntries(
+            movingIds
+              .filter((id) => positionsRef.current[id])
+              .map((id) => [id, positionsRef.current[id]!]),
+          ),
+          ...dotOrigins,
+          ...textOrigins,
+        },
+        junctionIds: groupDots,
+      };
+    } else {
+      // Empty canvas (including frame interior!): mouse left-drag box selects, touch 1-finger pans!
+      const isMouse = !event.pointerType || event.pointerType === "mouse";
+      if (isMouse) {
+        gestureRef.current = {
+          kind: "box",
+          pointer: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          origin: toGraph(event.clientX, event.clientY),
+          before: selectedNodes,
+          beforeDots: selectedJunctions,
+          beforeTexts: selectedTexts,
+          mode:
+            event.ctrlKey || event.metaKey
+              ? "subtract"
+              : event.shiftKey
+                ? "add"
+                : "replace",
+          moved: false,
+        };
+      } else {
+        gestureRef.current = {
+          kind: "pan",
+          pointer: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          view: viewportRef.current,
+          moved: false,
+        };
+      }
+    }
+
+    if (event.pointerType !== "touch") {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    }
+  };
+
+  const handleCanvasPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (pointersRef.current.has(event.pointerId)) {
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    const g = gestureRef.current;
+    if (!g) return;
+
+    if (g.kind === "pinch") {
+      const [a, b] = [...pointersRef.current.values()];
+      if (!a || !b) return;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const nextScale = clampZoom((g.view.scale * Math.hypot(a.x - b.x, a.y - b.y)) / g.distance);
+      const mid = {
+        x: (a.x + b.x) / 2 - (rect?.left ?? 0),
+        y: (a.y + b.y) / 2 - (rect?.top ?? 0),
+      };
+      const start = { x: g.mid.x - (rect?.left ?? 0), y: g.mid.y - (rect?.top ?? 0) };
+      setViewport({
+        scale: nextScale,
+        x: mid.x - ((start.x - g.view.x) * nextScale) / g.view.scale,
+        y: mid.y - ((start.y - g.view.y) * nextScale) / g.view.scale,
       });
       return;
     }
-    if (!panState.current.active) return;
-    setViewport((prev) => ({
-      ...prev,
-      x: panState.current.originX + (event.clientX - panState.current.startX),
-      y: panState.current.originY + (event.clientY - panState.current.startY),
-    }));
-  };
 
-  const handleCanvasPointerUp = () => {
-    if (marquee) {
-      const minX = Math.min(marquee.startX, marquee.curX);
-      const maxX = Math.max(marquee.startX, marquee.curX);
-      const minY = Math.min(marquee.startY, marquee.curY);
-      const maxY = Math.max(marquee.startY, marquee.curY);
-      const picked = new Set<string>();
-      for (const [id, pos] of resolvedPositions) {
-        if (pos.x + CARD_W >= minX && pos.x <= maxX && pos.y + CARD_H >= minY && pos.y <= maxY) {
-          picked.add(id);
-        }
-      }
-      setSelectedNodeIds(picked);
-      setMarquee(null);
+    if (g.pointer !== event.pointerId) return;
+
+    if (g.kind === "pan") {
+      if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) >= 4) g.moved = true;
+      setViewport({
+        ...g.view,
+        x: g.view.x + event.clientX - g.x,
+        y: g.view.y + event.clientY - g.y,
+      });
       return;
     }
-    panState.current.active = false;
-    if (wiringFrom?.detachChild) {
-      void nodeGraphApi.disconnectEdge(wiringFrom.detachChild, selectedWorkspaceId).then(setSnapshot).catch(e => setError(String(e)));
+
+    if (g.kind === "box") {
+      if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) < 5) return;
+      if (!g.moved) setSelectedAnnotationId(null);
+      g.moved = true;
+      const end = toGraph(event.clientX, event.clientY);
+      const rect: SelectionRect = {
+        x: Math.min(g.origin.x, end.x),
+        y: Math.min(g.origin.y, end.y),
+        width: Math.abs(end.x - g.origin.x),
+        height: Math.abs(end.y - g.origin.y),
+      };
+      setSelectionRect(rect);
+
+      const hits = Object.keys(positionsRef.current).filter((id) => {
+        const p = positionsRef.current[id]!;
+        return (
+          p.x <= rect.x + rect.width &&
+          p.x + CARD_W >= rect.x &&
+          p.y <= rect.y + rect.height &&
+          p.y + CARD_H >= rect.y
+        );
+      });
+      const texts = annotationsRef.current
+        .filter(
+          (a) =>
+            a.kind === "text" &&
+            a.x <= rect.x + rect.width &&
+            a.x + a.width >= rect.x &&
+            a.y <= rect.y + rect.height &&
+            a.y + a.height >= rect.y,
+        )
+        .map((a) => a.id);
+      const dots = junctionsRef.current
+        .filter(
+          (j) =>
+            j.x + 8 >= rect.x &&
+            j.x - 8 <= rect.x + rect.width &&
+            j.y + 8 >= rect.y &&
+            j.y - 8 <= rect.y + rect.height,
+        )
+        .map((j) => j.id);
+
+      boxSelectionRef.current = true;
+      setSelectedNodes(
+        g.mode === "replace"
+          ? hits
+          : g.mode === "add"
+            ? [...new Set([...g.before, ...hits])]
+            : g.before.filter((id) => !hits.includes(id)),
+      );
+      setSelectedTexts(
+        g.mode === "replace"
+          ? texts
+          : g.mode === "add"
+            ? [...new Set([...g.beforeTexts, ...texts])]
+            : g.beforeTexts.filter((id) => !texts.includes(id)),
+      );
+      setSelectedJunctions(
+        g.mode === "replace"
+          ? dots
+          : g.mode === "add"
+            ? [...new Set([...g.beforeDots, ...dots])]
+            : g.beforeDots.filter((id) => !dots.includes(id)),
+      );
+      return;
     }
-    setWiringFrom(null);
+
+    if (g.kind === "link") {
+      const to = toGraph(event.clientX, event.clientY);
+      const hit = portAt(to, "input");
+      setLinkPreview({
+        fixed: g.from,
+        direction: "child",
+        to,
+        target: hit && hit !== g.from ? hit : null,
+      });
+      return;
+    }
+
+    if (g.kind === "input") {
+      if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) < 6) return;
+      g.moved = true;
+      const to = toGraph(event.clientX, event.clientY);
+      if (g.edge) {
+        const hit = portAt(to, "input");
+        setLinkPreview({
+          fixed: g.edge.owner,
+          direction: "child",
+          movingChild: g.child,
+          to,
+          target: hit && hit !== g.edge.owner ? hit : null,
+        });
+      } else {
+        const hit = portAt(to, "output");
+        setLinkPreview({
+          fixed: g.child,
+          direction: "owner",
+          to,
+          target: hit && hit !== g.child ? hit : null,
+        });
+      }
+      return;
+    }
+
+    if (g.kind === "junction-move") {
+      const dx = event.clientX - g.x;
+      const dy = event.clientY - g.y;
+      if (!g.moved && Math.hypot(dx, dy) < 6) return;
+      g.moved = true;
+      const k = viewportRef.current.scale;
+      g.last = snapPoint({ x: g.origin.x + dx / k, y: g.origin.y + dy / k }, gridRef.current);
+      setJunctionDrafts((old) => ({ ...old, [g.id]: g.last }));
+      try {
+        const nextJunctions = g.junctions.map((j) =>
+          j.id === g.id ? { ...j, x: g.last.x, y: g.last.y } : j,
+        );
+        const fitted = placeInFrame(
+          g.frames,
+          `junction:${g.id}`,
+          framePoints(positionsRef.current, g.frames, nextJunctions),
+        );
+        setAnnotationDrafts(Object.fromEntries(fitted.map((a) => [a.id, a])));
+      } catch {
+        // Report bounds error on drop.
+      }
+      return;
+    }
+
+    if (g.kind === "annotation") {
+      const k = viewportRef.current.scale;
+      const dx = (event.clientX - g.x) / k;
+      const dy = (event.clientY - g.y) / k;
+      if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) < 6) return;
+      g.moved = true;
+      const snappedDelta = snapPoint({ x: dx, y: dy }, gridRef.current);
+      g.last = g.resize
+        ? {
+            ...g.origin,
+            width: Math.max(180, Math.min(8000, Math.round(g.origin.width + snappedDelta.x))),
+            height: Math.max(100, Math.min(8000, Math.round(g.origin.height + snappedDelta.y))),
+          }
+        : {
+            ...g.origin,
+            x: g.origin.x + snappedDelta.x,
+            y: g.origin.y + snappedDelta.y,
+          };
+      setAnnotationDrafts((old) => ({ ...old, [g.origin.id]: g.last }));
+      try {
+        if (g.origin.kind === "frame" && !g.resize) {
+          const visual = translateFrame(
+            g.origin,
+            g.frames,
+            { ...positionsRef.current, ...g.members },
+            g.junctions,
+            { x: g.last.x - g.origin.x, y: g.last.y - g.origin.y },
+            toGraph(event.clientX, event.clientY),
+          );
+          setPositionOverrides((old) => ({ ...old, ...visual.positions }));
+          setAnnotationDrafts(Object.fromEntries(visual.annotations.map((a) => [a.id, a])));
+          setJunctionDrafts(
+            Object.fromEntries(visual.junctions.map((j) => [j.id, { x: j.x, y: j.y }])),
+          );
+        } else if (g.origin.kind === "text") {
+          const changed = g.frames.map((a) => (a.id === g.last.id ? g.last : a));
+          const fitted = placeInFrame(
+            changed,
+            `text:${g.last.id}`,
+            framePoints(positionsRef.current, changed, g.junctions),
+          );
+          setAnnotationDrafts(Object.fromEntries(fitted.map((a) => [a.id, a])));
+        }
+      } catch {
+        // Final drop reports bounds errors.
+      }
+      return;
+    }
+
+    // Node (or box-selected group) drag with live frame fitting!
+    const dx = event.clientX - g.x;
+    const dy = event.clientY - g.y;
+    if (!g.moved && Math.hypot(dx, dy) < 6) return;
+    g.moved = true;
+    const k = viewportRef.current.scale;
+    const nextLast = snapPoint({ x: g.origin.x + dx / k, y: g.origin.y + dy / k }, gridRef.current);
+    g.last = nextLast;
+    const deltaX = nextLast.x - g.origin.x;
+    const deltaY = nextLast.y - g.origin.y;
+    const moved: Record<string, GraphPoint> = Object.fromEntries(
+      Object.entries(g.origins).map(([id, p]) => [id, { x: p.x + deltaX, y: p.y + deltaY }]),
+    );
+    const realMoved = Object.fromEntries(
+      Object.entries(moved).filter(([id]) => !id.startsWith("junction:") && !id.startsWith("text:")),
+    );
+    setPositionOverrides((old) => ({ ...old, ...realMoved }));
+    try {
+      const visual = buildMovedSelection(g, moved);
+      if (g.junctionIds.length > 0) {
+        setJunctionDrafts(
+          Object.fromEntries(
+            visual.junctions
+              .filter((j) => g.junctionIds.includes(j.id))
+              .map((j) => [j.id, { x: j.x, y: j.y }]),
+          ),
+        );
+      }
+      setAnnotationDrafts(
+        Object.fromEntries(
+          visual.annotations
+            .filter((a, i) => JSON.stringify(a) !== JSON.stringify(g.frames[i]))
+            .map((a) => [a.id, a]),
+        ),
+      );
+    } catch {
+      // Final drop reports bounds errors.
+    }
   };
 
-  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+  const handleCanvasPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(event.pointerId);
+    const g = gestureRef.current;
+    if (event.pointerType !== "touch" && event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (!g) return;
+    if (g.kind === "pinch") {
+      if (pointersRef.current.size < 2) gestureRef.current = null;
+      return;
+    }
+    if (g.pointer !== event.pointerId) return;
+    gestureRef.current = null;
+    const cancelled = event.type === "pointercancel";
+
+    if (g.kind === "box") {
+      setSelectionRect(null);
+      if (cancelled) {
+        setSelectedNodes([...g.before]);
+        setSelectedJunctions([...g.beforeDots]);
+        setSelectedTexts([...g.beforeTexts]);
+      }
+      return;
+    }
+
+    if (g.kind === "pan") return;
+
+    if (g.kind === "junction-move") {
+      const clear = () => {
+        setJunctionDrafts({});
+        setAnnotationDrafts({});
+      };
+      if (g.moved && !cancelled) {
+        const before = captureVisualSnapshot();
+        const nextJunctions = g.junctions.map((j) =>
+          j.id === g.id ? { ...j, x: g.last.x, y: g.last.y } : j,
+        );
+        try {
+          const fitted = placeInFrame(
+            g.frames,
+            `junction:${g.id}`,
+            framePoints(positionsRef.current, g.frames, nextJunctions),
+          );
+          void commitVisual(before, {
+            annotations: fitted,
+            junctions: nextJunctions,
+          }).finally(clear);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+          clear();
+        }
+      } else {
+        clear();
+      }
+      return;
+    }
+
+    if (g.kind === "annotation") {
+      const clear = () => {
+        setAnnotationDrafts({});
+        setJunctionDrafts({});
+        setPositionOverrides((old) =>
+          Object.fromEntries(Object.entries(old).filter(([id]) => !(id in g.members))),
+        );
+      };
+      if (g.moved && !cancelled) {
+        const before = captureVisualSnapshot();
+        try {
+          if (g.origin.kind === "frame" && !g.resize) {
+            const visual = translateFrame(
+              g.origin,
+              g.frames,
+              { ...positionsRef.current, ...g.members },
+              g.junctions,
+              { x: g.last.x - g.origin.x, y: g.last.y - g.origin.y },
+              toGraph(event.clientX, event.clientY),
+            );
+            void commitVisual(before, visual).finally(clear);
+          } else {
+            const changed = g.frames.map((a) => (a.id === g.last.id ? g.last : a));
+            const fitted =
+              g.origin.kind === "text"
+                ? placeInFrame(
+                    changed,
+                    `text:${g.last.id}`,
+                    framePoints(positionsRef.current, changed, g.junctions),
+                  )
+                : fitFrames(changed, framePoints(positionsRef.current, changed, g.junctions));
+            void commitVisual(before, { annotations: fitted }).finally(clear);
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Could not fit frame");
+          clear();
+        }
+      } else {
+        clear();
+        if (!cancelled && g.editLabel) {
+          setEditingAnnotation({ before: g.origin, value: g.origin });
+        }
+      }
+      return;
+    }
+
+    if (g.kind === "node") {
+      const clear = () => {
+        setAnnotationDrafts({});
+        setJunctionDrafts({});
+        setPositionOverrides((old) =>
+          Object.fromEntries(Object.entries(old).filter(([id]) => !(id in g.origins))),
+        );
+      };
+      if (cancelled) {
+        clear();
+        return;
+      }
+      if (g.moved) {
+        if (g.last.x === g.origin.x && g.last.y === g.origin.y) {
+          clear();
+          return;
+        }
+        const deltaX = g.last.x - g.origin.x;
+        const deltaY = g.last.y - g.origin.y;
+        const moved: Record<string, GraphPoint> = Object.fromEntries(
+          Object.entries(g.origins).map(([id, p]) => [id, { x: p.x + deltaX, y: p.y + deltaY }]),
+        );
+        const before = captureVisualSnapshot();
+        try {
+          const visual = buildMovedSelection(g, moved);
+          void commitVisual(before, {
+            positions: visual.positions,
+            annotations: visual.annotations,
+            ...(g.junctionIds.length > 0 ? { junctions: visual.junctions } : {}),
+          }).finally(clear);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Could not fit frame");
+          clear();
+        }
+        return;
+      }
+
+      // Click without moving -> select text or open chat thread!
+      clear();
+      if (g.id.startsWith("text:")) {
+        setSelectedAnnotationId(g.id.slice(5));
+        return;
+      }
+      if (g.id.startsWith("junction:")) return;
+      if (event.shiftKey) return;
+      const legacy = snapshot?.legacyMeta[g.id];
+      const linkedId = legacy?.threadId ?? g.id;
+      const liveShell = shellById.get(linkedId) ?? shellById.get(g.id);
+      if (liveShell) {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: liveShell.environmentId, threadId: liveShell.id },
+        });
+      } else if (legacy) {
+        setSelectedLegacyNode(legacy);
+      }
+      return;
+    }
+
+    if (g.kind === "link") {
+      setLinkPreview(null);
+      if (cancelled) return;
+      const target = portAt(toGraph(event.clientX, event.clientY), "input");
+      if (target && target !== g.from) {
+        void nodeGraphApi
+          .connectEdge(g.from, target, selectedWorkspaceId)
+          .then((next) => setSnapshot(next))
+          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+      }
+      return;
+    }
+
+    if (g.kind === "input") {
+      setLinkPreview(null);
+      if (cancelled || !g.moved) return;
+      const pt = toGraph(event.clientX, event.clientY);
+      if (g.edge) {
+        // Picked up an existing wire's input end: drop on another node to rewire, or empty space to unlink!
+        const hit = portAt(pt, "input");
+        if (hit && hit !== g.edge.owner && hit !== g.child) {
+          void nodeGraphApi
+            .disconnectEdge(g.child, selectedWorkspaceId)
+            .then(() => nodeGraphApi.connectEdge(g.edge!.owner, hit, selectedWorkspaceId))
+            .then((next) => setSnapshot(next))
+            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+        } else if (!hit) {
+          void nodeGraphApi
+            .disconnectEdge(g.child, selectedWorkspaceId)
+            .then((next) => setSnapshot(next))
+            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+        }
+      } else {
+        // Empty input dragged to an output port -> connect!
+        const owner = portAt(pt, "output");
+        if (owner && owner !== g.child) {
+          void nodeGraphApi
+            .connectEdge(owner, g.child, selectedWorkspaceId)
+            .then((next) => setSnapshot(next))
+            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+        }
+      }
+    }
+  };
+
+  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     event.preventDefault();
+    if (gestureRef.current?.kind === "box" || gestureRef.current?.kind === "node") return;
     const container = canvasRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
     const cx = event.clientX - rect.left;
     const cy = event.clientY - rect.top;
-    const zoomFactor = event.deltaY < 0 ? 1.09 : 0.91;
+    const zoomFactor = Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015));
     setViewport((prev) => {
-      const nextScale = Math.max(0.15, Math.min(2.2, prev.scale * zoomFactor));
+      const nextScale = clampZoom(prev.scale * zoomFactor);
       const worldX = (cx - prev.x) / prev.scale;
       const worldY = (cy - prev.y) / prev.scale;
       return {
@@ -454,245 +1518,96 @@ export function NodeGraphPage() {
     });
   };
 
-  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
-    if (event.touches.length === 2) {
-      const t0 = event.touches[0]!;
-      const t1 = event.touches[1]!;
-      panState.current.active = false;
-      pinchState.current = {
-        active: true,
-        dist: Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY),
-        scale: viewport.scale,
-        midX: (t0.clientX + t1.clientX) / 2,
-        midY: (t0.clientY + t1.clientY) / 2,
-        originX: viewport.x,
-        originY: viewport.y,
-      };
+  const handleAdjustAnnotation = (nextAnn: NodeAnnotation) => {
+    const beforeAnn = annotationsRef.current.find((a) => a.id === nextAnn.id);
+    if (!beforeAnn) return;
+    const before = captureVisualSnapshot();
+    const members = beforeAnn.kind === "frame" ? frameMemberIds(beforeAnn, before.annotations) : [];
+    try {
+      if (members.length > 0 && nextAnn.width === beforeAnn.width && nextAnn.height === beforeAnn.height) {
+        const delta = snapPoint(
+          { x: nextAnn.x - beforeAnn.x, y: nextAnn.y - beforeAnn.y },
+          gridRef.current,
+        );
+        const visual = translateFrame(
+          beforeAnn,
+          before.annotations,
+          framePoints(before.positions, before.annotations, before.junctions),
+          before.junctions,
+          delta,
+        );
+        void commitVisual(before, visual);
+      } else {
+        const snapped = snapPoint({ x: nextAnn.x, y: nextAnn.y }, gridRef.current);
+        const updated = before.annotations.map((a) =>
+          a.id === nextAnn.id ? { ...nextAnn, ...snapped } : a,
+        );
+        const fitted = fitFrames(updated, framePoints(before.positions, updated, before.junctions));
+        void commitVisual(before, { annotations: fitted });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not adjust frame");
     }
   };
 
-  const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
-    if (pinchState.current.active && event.touches.length === 2 && canvasRef.current) {
-      const t0 = event.touches[0]!;
-      const t1 = event.touches[1]!;
-      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-      const rect = canvasRef.current.getBoundingClientRect();
-      const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
-      const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
-      const nextScale = Math.max(
-        0.15,
-        Math.min(2.2, pinchState.current.scale * (dist / Math.max(1, pinchState.current.dist))),
+  const handleRemoveFromFrame = (memberId: string) => {
+    const before = captureVisualSnapshot();
+    try {
+      const nextAnnotations = placeInFrame(
+        before.annotations,
+        memberId,
+        framePoints(before.positions, before.annotations, before.junctions),
+        true,
       );
-      const startMidX = pinchState.current.midX - rect.left;
-      const startMidY = pinchState.current.midY - rect.top;
-      const worldX = (startMidX - pinchState.current.originX) / pinchState.current.scale;
-      const worldY = (startMidY - pinchState.current.originY) / pinchState.current.scale;
-      setViewport({
-        scale: nextScale,
-        x: midX - worldX * nextScale,
-        y: midY - worldY * nextScale,
+      void commitVisual(before, { annotations: nextAnnotations }).then(() => {
+        setOpenMenuNodeId(null);
       });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove from frame");
     }
   };
 
-  const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
-    if (event.touches.length < 2) pinchState.current.active = false;
-  };
-
-  const startDragNode = (nodeId: string, event: React.PointerEvent) => {
-    event.stopPropagation();
-    const dragIds =
-      selectedNodeIds.has(nodeId) && selectedNodeIds.size > 1
-        ? [...selectedNodeIds]
-        : [nodeId];
-    const startPositions = new Map<string, { x: number; y: number }>();
-    for (const id of dragIds) {
-      startPositions.set(id, resolvedPositions.get(id) ?? { x: 0, y: 0 });
-    }
-    const beforeSnapshot = captureCurrentPositions();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let moved = false;
-
-    const onMove = (moveEvent: PointerEvent) => {
-      const dx = (moveEvent.clientX - startX) / viewport.scale;
-      const dy = (moveEvent.clientY - startY) / viewport.scale;
-      if (!moved && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
-      if (!moved) {
-        moved = true;
-        pushUndoSnapshot(beforeSnapshot);
-      }
-      const updates: Record<string, { x: number; y: number }> = {};
-      for (const [id, origin] of startPositions) {
-        updates[id] = {
-          x: snapValue(origin.x + dx, snapEnabled),
-          y: snapValue(origin.y + dy, snapEnabled),
-        };
-      }
-      setLocalPositions((prev) => ({ ...prev, ...updates }));
-      scheduleLayoutSave(updates);
-    };
-
-    const onUp = (upEvent: PointerEvent) => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      if (!moved) {
-        if (upEvent.shiftKey) {
-          setSelectedNodeIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(nodeId)) next.delete(nodeId);
-            else next.add(nodeId);
-            return next;
-          });
-          return;
-        }
-        // Click -> open thread (or inspect legacy node)
-        const legacy = snapshot?.legacyMeta[nodeId];
-        const linkedId = legacy?.threadId ?? nodeId;
-        const liveShell = shellById.get(linkedId) ?? shellById.get(nodeId);
-        if (liveShell) {
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: { environmentId: liveShell.environmentId, threadId: liveShell.id },
-          });
-        } else if (legacy) {
-          setSelectedLegacyNode(legacy);
-        }
-      }
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
-  const startDragAnnotation = (ann: NodeAnnotation, event: React.PointerEvent) => {
-    event.stopPropagation();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const memberStarts = new Map<string, { x: number; y: number }>();
-    if (ann.kind === "frame") {
-      for (const [m, p] of resolvedPositions) {
-        if (p.x >= ann.x && p.y >= ann.y && p.x + CARD_W <= ann.x + ann.width && p.y + CARD_H <= ann.y + ann.height) memberStarts.set(m, p);
-      }
-    }
-    let lastAnn = ann;
-    const onMove = (moveEvent: PointerEvent) => {
-      const dx = (moveEvent.clientX - startX) / viewport.scale;
-      const dy = (moveEvent.clientY - startY) / viewport.scale;
-      const nx = snapValue(ann.x + dx, snapEnabled);
-      const ny = snapValue(ann.y + dy, snapEnabled);
-      const deltaX = nx - ann.x;
-      const deltaY = ny - ann.y;
-      lastAnn = { ...ann, x: nx, y: ny };
-      setSnapshot((prev) =>
-        prev
-          ? {
-              ...prev,
-              annotations: prev.annotations.map((item) => (item.id === ann.id ? lastAnn : item)),
-            }
-          : prev,
+  const handleSaveAnnotationEditor = async (value: NodeAnnotation, beforeAnn: NodeAnnotation | null) => {
+    const before = captureVisualSnapshot();
+    const base = before.annotations.filter((a) => a.id !== value.id);
+    let nextList = [...base, value];
+    try {
+      nextList = placeInFrame(
+        nextList,
+        `${value.kind}:${value.id}`,
+        framePoints(before.positions, nextList, before.junctions),
       );
-      if (memberStarts.size > 0) {
-        const updates: Record<string, { x: number; y: number }> = {};
-        for (const [id, p] of memberStarts) {
-          updates[id] = { x: p.x + deltaX, y: p.y + deltaY };
-        }
-        setLocalPositions((prev) => ({ ...prev, ...updates }));
-        scheduleLayoutSave(updates);
-      }
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      if (lastAnn.x !== ann.x || lastAnn.y !== ann.y) {
-        void nodeGraphApi
-          .upsertAnnotation(lastAnn, selectedWorkspaceId)
-          .then((next) => setSnapshot(next))
-          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-      }
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
-  const startResizeAnnotation = (ann: NodeAnnotation, event: React.PointerEvent) => {
-    event.stopPropagation();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let lastAnn = ann;
-    const onMove = (moveEvent: PointerEvent) => {
-      const dw = (moveEvent.clientX - startX) / viewport.scale;
-      const dh = (moveEvent.clientY - startY) / viewport.scale;
-      lastAnn = {
-        ...ann,
-        width: Math.max(160, snapValue(ann.width + dw, snapEnabled)),
-        height: Math.max(96, snapValue(ann.height + dh, snapEnabled)),
-      };
-      setSnapshot((prev) =>
-        prev
-          ? {
-              ...prev,
-              annotations: prev.annotations.map((item) => (item.id === ann.id ? lastAnn : item)),
-            }
-          : prev,
-      );
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      void nodeGraphApi
-        .upsertAnnotation(lastAnn, selectedWorkspaceId)
-        .then((next) => setSnapshot(next))
-        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
-  const startDragJunction = (j: NodeJunction, event: React.PointerEvent) => {
-    event.stopPropagation();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let last = j;
-    const onMove = (moveEvent: PointerEvent) => {
-      const dx = (moveEvent.clientX - startX) / viewport.scale;
-      const dy = (moveEvent.clientY - startY) / viewport.scale;
-      last = {
-        ...j,
-        x: snapValue(j.x + dx, snapEnabled),
-        y: snapValue(j.y + dy, snapEnabled),
-      };
-      setSnapshot((prev) =>
-        prev
-          ? { ...prev, junctions: prev.junctions.map((item) => (item.id === j.id ? last : item)) }
-          : prev,
-      );
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      if (last.x !== j.x || last.y !== j.y) {
-        void nodeGraphApi
-          .upsertJunction(last, selectedWorkspaceId)
-          .then((next) => setSnapshot(next))
-          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-      }
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
-  const handleDropWireOnNode = (targetNodeId: string) => {
-    if (!wiringFrom || wiringFrom.detachChild || wiringFrom.ownerId === targetNodeId) {
-      setWiringFrom(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not fit frame");
       return;
     }
-    const owner = wiringFrom.ownerId;
-    setWiringFrom(null);
-    void nodeGraphApi
-      .connectEdge(owner, targetNodeId, selectedWorkspaceId)
-      .then((next) => setSnapshot(next))
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    const saved = await commitVisual(before, { annotations: nextList });
+    if (saved) {
+      setEditingAnnotation(null);
+      setSelectedAnnotationId(value.id);
+      if (!beforeAnn && value.kind === "frame") {
+        setSelectedNodes([]);
+        setSelectedTexts([]);
+        setSelectedJunctions([]);
+      }
+    }
+  };
+
+  const handleDeleteAnnotation = async (ann: NodeAnnotation) => {
+    const before = captureVisualSnapshot();
+    const without = before.annotations
+      .filter((a) => a.id !== ann.id)
+      .map((a) =>
+        a.kind === "frame" && a.members
+          ? { ...a, members: a.members.filter((m) => m !== `${ann.kind}:${ann.id}`) }
+          : a,
+      );
+    const fitted = fitFrames(without, framePoints(before.positions, without, before.junctions));
+    const saved = await commitVisual(before, { annotations: fitted });
+    if (saved) {
+      setSelectedAnnotationId(null);
+      setEditingAnnotation(null);
+    }
   };
 
   const handleImportHapi = async () => {
@@ -701,7 +1616,7 @@ export function NodeGraphPage() {
       const res = await nodeGraphApi.importHapi();
       setSnapshot(res.snapshot);
       setSelectedWorkspaceId(res.snapshot.workspaceId);
-      setLocalPositions({});
+      setPositionOverrides({});
       hasFittedInitial.current = false;
       const g = res.result;
       const m = res.migration;
@@ -717,120 +1632,64 @@ export function NodeGraphPage() {
     }
   };
 
-  const captureCurrentPositions = useCallback((): Record<string, { x: number; y: number }> => {
-    const out: Record<string, { x: number; y: number }> = {};
-    for (const [id, pos] of resolvedPositions) {
-      out[id] = { x: pos.x, y: pos.y };
-    }
-    return out;
-  }, [resolvedPositions]);
-
-  const pushUndoSnapshot = useCallback(
-    (positions: Record<string, { x: number; y: number }>) => {
-      setUndoStack((prev) => [...prev.slice(-24), positions]);
-      setRedoStack([]);
-    },
-    [],
-  );
-
-  const handleUndo = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const target = prev[prev.length - 1]!;
-      const current = captureCurrentPositions();
-      setRedoStack((r) => [...r.slice(-24), current]);
-      setLocalPositions(target);
-      void nodeGraphApi
-        .setLayout(target, selectedWorkspaceId)
-        .then((next) => setSnapshot(next))
-        .catch(() => {});
-      return prev.slice(0, -1);
-    });
-  }, [captureCurrentPositions, selectedWorkspaceId]);
-
-  const handleRedo = useCallback(() => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const target = prev[prev.length - 1]!;
-      const current = captureCurrentPositions();
-      setUndoStack((u) => [...u.slice(-24), current]);
-      setLocalPositions(target);
-      void nodeGraphApi
-        .setLayout(target, selectedWorkspaceId)
-        .then((next) => setSnapshot(next))
-        .catch(() => {});
-      return prev.slice(0, -1);
-    });
-  }, [captureCurrentPositions, selectedWorkspaceId]);
-
   const handleAutoLayout = async () => {
-    pushUndoSnapshot(captureCurrentPositions());
+    const before = captureVisualSnapshot();
+    pushUndo(before);
     try {
       const next = await nodeGraphApi.autoLayout(selectedWorkspaceId);
       setSnapshot(next);
-      setLocalPositions({});
+      setPositionOverrides({});
       window.setTimeout(() => fitView(), 50);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  // Keyboard shortcuts: Ctrl+Z / Ctrl+Shift+Z for layout undo/redo
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      event.preventDefault();
-      if (event.shiftKey) handleRedo();
-      else handleUndo();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [handleRedo, handleUndo]);
-
-  const centerWorldPos = useCallback(() => {
+  const centerWorldPos = useCallback((): GraphPoint => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return { x: 100, y: 100 };
-    return {
-      x: snapValue((rect.width / 2 - viewport.x) / viewport.scale - CARD_W / 2, snapEnabled),
-      y: snapValue((rect.height / 2 - viewport.y) / viewport.scale - CARD_H / 2, snapEnabled),
-    };
-  }, [snapEnabled, viewport]);
+    return snapPoint(
+      {
+        x: (rect.width / 2 - viewport.x) / viewport.scale - CARD_W / 2,
+        y: (rect.height / 2 - viewport.y) / viewport.scale - CARD_H / 2,
+      },
+      gridRef.current,
+    );
+  }, [viewport]);
 
   const handleAddAnnotation = (kind: "frame" | "text") => {
     const pos = centerWorldPos();
-    const members = kind === "frame" ? [...selectedNodeIds].flatMap(id => {
-      const point = resolvedPositions.get(id);
-      return point ? [{id, ...point}] : [];
-    }) : [];
-    const left = members.length ? Math.min(...members.map(p => p.x)) - 20 : pos.x;
-    const top = members.length ? Math.min(...members.map(p => p.y)) - 44 : pos.y;
-    const next: NodeAnnotation = {
+    const memberIds: string[] =
+      kind === "frame"
+        ? [
+            ...selectedNodes,
+            ...selectedTexts.map((id) => `text:${id}`),
+            ...selectedJunctions.map((id) => `junction:${id}`),
+          ]
+        : [];
+    const base: NodeAnnotation = {
       id: crypto.randomUUID(),
       kind,
-      text: kind === "frame" ? "Group" : "Note",
+      text: kind === "frame" ? "Frame" : "",
       color: kind === "frame" ? "blue" : "amber",
-      x: left,
-      y: top,
-      width: members.length ? Math.max(...members.map(p => p.x)) + CARD_W + 20 - left : kind === "frame" ? 360 : 240,
-      height: members.length ? Math.max(...members.map(p => p.y)) + CARD_H + 20 - top : kind === "frame" ? 240 : 120,
-      ...(kind === "frame" ? { members: members.map(p => p.id) } : {}),
+      x: pos.x,
+      y: pos.y,
+      width: kind === "frame" ? 480 : 280,
+      height: kind === "frame" ? 320 : 180,
+      ...(kind === "frame" ? { members: memberIds } : {}),
     };
+    const next =
+      kind === "frame" && memberIds.length > 0
+        ? fitNodeFrame(base, framePoints(positionsRef.current, annotationsRef.current, junctionsRef.current))
+        : base;
     setAddPanelOpen(false);
-    void nodeGraphApi
-      .upsertAnnotation(next, selectedWorkspaceId)
-      .then((s) => {
-        setSnapshot(s);
-        setEditingAnnotation(next);
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    setEditingAnnotation({ before: null, value: next });
   };
 
   const handleAddJunction = () => {
     const pos = centerWorldPos();
     const next: NodeJunction = {
-      id: crypto.randomUUID(),
+      id: `j-${crypto.randomUUID()}`,
       x: pos.x + CARD_W / 2,
       y: pos.y + CARD_H / 2,
       owner: null,
@@ -865,22 +1724,15 @@ export function NodeGraphPage() {
       .slice(0, 40);
   }, [addSearch, existingNodeIds, projectNameById, shells]);
 
-  const ownerByChild = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const e of snapshot?.edges ?? []) map.set(e.child, e.owner);
-    return map;
-  }, [snapshot]);
-
   const activeWorkspace = snapshot?.workspaces.find((w) => w.id === snapshot.workspaceId) ?? null;
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[200] flex flex-col bg-background text-foreground"
-      role="dialog"
-      aria-label="Node Graph"
-    >
+    <div className="fixed inset-0 z-[200] flex flex-col bg-background text-foreground">
       {/* Top Bar */}
-      <header className="flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-background/95 px-3 py-1.5 backdrop-blur">
+      <header
+        data-graph-ui
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-background/95 px-3 py-2 backdrop-blur"
+      >
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex items-center gap-1.5 font-semibold text-sm">
             <NetworkIcon className="size-4 text-primary" />
@@ -900,7 +1752,9 @@ export function NodeGraphPage() {
                     .then((next) => {
                       setSnapshot(next);
                       setSelectedWorkspaceId(next.workspaceId);
-                      setLocalPositions({});
+                      setPositionOverrides({});
+                      setAnnotationDrafts({});
+                      setJunctionDrafts({});
                     })
                     .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                 }}
@@ -917,7 +1771,10 @@ export function NodeGraphPage() {
                 type="button"
                 title="Save copy as new workspace"
                 onClick={() => {
-                  const name = window.prompt("New workspace name:", `${activeWorkspace?.name ?? "Workspace"} copy`);
+                  const name = window.prompt(
+                    "New workspace name:",
+                    `${activeWorkspace?.name ?? "Workspace"} copy`,
+                  );
                   if (!name?.trim()) return;
                   void nodeGraphApi
                     .createWorkspace(name.trim(), snapshot.workspaceId)
@@ -938,6 +1795,11 @@ export function NodeGraphPage() {
           <span className="hidden text-xs text-muted-foreground sm:inline">
             {snapshot ? `${snapshot.nodes.length} nodes` : ""}
           </span>
+          {selectedNodes.length > 1 ? (
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
+              {selectedNodes.length} selected
+            </span>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -950,26 +1812,72 @@ export function NodeGraphPage() {
             <span>Add</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSnapEnabled((v) => !v)}
-            title={snapEnabled ? "Grid snap on" : "Grid snap off"}
-            className={cn(
-              "inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs",
-              snapEnabled
-                ? "border-primary/40 bg-primary/10 text-foreground"
-                : "border-border/70 text-muted-foreground hover:bg-accent",
-            )}
-          >
-            <GridIcon className="size-3.5" />
-          </button>
+          {/* Grid settings button & popover (Snap, Show, Cell Size) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setGridMenuOpen((v) => !v)}
+              title={`Grid (${grid.size}px, snap ${grid.enabled ? "on" : "off"})`}
+              className={cn(
+                "inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs",
+                grid.enabled
+                  ? "border-primary/40 bg-primary/10 text-foreground"
+                  : "border-border/70 text-muted-foreground hover:bg-accent",
+              )}
+            >
+              <GridIcon className="size-3.5" />
+            </button>
+            {gridMenuOpen ? (
+              <div
+                data-graph-ui
+                className="absolute top-10 right-0 z-50 w-56 space-y-2 rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-2xl"
+              >
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={grid.enabled}
+                    onChange={(e) => setGrid({ ...grid, enabled: e.target.checked })}
+                  />
+                  <span>Snap to grid</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={grid.visible}
+                    onChange={(e) => setGrid({ ...grid, visible: e.target.checked })}
+                  />
+                  <span>Show grid</span>
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span>Grid size</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={200}
+                    value={gridSizeDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setGridSizeDraft(raw);
+                      const n = Number(raw);
+                      if (raw && n >= 4 && n <= 200) setGrid({ ...grid, size: n });
+                    }}
+                    onBlur={() => {
+                      const n = Math.max(4, Math.min(200, Number(gridSizeDraft) || DEFAULT_NODE_GRID_SIZE));
+                      setGrid({ ...grid, size: n });
+                    }}
+                    className="w-16 rounded border border-border bg-background px-2 py-1 text-xs"
+                  />
+                </label>
+              </div>
+            ) : null}
+          </div>
 
           <div className="hidden items-center rounded-md border border-border/70 sm:inline-flex">
             <button
               type="button"
               aria-label="Zoom out"
               onClick={() =>
-                setViewport((p) => ({ ...p, scale: Math.max(0.15, p.scale * 0.85) }))
+                setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 0.85) }))
               }
               className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -982,7 +1890,7 @@ export function NodeGraphPage() {
               type="button"
               aria-label="Zoom in"
               onClick={() =>
-                setViewport((p) => ({ ...p, scale: Math.min(2.2, p.scale * 1.15) }))
+                setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 1.15) }))
               }
               className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -1013,7 +1921,7 @@ export function NodeGraphPage() {
               type="button"
               onClick={handleUndo}
               disabled={undoStack.length === 0}
-              title="Undo layout (Ctrl+Z)"
+              title="Undo (Ctrl+Z)"
               className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
             >
               <Undo2Icon className="size-3.5" />
@@ -1022,7 +1930,7 @@ export function NodeGraphPage() {
               type="button"
               onClick={handleRedo}
               disabled={redoStack.length === 0}
-              title="Redo layout (Ctrl+Shift+Z)"
+              title="Redo (Ctrl+Shift+Z)"
               className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
             >
               <Redo2Icon className="size-3.5" />
@@ -1033,7 +1941,7 @@ export function NodeGraphPage() {
             <button
               type="button"
               onClick={() => void handleImportHapi()}
-              title="Import workspaces, frames, and node positions from ~/.hapi/hapi.db"
+              title="Sync workspaces, frames, and node positions from ~/.hapi/hapi.db"
               className="inline-flex h-8 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <DownloadIcon className="size-3.5" />
@@ -1062,73 +1970,69 @@ export function NodeGraphPage() {
         </div>
       </header>
 
+      {/* Banners */}
       {error ? (
-        <div className="flex items-center justify-between border-b border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-400">
+        <div
+          data-graph-ui
+          className="flex items-center justify-between border-b border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-400"
+        >
           <span>{error}</span>
           <button type="button" onClick={() => setError(null)} className="underline">
             Dismiss
           </button>
         </div>
       ) : null}
-
       {statusNotice ? (
-        <div className="border-b border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-300">
+        <div
+          data-graph-ui
+          className="border-b border-primary/30 bg-primary/10 px-3 py-1.5 text-xs text-primary"
+        >
           {statusNotice}
         </div>
       ) : null}
 
-      {/* Main Canvas */}
+      {/* Interactive Infinite Canvas */}
       <div
         ref={canvasRef}
-        data-graph-backdrop="true"
-        onPointerDownCapture={(e) => { if (e.button === 1) handleCanvasPointerDown(e); }}
+        tabIndex={0}
         onPointerDown={handleCanvasPointerDown}
-        onPointerCancel={() => { panState.current.active = false; setMarquee(null); setWiringFrom(null); }}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerUp}
         onWheel={handleWheel}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className="relative min-h-0 flex-1 overflow-hidden touch-none select-none bg-[#0a0d12]"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle, rgba(148,163,184,0.18) 1px, transparent 1px)",
-          backgroundSize: `${GRID_STEP * viewport.scale}px ${GRID_STEP * viewport.scale}px`,
-          backgroundPosition: `${viewport.x}px ${viewport.y}px`,
-        }}
+        onContextMenu={(e) => e.preventDefault()}
+        className="relative min-h-0 flex-1 overflow-hidden touch-none select-none bg-[#0a0d12] outline-none"
+        style={
+          grid.visible
+            ? {
+                backgroundImage:
+                  "radial-gradient(circle, rgba(148,163,184,0.22) 1px, transparent 1px)",
+                backgroundSize: `${grid.size * viewport.scale}px ${grid.size * viewport.scale}px`,
+                backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+              }
+            : undefined
+        }
       >
         <div
-          data-graph-backdrop="true" className="absolute top-0 left-0 origin-top-left"
           style={{
             transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
+            transformOrigin: "0 0",
           }}
+          className="absolute top-0 left-0 origin-top-left"
         >
-          {/* SVG Edges Layer */}
+          {/* SVG Edges & Live Wiring Layer */}
           <svg
-            className="pointer-events-none absolute top-0 left-0 overflow-visible"
             width={1}
             height={1}
+            className="pointer-events-none absolute top-0 left-0 overflow-visible"
+            style={{ zIndex: 1 }}
           >
-            <defs>
-              <marker
-                id="foreman-edge-arrow"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="rgba(96, 165, 250, 0.75)" />
-              </marker>
-            </defs>
-
-            {(snapshot?.edges ?? []).map((edge) => {
-              const from = resolvedPositions.get(edge.owner);
-              const to = resolvedPositions.get(edge.child);
-              if (!from || !to || wiringFrom?.detachChild === edge.child) return null;
-              const path = computeBezierPath(
+            {edges.map((edge) => {
+              if (linkPreview?.movingChild === edge.child) return null;
+              const from = positions[edge.owner];
+              const to = positions[edge.child];
+              if (!from || !to) return null;
+              const d = computeBezierPath(
                 from.x + CARD_W / 2,
                 from.y + CARD_H,
                 to.x + CARD_W / 2,
@@ -1137,217 +2041,182 @@ export function NodeGraphPage() {
               return (
                 <path
                   key={`${edge.owner}->${edge.child}`}
-                  d={path}
+                  d={d}
                   fill="none"
-                  stroke="rgba(96, 165, 250, 0.65)"
+                  stroke="rgba(96, 165, 250, 0.72)"
                   strokeWidth={2}
-                  markerEnd="url(#foreman-edge-arrow)"
                 />
               );
             })}
-
-            {wiringFrom ? (() => {
-              const from = resolvedPositions.get(wiringFrom.ownerId);
-              if (!from) return null;
-              return (
-                <path
-                  d={computeBezierPath(
-                    from.x + CARD_W / 2,
-                    from.y + CARD_H,
-                    wiringFrom.x,
-                    wiringFrom.y,
-                  )}
-                  fill="none"
-                  stroke="rgba(96, 165, 250, 0.95)"
-                  strokeWidth={2.5}
-                  strokeDasharray="6 4"
-                />
-              );
-            })() : null}
+            {linkPreview
+              ? (() => {
+                  const start =
+                    linkPreview.direction === "child"
+                      ? portPoint(linkPreview.fixed, "output")
+                      : portPoint(linkPreview.fixed, "input");
+                  if (!start) return null;
+                  const end = linkPreview.target
+                    ? portPoint(
+                        linkPreview.target,
+                        linkPreview.direction === "child" ? "input" : "output",
+                      ) ?? linkPreview.to
+                    : linkPreview.to;
+                  const d =
+                    linkPreview.direction === "child"
+                      ? computeBezierPath(start.x, start.y, end.x, end.y)
+                      : computeBezierPath(end.x, end.y, start.x, start.y);
+                  return (
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={linkPreview.target ? "#60a5fa" : "#93c5fd"}
+                      strokeWidth={2}
+                      strokeDasharray={linkPreview.target ? undefined : "6 4"}
+                    />
+                  );
+                })()
+              : null}
           </svg>
 
-          {/* Annotations (Frames first, then Text Boxes) */}
-          {(snapshot?.annotations ?? []).map((ann) => {
-            const palette = ANNOTATION_COLORS[ann.color] ?? ANNOTATION_COLORS.slate;
+          {/* Legacy Frames & Text Notes Layer (interior passes pointers through!) */}
+          <GraphAnnotationLayer
+            annotations={annotations}
+            selected={selectedAnnotationId}
+            selectedTexts={selectedTexts}
+            zoom={viewport.scale}
+            onSelect={(id) => setSelectedAnnotationId(id)}
+            onAdjust={handleAdjustAnnotation}
+          />
+
+          {/* Junctions */}
+          {junctions.map((j) => {
+            const isSelected = selectedJunctions.includes(j.id);
             return (
               <div
-                key={ann.id}
-                style={{
-                  left: ann.x,
-                  top: ann.y,
-                  width: ann.width,
-                  height: ann.height,
-                }}
+                key={j.id}
+                data-junction-id={j.id}
+                style={{ left: j.x - 10, top: j.y - 10, zIndex: 3 }}
                 className={cn(
-                  "absolute rounded-xl border",
-                  palette.border,
-                  palette.bg,
-                  ann.kind === "frame" ? "pointer-events-none" : "pointer-events-auto shadow-md",
+                  "group absolute flex size-5 cursor-move items-center justify-center rounded-full border-2 bg-[#0a0d12] shadow",
+                  isSelected ? "border-amber-400 ring-2 ring-amber-400/40" : "border-blue-400",
                 )}
+                title={j.label ? `Junction: ${j.label}` : "Junction (drag to move)"}
               >
-                <div
-                  onPointerDown={(e) => startDragAnnotation(ann, e)}
-                  className={cn(
-                    "pointer-events-auto flex cursor-grab items-center justify-between gap-2 rounded-t-xl px-2.5 py-1.5 text-xs font-semibold active:cursor-grabbing",
-                    palette.header,
-                  )}
-                >
-                  <span className="truncate">{ann.text || (ann.kind === "frame" ? "Frame" : "Note")}</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => setEditingAnnotation(ann)}
-                      className="rounded px-1 py-0.5 text-[10px] hover:bg-white/10"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => {
-                        void nodeGraphApi
-                          .deleteAnnotation(ann.id, selectedWorkspaceId)
-                          .then((next) => setSnapshot(next));
-                      }}
-                      className="rounded p-0.5 hover:bg-white/10"
-                      aria-label="Delete annotation"
-                    >
-                      <Trash2Icon className="size-3" />
-                    </button>
-                  </div>
-                </div>
-                {ann.kind === "text" ? (
-                  <div className="px-2.5 pb-2 text-xs whitespace-pre-wrap text-foreground/85">
-                    {ann.text}
-                  </div>
+                <span className="size-2 rounded-full bg-blue-400" />
+                {j.label ? (
+                  <span className="pointer-events-none absolute -top-6 whitespace-nowrap rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-300">
+                    {j.label}
+                  </span>
                 ) : null}
                 <div
-                  onPointerDown={(e) => startResizeAnnotation(ann, e)}
-                  className="pointer-events-auto absolute right-1 bottom-1 size-3.5 cursor-nwse-resize rounded-sm border-r-2 border-b-2 border-white/30"
-                />
+                  data-graph-ui
+                  className="absolute -bottom-7 hidden items-center gap-0.5 rounded bg-slate-900/95 px-1 py-0.5 text-[10px] text-slate-300 shadow group-hover:flex"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextRot = (((j.rotation ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
+                      void nodeGraphApi
+                        .upsertJunction({ ...j, rotation: nextRot }, selectedWorkspaceId)
+                        .then((next) => setSnapshot(next));
+                    }}
+                    className="p-0.5 hover:text-white"
+                    title="Rotate junction"
+                  >
+                    <RotateCwIcon className="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void nodeGraphApi
+                        .deleteJunction(j.id, selectedWorkspaceId)
+                        .then((next) => setSnapshot(next));
+                    }}
+                    className="p-0.5 hover:text-red-400"
+                    title="Delete junction"
+                  >
+                    <Trash2Icon className="size-3" />
+                  </button>
+                </div>
               </div>
             );
           })}
 
-          {/* Branch Junctions */}
-          {(snapshot?.junctions ?? []).map((j) => (
-            <div
-              key={j.id}
-              style={{ left: j.x - 16, top: j.y - 16 }}
-              onPointerDown={(e) => startDragJunction(j, e)}
-              className="group absolute flex size-8 cursor-grab items-center justify-center rounded-full border border-blue-400/60 bg-slate-900 text-blue-300 shadow active:cursor-grabbing"
-              title={j.label || "Branch junction"}
-            >
-              <GitBranchIcon
-                className="size-3.5"
-                style={{ transform: `rotate(${j.rotation ?? 0}deg)` }}
-              />
-              {j.label ? (
-                <span className="pointer-events-none absolute top-9 whitespace-nowrap rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-300">
-                  {j.label}
-                </span>
-              ) : null}
-              <div className="absolute -top-6 hidden items-center gap-0.5 rounded bg-slate-900/95 px-1 py-0.5 shadow group-hover:flex">
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => {
-                    const nextRot = (((j.rotation ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
-                    void nodeGraphApi
-                      .upsertJunction({ ...j, rotation: nextRot }, selectedWorkspaceId)
-                      .then((next) => setSnapshot(next));
-                  }}
-                  className="p-0.5 hover:text-white"
-                  title="Rotate 90°"
-                >
-                  <RotateCwIcon className="size-3" />
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => {
-                    void nodeGraphApi
-                      .deleteJunction(j.id, selectedWorkspaceId)
-                      .then((next) => setSnapshot(next));
-                  }}
-                  className="p-0.5 hover:text-red-400"
-                  title="Delete junction"
-                >
-                  <Trash2Icon className="size-3" />
-                </button>
-              </div>
-            </div>
-          ))}
-
-          {/* Marquee selection rectangle (Shift + drag on canvas) */}
-          {marquee ? (
+          {/* Box Selection Rectangle */}
+          {selectionRect ? (
             <div
               style={{
-                left: Math.min(marquee.startX, marquee.curX),
-                top: Math.min(marquee.startY, marquee.curY),
-                width: Math.abs(marquee.curX - marquee.startX),
-                height: Math.abs(marquee.curY - marquee.startY),
+                left: selectionRect.x,
+                top: selectionRect.y,
+                width: selectionRect.width,
+                height: selectionRect.height,
+                zIndex: 30,
               }}
-              className="pointer-events-none absolute z-30 rounded border border-blue-400/80 bg-blue-500/15"
+              className="pointer-events-none absolute rounded border border-amber-400/80 bg-amber-400/10"
             />
           ) : null}
 
-          {/* Thread / Session Nodes */}
+          {/* Thread / Session Cards (exact 200x80 = 10x4 grid cells!) */}
           {(snapshot?.nodes ?? []).map((node) => {
-            const pos = resolvedPositions.get(node.nodeId) ?? { x: 0, y: 0 };
+            const pos = positions[node.nodeId] ?? { x: 0, y: 0 };
             const legacy = snapshot?.legacyMeta[node.nodeId];
-            const liveShell = shellById.get(legacy?.threadId ?? node.nodeId) ?? shellById.get(node.nodeId);
+            const liveShell =
+              shellById.get(legacy?.threadId ?? node.nodeId) ?? shellById.get(node.nodeId);
             const isFrozen = Boolean(snapshot?.frozen[node.nodeId]);
-            const isSelected = selectedNodeIds.has(node.nodeId);
+            const isSelected = selectedNodes.includes(node.nodeId);
+            const isLinkTarget = linkPreview?.target === node.nodeId;
             const status = getShellStatus(liveShell, isFrozen);
             const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
             const title = liveShell?.title ?? legacy?.title ?? node.nodeId.slice(0, 8);
             const subtitle = liveShell
               ? (projectNameById.get(liveShell.projectId) ?? liveShell.modelSelection?.model ?? "")
-              : (legacy?.path?.split("/").pop() ?? legacy?.model ?? "Migrating chat…");
+              : (legacy?.path?.split("/").pop() ?? legacy?.model ?? "Imported chat");
             const hasOwner = ownerByChild.has(node.nodeId);
+            const inFrame = annotations.some((a) => a.members?.includes(node.nodeId));
 
             return (
               <div
                 key={node.nodeId}
-                style={{ left: pos.x, top: pos.y, width: CARD_W, height: CARD_H }}
-                onPointerDown={(e) => startDragNode(node.nodeId, e)}
-                onPointerUp={(e) => {
-                  if (wiringFrom) { e.stopPropagation(); handleDropWireOnNode(node.nodeId); }
-                }}
+                data-node-id={node.nodeId}
+                style={{ left: pos.x, top: pos.y, width: CARD_W, height: CARD_H, zIndex: 2 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   setOpenMenuNodeId((cur) => (cur === node.nodeId ? null : node.nodeId));
                 }}
                 className={cn(
-                  "group absolute flex cursor-pointer flex-col justify-between rounded-xl border bg-[#12161f]/95 p-2.5 shadow-lg transition-colors",
-                  isSelected && "ring-2 ring-blue-400/90",
-                  isFrozen
-                    ? "border-cyan-500/60"
-                    : status.pulse
-                      ? "border-blue-500/60 shadow-blue-500/10"
-                      : "border-slate-700/80 hover:border-slate-500",
+                  "group absolute flex cursor-pointer flex-col justify-between rounded-xl border bg-[#12161f]/95 px-2.5 py-2 shadow-lg transition-colors",
+                  isLinkTarget
+                    ? "border-blue-400 ring-2 ring-blue-400"
+                    : isSelected
+                      ? "border-[#ed9b4b] ring-1 ring-[#ed9b4b]/50"
+                      : isFrozen
+                        ? "border-cyan-500/60"
+                        : status.pulse
+                          ? "border-blue-500/60 shadow-blue-500/10"
+                          : "border-slate-700/80 hover:border-slate-500",
                 )}
               >
-                {/* Top input port */}
-                <div
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    const ownerId = ownerByChild.get(node.nodeId);
-                    if (ownerId && e.button === 0) setWiringFrom({ownerId, detachChild: node.nodeId, x: pos.x + CARD_W / 2, y: pos.y});
-                  }}
-                  onPointerUp={(e) => {
-                    e.stopPropagation();
-                    handleDropWireOnNode(node.nodeId);
-                  }}
-                  className={cn(
-                    "absolute -top-2 left-1/2 size-3.5 -translate-x-1/2 rounded-full border-2 border-[#12161f] transition-transform",
-                    wiringFrom ? "scale-125 bg-blue-400" : hasOwner ? "bg-blue-400/80" : "bg-slate-600 group-hover:bg-slate-400",
-                  )}
-                  title="Input port · drag onto empty canvas to detach"
-                />
+                {/* Top input port (centered on x + 100 = exact grid line; drag to rewire/unlink!) */}
+                <button
+                  type="button"
+                  data-input-handle={node.nodeId}
+                  aria-label={`Input for ${title}`}
+                  title="Input port · drag connected wire to another node to rewire, or to empty space to unlink"
+                  style={{ scale: Math.max(1, 0.85 / viewport.scale) }}
+                  className="absolute -top-3.5 left-1/2 flex size-7 -translate-x-1/2 cursor-crosshair items-center justify-center rounded-full"
+                >
+                  <span
+                    className={cn(
+                      "size-3.5 rounded-full border-2 border-[#12161f] transition-transform group-hover:scale-110",
+                      linkPreview
+                        ? "scale-125 bg-blue-400"
+                        : hasOwner
+                          ? "bg-blue-400"
+                          : "bg-slate-600 group-hover:bg-slate-400",
+                    )}
+                  />
+                </button>
 
                 <div className="flex items-start justify-between gap-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -1363,8 +2232,8 @@ export function NodeGraphPage() {
                   </div>
                   <button
                     type="button"
+                    data-graph-ui
                     aria-label="Node actions"
-                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       setOpenMenuNodeId((cur) => (cur === node.nodeId ? null : node.nodeId));
@@ -1390,25 +2259,23 @@ export function NodeGraphPage() {
                   </div>
                 </div>
 
-                {/* Bottom output port (drag to wire) */}
-                <div
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    setWiringFrom({
-                      ownerId: node.nodeId,
-                      x: pos.x + CARD_W / 2,
-                      y: pos.y + CARD_H,
-                    });
-                  }}
-                  className="absolute -bottom-2 left-1/2 size-3.5 -translate-x-1/2 cursor-crosshair rounded-full border-2 border-[#12161f] bg-slate-500 transition-transform hover:scale-125 hover:bg-blue-400"
-                  title="Drag to connect child node"
-                />
+                {/* Bottom output port (centered on x + 100, y + 80 = exact grid line) */}
+                <button
+                  type="button"
+                  data-link-handle={node.nodeId}
+                  aria-label={`Output for ${title}`}
+                  title="Output port · drag onto another node to connect"
+                  style={{ scale: Math.max(1, 0.85 / viewport.scale) }}
+                  className="absolute -bottom-3.5 left-1/2 flex size-7 -translate-x-1/2 cursor-crosshair items-center justify-center rounded-full"
+                >
+                  <span className="size-3.5 rounded-full border-2 border-[#12161f] bg-slate-500 transition-transform hover:scale-125 hover:bg-blue-400" />
+                </button>
 
-                {/* Inline context menu */}
+                {/* Inline Node Context Menu */}
                 {openMenuNodeId === node.nodeId ? (
                   <div
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute top-8 right-1 z-30 w-44 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-xl"
+                    data-graph-ui
+                    className="absolute top-8 right-1 z-40 w-48 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-xl"
                   >
                     {liveShell ? (
                       <button
@@ -1433,7 +2300,33 @@ export function NodeGraphPage() {
                         }}
                         className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
                       >
-                        Inspect HAPI session
+                        Inspect session
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenuNodeId(null);
+                        void nodeGraphApi
+                          .setFrozen(node.nodeId, !isFrozen, isFrozen ? null : "Manual freeze")
+                          .then((next) => setSnapshot(next))
+                          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                      }}
+                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
+                    >
+                      <SnowflakeIcon className="size-3.5 text-cyan-400" />
+                      <span>{isFrozen ? "Unfreeze" : "Freeze"}</span>
+                    </button>
+
+                    {inFrame ? (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFromFrame(node.nodeId)}
+                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
+                      >
+                        <SquareIcon className="size-3.5 text-slate-400" />
+                        <span>Remove from frame</span>
                       </button>
                     ) : null}
 
@@ -1449,23 +2342,9 @@ export function NodeGraphPage() {
                         className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
                       >
                         <Link2OffIcon className="size-3.5" />
-                        Detach owner
+                        <span>Detach from parent</span>
                       </button>
                     ) : null}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenuNodeId(null);
-                        void nodeGraphApi
-                          .setFrozen(node.nodeId, !isFrozen)
-                          .then((next) => setSnapshot(next));
-                      }}
-                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
-                    >
-                      <SnowflakeIcon className="size-3.5 text-cyan-400" />
-                      {isFrozen ? "Unfreeze" : "Freeze"}
-                    </button>
 
                     <button
                       type="button"
@@ -1478,7 +2357,7 @@ export function NodeGraphPage() {
                       className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-red-400 hover:bg-red-500/10"
                     >
                       <Trash2Icon className="size-3.5" />
-                      Remove from graph
+                      <span>Remove from graph</span>
                     </button>
                   </div>
                 ) : null}
@@ -1487,14 +2366,55 @@ export function NodeGraphPage() {
           })}
         </div>
 
+        {/* Anchored Frame / Text Box Action Toolbar (exact legacy HAPI placement below selected annotation!) */}
+        {selectedAnnotation && !openMenuNodeId && annotationActionPoint ? (
+          <div
+            ref={annotationToolbarRef}
+            data-graph-ui
+            style={annotationActionPoint}
+            className="absolute z-30 flex w-max items-center gap-1 rounded-xl border border-border bg-popover/95 p-1 text-xs shadow-xl backdrop-blur"
+          >
+            <button
+              type="button"
+              onClick={() =>
+                setEditingAnnotation({ before: selectedAnnotation, value: selectedAnnotation })
+              }
+              className="rounded-lg px-2.5 py-1.5 font-medium hover:bg-accent"
+            >
+              Edit
+            </button>
+            {selectedAnnotationHasParent ? (
+              <button
+                type="button"
+                onClick={() =>
+                  handleRemoveFromFrame(`${selectedAnnotation.kind}:${selectedAnnotation.id}`)
+                }
+                className="rounded-lg px-2.5 py-1.5 hover:bg-accent"
+              >
+                Remove from frame
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void handleDeleteAnnotation(selectedAnnotation)}
+              className="rounded-lg px-2.5 py-1.5 text-red-400 hover:bg-red-500/10"
+            >
+              Delete
+            </button>
+          </div>
+        ) : null}
+
         {/* Empty state */}
-        {snapshot && snapshot.nodes.length === 0 && snapshot.annotations.length === 0 ? (
+        {snapshot && snapshot.nodes.length === 0 && !loading ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-            <div className="pointer-events-auto max-w-sm rounded-xl border border-border bg-background/90 p-5 text-center shadow-xl backdrop-blur">
-              <NetworkIcon className="mx-auto mb-2 size-8 text-primary" />
-              <p className="text-sm font-semibold">This Node Graph workspace is empty</p>
+            <div
+              data-graph-ui
+              className="pointer-events-auto max-w-sm rounded-xl border border-border bg-background/90 p-5 text-center shadow-xl backdrop-blur"
+            >
+              <NetworkIcon className="mx-auto mb-2 size-7 text-primary" />
+              <h2 className="text-sm font-semibold">This workspace has no nodes yet</h2>
               <p className="mt-1 text-xs text-muted-foreground">
-                Add active chats, organize them with frames, wire parent-child edges, or sync your existing HAPI workspaces.
+                Add existing threads to the canvas or create frames and notes to organize agents.
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <button
@@ -1502,7 +2422,7 @@ export function NodeGraphPage() {
                   onClick={() => setAddPanelOpen(true)}
                   className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
                 >
-                  Add nodes
+                  Add Thread
                 </button>
                 {snapshot.hapiDbAvailable ? (
                   <button
@@ -1510,7 +2430,7 @@ export function NodeGraphPage() {
                     onClick={() => void handleImportHapi()}
                     className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
                   >
-                    Import from HAPI
+                    Sync from HAPI
                   </button>
                 ) : null}
               </div>
@@ -1518,27 +2438,31 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
-        {/* Add Popover */}
+        {/* Add Drawer */}
         {addPanelOpen ? (
-          <div className="absolute top-3 right-3 z-30 flex max-h-[75vh] w-80 max-w-[calc(100vw-1.5rem)] flex-col rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-2xl">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold">Add to Graph</span>
+          <div
+            data-graph-ui
+            className="absolute top-3 right-3 z-40 flex max-h-[calc(100%-24px)] w-72 flex-col overflow-hidden rounded-xl border border-border bg-popover/98 shadow-2xl backdrop-blur"
+          >
+            <div className="flex items-center justify-between border-b border-border px-3 py-2">
+              <span className="text-xs font-semibold">Add to Canvas</span>
               <button
                 type="button"
                 onClick={() => setAddPanelOpen(false)}
-                className="rounded p-1 hover:bg-accent"
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <XIcon className="size-3.5" />
               </button>
             </div>
-            <div className="mb-3 grid grid-cols-3 gap-1.5">
+
+            <div className="grid grid-cols-3 gap-1.5 border-b border-border p-2">
               <button
                 type="button"
                 onClick={() => handleAddAnnotation("frame")}
                 className="flex flex-col items-center gap-1 rounded-lg border border-border/70 p-2 text-[11px] hover:bg-accent"
               >
                 <SquareIcon className="size-4 text-blue-400" />
-                Frame
+                <span>Frame</span>
               </button>
               <button
                 type="button"
@@ -1546,7 +2470,7 @@ export function NodeGraphPage() {
                 className="flex flex-col items-center gap-1 rounded-lg border border-border/70 p-2 text-[11px] hover:bg-accent"
               >
                 <StickyNoteIcon className="size-4 text-amber-400" />
-                Text box
+                <span>Note</span>
               </button>
               <button
                 type="button"
@@ -1554,53 +2478,68 @@ export function NodeGraphPage() {
                 className="flex flex-col items-center gap-1 rounded-lg border border-border/70 p-2 text-[11px] hover:bg-accent"
               >
                 <GitBranchIcon className="size-4 text-emerald-400" />
-                Junction
+                <span>Junction</span>
               </button>
             </div>
 
-            <input
-              type="text"
-              value={addSearch}
-              onChange={(e) => setAddSearch(e.target.value)}
-              placeholder="Search chats to place…"
-              className="mb-2 h-8 rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none"
-            />
-            <div className="flex-1 space-y-1 overflow-y-auto">
+            <div className="p-2">
+              <input
+                type="text"
+                value={addSearch}
+                onChange={(e) => setAddSearch(e.target.value)}
+                placeholder="Search threads to add…"
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs focus:border-primary focus:outline-none"
+              />
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
               {availableThreadsToAdd.length === 0 ? (
-                <p className="py-4 text-center text-xs text-muted-foreground">
-                  No additional chats available.
+                <p className="px-2 py-4 text-center text-xs text-muted-foreground">
+                  {shells.length === 0
+                    ? "No threads loaded yet."
+                    : "All matching threads are already on this workspace."}
                 </p>
               ) : (
-                availableThreadsToAdd.map((shell) => {
-                  const badge = providerBadge(shell.providerInstanceId);
-                  return (
-                    <button
-                      key={shell.id}
-                      type="button"
-                      onClick={() => {
-                        const pos = centerWorldPos();
-                        void nodeGraphApi
-                          .addNode(shell.id, {
-                            workspaceId: selectedWorkspaceId,
-                            x: pos.x,
-                            y: pos.y,
-                          })
-                          .then((next) => setSnapshot(next));
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
-                    >
-                      <span className="truncate">{shell.title}</span>
-                      <span
-                        className={cn(
-                          "shrink-0 rounded border px-1.5 py-0.5 text-[10px]",
-                          badge.className,
-                        )}
+                <div className="space-y-1">
+                  {availableThreadsToAdd.map((shell) => {
+                    const badge = providerBadge(shell.providerInstanceId);
+                    return (
+                      <button
+                        key={shell.id}
+                        type="button"
+                        onClick={() => {
+                          const pos = centerWorldPos();
+                          void nodeGraphApi
+                            .addNode(shell.id, {
+                              workspaceId: selectedWorkspaceId,
+                              x: pos.x,
+                              y: pos.y,
+                            })
+                            .then((next) => setSnapshot(next))
+                            .catch((err) =>
+                              setError(err instanceof Error ? err.message : String(err)),
+                            );
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-accent"
                       >
-                        {badge.label}
-                      </span>
-                    </button>
-                  );
-                })
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{shell.title}</div>
+                          <div className="truncate text-[10px] text-muted-foreground">
+                            {projectNameById.get(shell.projectId) ?? shell.modelSelection?.model}
+                          </div>
+                        </div>
+                        <span
+                          className={cn(
+                            "shrink-0 rounded border px-1.5 py-0.5 text-[10px]",
+                            badge.className,
+                          )}
+                        >
+                          {badge.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>
@@ -1608,97 +2547,150 @@ export function NodeGraphPage() {
 
         {/* Edit Annotation Dialog */}
         {editingAnnotation ? (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-sm rounded-xl border border-border bg-popover p-4 shadow-2xl">
-              <h3 className="text-sm font-semibold">
-                Edit {editingAnnotation.kind === "frame" ? "Frame" : "Text Box"}
-              </h3>
-              <textarea
-                rows={editingAnnotation.kind === "frame" ? 2 : 4}
-                value={editingAnnotation.text}
-                onChange={(e) =>
-                  setEditingAnnotation({ ...editingAnnotation, text: e.target.value })
-                }
-                className="mt-2 w-full rounded-md border border-border bg-background p-2 text-xs focus:outline-none"
-              />
-              <div className="mt-3 flex items-center gap-2">
-                {(["slate", "blue", "violet", "green", "amber"] as const).map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    onClick={() => setEditingAnnotation({ ...editingAnnotation, color })}
-                    className={cn(
-                      "size-6 rounded-full border-2",
-                      ANNOTATION_COLORS[color].dot,
-                      editingAnnotation.color === color ? "border-white scale-110" : "border-transparent opacity-70",
-                    )}
-                    aria-label={color}
-                  />
-                ))}
-              </div>
-              <div className="mt-4 flex justify-end gap-2">
+          <div
+            data-graph-ui
+            onClick={() => setEditingAnnotation(null)}
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveAnnotationEditor(editingAnnotation.value, editingAnnotation.before);
+              }}
+              className="w-full max-w-sm space-y-3 rounded-xl border border-border bg-popover p-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">
+                  {editingAnnotation.value.kind === "frame" ? "Edit Frame" : "Edit Text Box"}
+                </h3>
                 <button
                   type="button"
                   onClick={() => setEditingAnnotation(null)}
-                  className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent"
+                  className="rounded p-1 text-muted-foreground hover:bg-accent"
+                >
+                  <XIcon className="size-4" />
+                </button>
+              </div>
+              {editingAnnotation.value.kind === "frame" ? (
+                <input
+                  autoFocus
+                  type="text"
+                  maxLength={120}
+                  value={editingAnnotation.value.text}
+                  onChange={(e) =>
+                    setEditingAnnotation({
+                      ...editingAnnotation,
+                      value: { ...editingAnnotation.value, text: e.target.value },
+                    })
+                  }
+                  placeholder="Frame title…"
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs focus:border-primary focus:outline-none"
+                />
+              ) : (
+                <textarea
+                  autoFocus
+                  rows={5}
+                  maxLength={10000}
+                  value={editingAnnotation.value.text}
+                  onChange={(e) =>
+                    setEditingAnnotation({
+                      ...editingAnnotation,
+                      value: { ...editingAnnotation.value, text: e.target.value },
+                    })
+                  }
+                  placeholder="Note text…"
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs focus:border-primary focus:outline-none"
+                />
+              )}
+              <div className="flex items-center gap-2">
+                {(Object.keys(ANNOTATION_HEX) as NodeAnnotationColor[]).map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={color}
+                    onClick={() =>
+                      setEditingAnnotation({
+                        ...editingAnnotation,
+                        value: { ...editingAnnotation.value, color },
+                      })
+                    }
+                    className={cn(
+                      "flex size-7 items-center justify-center rounded-full border-2",
+                      editingAnnotation.value.color === color
+                        ? "border-white scale-110"
+                        : "border-transparent opacity-75 hover:opacity-100",
+                    )}
+                  >
+                    <span
+                      className="size-5 rounded-full"
+                      style={{ backgroundColor: ANNOTATION_HEX[color] }}
+                    />
+                  </button>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                {editingAnnotation.before ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteAnnotation(editingAnnotation.before!)}
+                    className="mr-auto rounded-md border border-red-500/40 px-2.5 py-1 text-xs text-red-400 hover:bg-red-500/10"
+                  >
+                    Delete
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setEditingAnnotation(null)}
+                  className="rounded-md border border-border px-3 py-1 text-xs hover:bg-accent"
                 >
                   Cancel
                 </button>
                 <button
-                  type="button"
-                  onClick={() => {
-                    const saved = editingAnnotation;
-                    setEditingAnnotation(null);
-                    void nodeGraphApi
-                      .upsertAnnotation(saved, selectedWorkspaceId)
-                      .then((next) => setSnapshot(next));
-                  }}
-                  className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
+                  type="submit"
+                  className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground"
                 >
                   Save
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         ) : null}
 
-        {/* Legacy Imported HAPI Node Info Dialog */}
+        {/* Legacy unlinked node inspector modal */}
         {selectedLegacyNode ? (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-md rounded-xl border border-border bg-popover p-4 shadow-2xl">
-              <div className="flex items-start justify-between gap-2">
+          <div
+            data-graph-ui
+            onClick={() => setSelectedLegacyNode(null)}
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md space-y-3 rounded-xl border border-border bg-popover p-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-semibold">{selectedLegacyNode.title}</h3>
                   <p className="text-xs text-muted-foreground">
-                    Imported from HAPI ({selectedLegacyNode.flavor})
+                    Imported HAPI session ({selectedLegacyNode.flavor})
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedLegacyNode(null)}
-                  className="rounded p-1 hover:bg-accent"
+                  className="rounded p-1 text-muted-foreground hover:bg-accent"
                 >
                   <XIcon className="size-4" />
                 </button>
               </div>
-              <dl className="mt-3 space-y-1.5 rounded-lg border border-border/60 bg-muted/30 p-3 text-xs">
-                <div className="flex justify-between gap-3">
-                  <dt className="text-muted-foreground">Directory</dt>
-                  <dd className="truncate font-mono">{selectedLegacyNode.path ?? "—"}</dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-muted-foreground">Native Session</dt>
-                  <dd className="truncate font-mono">{selectedLegacyNode.nativeSessionId ?? "—"}</dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-muted-foreground">Model</dt>
-                  <dd className="truncate font-mono">{selectedLegacyNode.model ?? "—"}</dd>
-                </div>
-              </dl>
-              <p className="mt-3 text-xs text-muted-foreground">
-                Link this imported node to a live Foreman v2 thread once opened, or start a fresh thread in this folder.
-              </p>
-              <div className="mt-4 flex justify-end gap-2">
+              <div className="space-y-1 rounded-lg bg-muted/50 p-2.5 font-mono text-[11px] text-muted-foreground">
+                {selectedLegacyNode.path ? <div>Path: {selectedLegacyNode.path}</div> : null}
+                {selectedLegacyNode.model ? <div>Model: {selectedLegacyNode.model}</div> : null}
+                {selectedLegacyNode.nativeSessionId ? (
+                  <div className="truncate">Native ID: {selectedLegacyNode.nativeSessionId}</div>
+                ) : null}
+              </div>
+              <div className="flex justify-end">
                 <button
                   type="button"
                   onClick={() => setSelectedLegacyNode(null)}
@@ -1711,12 +2703,15 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
-        {/* Bottom hint pill */}
+        {/* Bottom-left helper pill */}
         <div className="pointer-events-none absolute bottom-3 left-3 hidden items-center gap-2 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur sm:flex">
-          <BoxSelectIcon className="size-3" />
-          <span>Drag to select · Middle-drag to pan · Scroll to zoom · Drag input to empty space to unlink</span>
+          <span>
+            Drag empty space to select · Middle-drag to pan · Drag frame border to move group ·
+            Drag node onto frame to add · Drag input to empty space to unlink
+          </span>
         </div>
       </div>
-    </div>, document.body,
+    </div>,
+    document.body,
   );
 }

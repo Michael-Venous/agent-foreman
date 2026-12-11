@@ -99,6 +99,26 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
   ),
   HttpRouter.add(
     "POST",
+    "/api/foreman/node-graph/visual",
+    handleRoute((store, body) =>
+      store.applyVisualEdit(
+        {
+          ...(body.positions && typeof body.positions === "object"
+            ? { positions: body.positions as Record<string, { x: number; y: number }> }
+            : {}),
+          ...(Array.isArray(body.annotations)
+            ? { annotations: body.annotations as readonly NodeAnnotation[] }
+            : {}),
+          ...(Array.isArray(body.junctions)
+            ? { junctions: body.junctions as readonly NodeJunction[] }
+            : {}),
+        },
+        typeof body.workspaceId === "string" ? body.workspaceId : null,
+      ),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
     "/api/foreman/node-graph/auto-layout",
     handleRoute((store, body) =>
       store.autoLayout(typeof body.workspaceId === "string" ? body.workspaceId : null),

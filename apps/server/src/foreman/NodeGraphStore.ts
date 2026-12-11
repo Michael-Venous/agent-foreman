@@ -958,6 +958,111 @@ export class ForemanNodeGraphStore {
     return this.getSnapshot(ws);
   }
 
+  /**
+   * Atomically persists node positions, full annotation list (frames + notes + memberships),
+   * and optional junction position updates in a single SQLite transaction.
+   */
+  public applyVisualEdit(
+    input: {
+      readonly positions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+      readonly annotations?: readonly NodeAnnotation[];
+      readonly junctions?: readonly NodeJunction[];
+    },
+    workspaceId?: string | null,
+  ): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const now = Date.now();
+    this.db.exec("BEGIN");
+    try {
+      if (input.positions) {
+        const updatePos = this.db.prepare(
+          "UPDATE node_members SET x = ?, y = ? WHERE workspace_id = ? AND node_id = ?",
+        );
+        for (const [nodeId, point] of Object.entries(input.positions)) {
+          if (
+            !point ||
+            typeof point.x !== "number" ||
+            typeof point.y !== "number" ||
+            !Number.isFinite(point.x) ||
+            !Number.isFinite(point.y)
+          ) {
+            continue;
+          }
+          updatePos.run(Math.round(point.x), Math.round(point.y), ws, nodeId);
+        }
+      }
+
+      if (Array.isArray(input.annotations)) {
+        this.db.prepare("DELETE FROM node_annotations WHERE workspace_id = ?").run(ws);
+        const insertAnn = this.db.prepare(
+          "INSERT INTO node_annotations (workspace_id, id, data_json) VALUES (?, ?, ?)",
+        );
+        for (const annotation of input.annotations) {
+          const id = annotation.id?.trim() || randomUUID();
+          const validColor: NodeAnnotationColor =
+            annotation.color === "blue" ||
+            annotation.color === "violet" ||
+            annotation.color === "green" ||
+            annotation.color === "amber"
+              ? annotation.color
+              : "slate";
+          const clean: NodeAnnotation = {
+            id,
+            kind: annotation.kind === "frame" ? "frame" : "text",
+            text: String(annotation.text ?? "").slice(0, 10_000),
+            color: validColor,
+            x: Number.isFinite(annotation.x) ? Math.round(annotation.x) : 0,
+            y: Number.isFinite(annotation.y) ? Math.round(annotation.y) : 0,
+            width: Math.max(
+              140,
+              Math.min(8000, Number.isFinite(annotation.width) ? Math.round(annotation.width) : 280),
+            ),
+            height: Math.max(
+              80,
+              Math.min(8000, Number.isFinite(annotation.height) ? Math.round(annotation.height) : 180),
+            ),
+            ...(annotation.kind === "frame" && Array.isArray(annotation.members)
+              ? { members: [...new Set(annotation.members)] }
+              : {}),
+          };
+          insertAnn.run(ws, id, JSON.stringify(clean));
+        }
+      }
+
+      if (Array.isArray(input.junctions)) {
+        const upsertJunction = this.db.prepare(
+          `INSERT INTO node_junctions (workspace_id, id, data_json)
+           VALUES (?, ?, ?)
+           ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
+        );
+        for (const j of input.junctions) {
+          if (!j || typeof j.id !== "string" || !j.id.trim()) continue;
+          const clean: NodeJunction = {
+            id: j.id.trim(),
+            x: Number.isFinite(j.x) ? Math.round(j.x) : 0,
+            y: Number.isFinite(j.y) ? Math.round(j.y) : 0,
+            owner: typeof j.owner === "string" && j.owner.trim() ? j.owner.trim() : null,
+            ...(typeof j.label === "string" ? { label: j.label.slice(0, 120) } : {}),
+            ...(j.rotation === 0 || j.rotation === 90 || j.rotation === 180 || j.rotation === 270
+              ? { rotation: j.rotation }
+              : {}),
+            ...(Array.isArray(j.targets)
+              ? { targets: j.targets.filter((t): t is string => typeof t === "string") }
+              : {}),
+          };
+          upsertJunction.run(ws, clean.id, JSON.stringify(clean));
+        }
+      }
+
+      this.touchWorkspace(ws, now);
+      this.db.exec("COMMIT");
+      return this.getSnapshot(ws);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   public createWorkspace(name: string, cloneFromWorkspaceId?: string | null): NodeGraphSnapshot {
     const cleanName = name.trim().slice(0, 80);
     if (!cleanName) throw new Error("Workspace name cannot be empty");
