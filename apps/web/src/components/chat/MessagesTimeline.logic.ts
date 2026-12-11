@@ -810,6 +810,46 @@ function deriveTerminalAssistantMessageIds(timelineEntries: ReadonlyArray<Timeli
   return new Set(lastAssistantMessageIdByResponseKey.values());
 }
 
+/**
+ * Last non-superseded, non-commentary completed assistant reply before a mid-turn user steer
+ * within the same run, so users can still copy, fork/branch, or reply to it.
+ */
+function deriveCompletedPreSteerAssistantMessageIds(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  supersededEntryIds: ReadonlySet<string>,
+) {
+  const result = new Set<string>();
+  let lastByRun = new Map<RunId, string>();
+  for (const entry of timelineEntries) {
+    if (entry.kind !== "message") continue;
+    const { message } = entry;
+    if (message.role === "user") {
+      if (message.runId) {
+        const prev = lastByRun.get(message.runId);
+        if (prev) result.add(prev);
+        lastByRun.delete(message.runId);
+      } else {
+        for (const id of lastByRun.values()) result.add(id);
+        lastByRun = new Map();
+      }
+      continue;
+    }
+    if (
+      message.role !== "assistant" ||
+      message.streaming ||
+      !message.runId ||
+      supersededEntryIds.has(entry.id) ||
+      (entry.projectedItem?.item.type === "assistant_message" &&
+        (entry.projectedItem.item.delivery === "async" ||
+          entry.projectedItem.item.phase === "commentary"))
+    ) {
+      continue;
+    }
+    lastByRun.set(message.runId, message.id);
+  }
+  return result;
+}
+
 interface TurnFold {
   runId: RunId;
   anchorEntryId: string;
@@ -1908,6 +1948,16 @@ export function deriveMessagesTimelineRows(
       }
     }
   }
+  const allSupersededEntryIds = new Set<string>();
+  for (const fold of supersededFoldsByAnchorEntryId.values()) {
+    for (const entryId of fold.hiddenEntryIds) {
+      allSupersededEntryIds.add(entryId);
+    }
+  }
+  const completedPreSteerAssistantMessageIds = deriveCompletedPreSteerAssistantMessageIds(
+    timelineEntries,
+    allSupersededEntryIds,
+  );
   const collapsedSupersededEntryIds = new Set<string>();
   for (const fold of supersededFoldsByAnchorEntryId.values()) {
     if (!input.expandedAttemptIds?.has(fold.attemptId)) {
@@ -2544,13 +2594,18 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    const isPreSteerAssistantReply =
+      timelineEntry.message.role === "assistant" &&
+      completedPreSteerAssistantMessageIds.has(timelineEntry.message.id);
+
     const assistantResponseStillInProgress =
       timelineEntry.message.role === "assistant" &&
-      runIdIsActiveResponse(timelineEntry.message.runId);
+      (timelineEntry.message.streaming ||
+        (runIdIsActiveResponse(timelineEntry.message.runId) && !isPreSteerAssistantReply));
 
     const showAssistantMeta =
       timelineEntry.message.role === "assistant" &&
-      terminalAssistantMessageIds.has(timelineEntry.message.id) &&
+      (terminalAssistantMessageIds.has(timelineEntry.message.id) || isPreSteerAssistantReply) &&
       !assistantResponseStillInProgress;
 
     nextRows.push({
@@ -2766,7 +2821,12 @@ function attachCreatedThreadSummaries(
       )
         return [];
     }
-    if (row.kind === "message" && row.showAssistantMeta && row.message.runId) {
+    if (
+      row.kind === "message" &&
+      row.showAssistantMeta &&
+      row.message.runId &&
+      index === terminalIndexes.get(row.message.runId)
+    ) {
       return [
         row,
         ...(createdByRun.get(row.message.runId) ?? []).map((entry) => ({
