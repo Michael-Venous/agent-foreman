@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ChevronDownIcon,
   CopyIcon,
   DownloadIcon,
   FolderIcon,
@@ -2001,6 +2002,7 @@ export function NodeGraphPage() {
   };
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    if ((event.target as Element | null)?.closest("[data-graph-ui]")) return;
     event.preventDefault();
     if (gestureRef.current?.kind === "box" || gestureRef.current?.kind === "node") return;
     const container = canvasRef.current;
@@ -2292,293 +2294,7 @@ export function NodeGraphPage() {
           !isPopout && "max-w-[1440px] rounded-2xl border border-border/90 shadow-2xl",
         )}
       >
-      {/* Top Bar */}
-      <header
-        data-graph-ui
-        className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/80 bg-background px-2.5 py-2 sm:gap-2 sm:px-3"
-      >
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          <div className="flex shrink-0 items-center gap-1.5 text-sm font-semibold">
-            <NetworkIcon className="size-4 text-primary" />
-            <span className="hidden sm:inline">Nodes</span>
-          </div>
-
-          {snapshot ? (
-            <div className="flex min-w-0 items-center gap-1">
-              <select
-                aria-label="Workspace"
-                value={snapshot.workspaceId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  const prevWsId = initializedWorkspaceRef.current;
-                  if (prevWsId) writeSavedViewport(prevWsId, viewportRef.current);
-                  initializedWorkspaceRef.current = null;
-                  void nodeGraphApi
-                    .activateWorkspace(id)
-                    .then((next) => {
-                      setSnapshot(next);
-                      setSelectedWorkspaceId(next.workspaceId);
-                      setPositionOverrides({});
-                      setAnnotationDrafts({});
-                      setJunctionDrafts({});
-                    })
-                    .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-                }}
-                className="h-8 max-w-[135px] truncate rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-foreground focus:outline-none sm:max-w-[200px]"
-              >
-                {snapshot.workspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.name}
-                    {ws.id === snapshot.activeWorkspaceId ? " (active)" : ""}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                title="Save copy as new workspace"
-                onClick={() => {
-                  const name = window.prompt(
-                    "New workspace name:",
-                    `${activeWorkspace?.name ?? "Workspace"} copy`,
-                  );
-                  if (!name?.trim()) return;
-                  void nodeGraphApi
-                    .createWorkspace(name.trim(), snapshot.workspaceId)
-                    .then((next) => nodeGraphApi.activateWorkspace(next.workspaceId))
-                    .then((next) => {
-                      setSnapshot(next);
-                      setSelectedWorkspaceId(next.workspaceId);
-                    })
-                    .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-                }}
-                className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
-              >
-                <PlusIcon className="size-3.5" />
-              </button>
-            </div>
-          ) : null}
-
-          <span className="hidden text-xs text-muted-foreground md:inline">
-            {snapshot ? `${snapshot.nodes.length} nodes` : ""}
-          </span>
-          {selectedNodes.length > 1 ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                openNodeContextMenu(null, rect.left, rect.bottom + 6);
-              }}
-              title="Open actions for selected nodes"
-              className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25"
-            >
-              {selectedNodes.length} sel
-            </button>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          <button
-            type="button"
-            onClick={() => setAddPanelOpen((v) => !v)}
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/15 px-2 text-xs font-medium text-foreground hover:bg-primary/25 sm:px-2.5"
-          >
-            <PlusIcon className="size-3.5" />
-            <span>Add</span>
-          </button>
-
-          {/* Grid settings button & popover (Snap, Show, Cell Size) */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setGridMenuOpen((v) => !v)}
-              title={`Grid (${grid.size}px, snap ${grid.enabled ? "on" : "off"})`}
-              className={cn(
-                "inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs",
-                grid.enabled
-                  ? "border-primary/40 bg-primary/10 text-foreground"
-                  : "border-border/70 text-muted-foreground hover:bg-accent",
-              )}
-            >
-              <GridIcon className="size-3.5" />
-            </button>
-            {gridMenuOpen ? (
-              <div
-                data-graph-ui
-                className="absolute top-10 right-0 z-50 w-56 space-y-2 rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-2xl"
-              >
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={grid.enabled}
-                    onChange={(e) => setGrid({ ...grid, enabled: e.target.checked })}
-                  />
-                  <span>Snap to grid</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={grid.visible}
-                    onChange={(e) => setGrid({ ...grid, visible: e.target.checked })}
-                  />
-                  <span>Show grid</span>
-                </label>
-                <label className="flex items-center justify-between gap-2">
-                  <span>Grid size</span>
-                  <input
-                    type="number"
-                    min={4}
-                    max={200}
-                    value={gridSizeDraft}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setGridSizeDraft(raw);
-                      const n = Number(raw);
-                      if (raw && n >= 4 && n <= 200) setGrid({ ...grid, size: n });
-                    }}
-                    onBlur={() => {
-                      const n = Math.max(4, Math.min(200, Number(gridSizeDraft) || DEFAULT_NODE_GRID_SIZE));
-                      setGrid({ ...grid, size: n });
-                    }}
-                    className="w-16 rounded border border-border bg-background px-2 py-1 text-xs"
-                  />
-                </label>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="hidden items-center rounded-md border border-border/70 sm:inline-flex">
-            <button
-              type="button"
-              aria-label="Zoom out"
-              onClick={() =>
-                setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 0.85) }))
-              }
-              className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <MinusIcon className="size-3.5" />
-            </button>
-            <span
-              ref={zoomLabelRef}
-              className="min-w-10 text-center text-[11px] tabular-nums text-muted-foreground"
-            >
-              {Math.round(viewport.scale * 100)}%
-            </span>
-            <button
-              type="button"
-              aria-label="Zoom in"
-              onClick={() =>
-                setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 1.15) }))
-              }
-              className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <PlusIcon className="size-3.5" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={fitView}
-            title="Fit all nodes in view"
-            className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
-          >
-            <Maximize2Icon className="size-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleAutoLayout()}
-            title="Auto-arrange nodes (hierarchy + grid)"
-            className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
-          >
-            <LayoutGridIcon className="size-3.5" />
-          </button>
-
-          <div className="hidden items-center rounded-md border border-border/70 sm:inline-flex">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={undoStack.length === 0}
-              title="Undo (Ctrl+Z)"
-              className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-            >
-              <Undo2Icon className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={redoStack.length === 0}
-              title="Redo (Ctrl+Shift+Z)"
-              className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-            >
-              <Redo2Icon className="size-3.5" />
-            </button>
-          </div>
-
-          {snapshot?.hapiDbAvailable ? (
-            <button
-              type="button"
-              onClick={() => void handleImportHapi()}
-              title="Sync workspaces, frames, and node positions from ~/.hapi/hapi.db"
-              className="hidden h-8 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
-            >
-              <DownloadIcon className="size-3.5" />
-              <span className="hidden md:inline">Sync HAPI</span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={openPruneDialog}
-            title="Prune settled sessions not on the node graph (cleans Agent Foreman + provider chats)"
-            className="hidden h-8 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
-          >
-            <Trash2Icon className="size-3.5" />
-            <span className="hidden md:inline">Prune</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void loadSnapshot(selectedWorkspaceId)}
-            title="Refresh graph"
-            className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
-          >
-            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
-          </button>
-
-          <button
-            type="button"
-            onClick={closeModal}
-            aria-label="Close Node Graph"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 text-xs font-medium hover:bg-accent sm:px-2.5"
-          >
-            <XIcon className="size-3.5" />
-            <span className="hidden sm:inline">Chat</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Banners */}
-      {error ? (
-        <div
-          data-graph-ui
-          className="flex items-center justify-between border-b border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-400"
-        >
-          <span>{error}</span>
-          <button type="button" onClick={() => setError(null)} className="underline">
-            Dismiss
-          </button>
-        </div>
-      ) : null}
-      {statusNotice ? (
-        <div
-          data-graph-ui
-          className="border-b border-primary/30 bg-primary/10 px-3 py-1.5 text-xs text-primary"
-        >
-          {statusNotice}
-        </div>
-      ) : null}
-
-      {/* Interactive Infinite Canvas */}
+      {/* Interactive Infinite Canvas (edge-to-edge, HAPI-style floating controls overlaid) */}
       <div
         ref={canvasRef}
         tabIndex={0}
@@ -2605,6 +2321,265 @@ export function NodeGraphPage() {
             : undefined
         }
       >
+        {/* Top-left floating workspace pill (HAPI-style) */}
+        <div
+          data-graph-ui
+          className="pointer-events-none absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5 sm:top-3 sm:left-3"
+        >
+          <div className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border/80 bg-popover/90 p-1 shadow-lg backdrop-blur-md">
+            {snapshot ? (
+              <div className="relative flex items-center">
+                <select
+                  aria-label="Workspace"
+                  value={snapshot.workspaceId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    const prevWsId = initializedWorkspaceRef.current;
+                    if (prevWsId) writeSavedViewport(prevWsId, viewportRef.current);
+                    initializedWorkspaceRef.current = null;
+                    void nodeGraphApi
+                      .activateWorkspace(id)
+                      .then((next) => {
+                        setSnapshot(next);
+                        setSelectedWorkspaceId(next.workspaceId);
+                        setPositionOverrides({});
+                        setAnnotationDrafts({});
+                        setJunctionDrafts({});
+                      })
+                      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                  }}
+                  className="h-8 max-w-[148px] cursor-pointer appearance-none truncate rounded-lg bg-transparent py-0 pr-7 pl-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/70 focus:outline-none sm:max-w-[200px]"
+                >
+                  {snapshot.workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.id} className="bg-popover text-popover-foreground">
+                      {ws.name}
+                      {ws.id === snapshot.activeWorkspaceId ? " (active)" : ""}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDownIcon className="pointer-events-none absolute right-2 size-3.5 text-muted-foreground" />
+              </div>
+            ) : (
+              <div className="flex h-8 items-center gap-1.5 px-2.5 text-xs font-medium text-muted-foreground">
+                <NetworkIcon className="size-3.5 text-primary" />
+                <span>Nodes</span>
+              </div>
+            )}
+
+            {snapshot ? (
+              <button
+                type="button"
+                title="Save copy as new workspace"
+                aria-label="Save copy as new workspace"
+                onClick={() => {
+                  const name = window.prompt(
+                    "New workspace name:",
+                    `${activeWorkspace?.name ?? "Workspace"} copy`,
+                  );
+                  if (!name?.trim()) return;
+                  void nodeGraphApi
+                    .createWorkspace(name.trim(), snapshot.workspaceId)
+                    .then((next) => nodeGraphApi.activateWorkspace(next.workspaceId))
+                    .then((next) => {
+                      setSnapshot(next);
+                      setSelectedWorkspaceId(next.workspaceId);
+                    })
+                    .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                }}
+                className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+            ) : null}
+
+            {snapshot ? (
+              <span
+                title={`${snapshot.nodes.length} nodes in workspace`}
+                className="hidden border-l border-border/60 px-2 text-[11px] tabular-nums text-muted-foreground md:inline-block"
+              >
+                {snapshot.nodes.length}
+              </span>
+            ) : null}
+          </div>
+
+          {selectedNodes.length > 1 ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                openNodeContextMenu(null, rect.left, rect.bottom + 6);
+              }}
+              title="Open actions for selected nodes"
+              className="pointer-events-auto flex h-9 items-center rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 shadow-lg backdrop-blur-md hover:bg-amber-500/25"
+            >
+              {selectedNodes.length} sel
+            </button>
+          ) : null}
+        </div>
+
+        {/* Top-right floating action pill (HAPI-style) */}
+        <div
+          data-graph-ui
+          className="pointer-events-none absolute top-2.5 right-2.5 z-30 flex items-center gap-1.5 sm:top-3 sm:right-3"
+        >
+          <div className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border/80 bg-popover/90 p-1 shadow-lg backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => setAddPanelOpen((v) => !v)}
+              title="Add nodes, frames, notes, or junctions"
+              className={cn(
+                "flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors sm:px-2.5",
+                addPanelOpen
+                  ? "bg-primary/20 text-primary"
+                  : "text-primary hover:bg-primary/15",
+              )}
+            >
+              <PlusIcon className="size-3.5" />
+              <span>Add</span>
+            </button>
+
+            {/* Grid settings button & popover (Snap, Show, Cell Size) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setGridMenuOpen((v) => !v)}
+                aria-label="Grid settings"
+                aria-pressed={grid.enabled}
+                title={`Grid (${grid.size}px, snap ${grid.enabled ? "on" : "off"})`}
+                className={cn(
+                  "flex h-8 w-8 items-center justify-center rounded-lg transition-colors",
+                  grid.enabled
+                    ? "bg-primary/12 text-primary hover:bg-primary/20"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                <GridIcon className="size-4" />
+              </button>
+              {gridMenuOpen ? (
+                <div
+                  data-graph-ui
+                  className="absolute top-11 right-0 z-50 w-56 space-y-2 rounded-xl border border-border bg-popover/98 p-3 text-xs text-popover-foreground shadow-2xl backdrop-blur"
+                >
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={grid.enabled}
+                      onChange={(e) => setGrid({ ...grid, enabled: e.target.checked })}
+                    />
+                    <span>Snap to grid</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={grid.visible}
+                      onChange={(e) => setGrid({ ...grid, visible: e.target.checked })}
+                    />
+                    <span>Show grid</span>
+                  </label>
+                  <label className="flex items-center justify-between gap-2">
+                    <span>Grid size</span>
+                    <input
+                      type="number"
+                      min={4}
+                      max={200}
+                      value={gridSizeDraft}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setGridSizeDraft(raw);
+                        const n = Number(raw);
+                        if (raw && n >= 4 && n <= 200) setGrid({ ...grid, size: n });
+                      }}
+                      onBlur={() => {
+                        const n = Math.max(
+                          4,
+                          Math.min(200, Number(gridSizeDraft) || DEFAULT_NODE_GRID_SIZE),
+                        );
+                        setGrid({ ...grid, size: n });
+                      }}
+                      className="w-16 rounded border border-border bg-background px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+              ) : null}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleAutoLayout()}
+              title="Auto-arrange nodes (hierarchy + grid)"
+              aria-label="Auto-arrange nodes"
+              className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
+            >
+              <LayoutGridIcon className="size-4" />
+            </button>
+
+            {snapshot?.hapiDbAvailable ? (
+              <button
+                type="button"
+                onClick={() => void handleImportHapi()}
+                title="Sync workspaces, frames, and node positions from ~/.hapi/hapi.db"
+                aria-label="Sync HAPI"
+                className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
+              >
+                <DownloadIcon className="size-4" />
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={openPruneDialog}
+              title="Prune settled sessions (cleans Agent Foreman + provider chats)"
+              aria-label="Prune settled sessions"
+              className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
+            >
+              <Trash2Icon className="size-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void loadSnapshot(selectedWorkspaceId)}
+              title="Refresh graph"
+              aria-label="Refresh graph"
+              className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
+            >
+              <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-border/70" />
+
+            <button
+              type="button"
+              onClick={closeModal}
+              title="Close Node Graph"
+              aria-label="Close Node Graph"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <XIcon className="size-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Floating Banners */}
+        {error || statusNotice ? (
+          <div
+            data-graph-ui
+            className="pointer-events-none absolute inset-x-3 top-14 z-30 flex flex-col items-center gap-1.5"
+          >
+            {error ? (
+              <div className="pointer-events-auto flex max-w-md items-center gap-3 rounded-xl border border-red-500/40 bg-[#1a1114]/95 px-3 py-1.5 text-xs text-red-400 shadow-lg backdrop-blur-md">
+                <span>{error}</span>
+                <button type="button" onClick={() => setError(null)} className="shrink-0 underline">
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+            {statusNotice ? (
+              <div className="pointer-events-auto max-w-md rounded-xl border border-primary/35 bg-popover/95 px-3 py-1.5 text-xs text-primary shadow-lg backdrop-blur-md">
+                {statusNotice}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         <div
           ref={worldRef}
           style={
@@ -3263,7 +3238,7 @@ export function NodeGraphPage() {
         {addPanelOpen ? (
           <div
             data-graph-ui
-            className="absolute top-2.5 right-2.5 left-2.5 z-40 flex max-h-[calc(100%-20px)] flex-col overflow-hidden rounded-xl border border-border bg-popover/98 shadow-2xl backdrop-blur sm:top-3 sm:right-3 sm:left-auto sm:max-h-[calc(100%-24px)] sm:w-72"
+            className="absolute top-14 right-2.5 left-2.5 z-40 flex max-h-[calc(100%-68px)] flex-col overflow-hidden rounded-xl border border-border bg-popover/98 shadow-2xl backdrop-blur sm:top-14 sm:right-3 sm:left-auto sm:w-72"
           >
             <div className="flex items-center justify-between border-b border-border px-3 py-2">
               <span className="text-xs font-semibold">Add to Canvas</span>
@@ -3743,69 +3718,133 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
-        {/* Mobile floating bottom toolbar */}
+        {/* Floating bottom-left zoom / fit / undo toolbar (HAPI-style) */}
         <div
           data-graph-ui
-          className="absolute bottom-2.5 left-2.5 z-20 flex items-center gap-1 rounded-xl border border-border/80 bg-background/95 p-1 shadow-lg sm:hidden"
+          className="absolute bottom-2.5 left-2.5 z-20 flex items-center gap-0.5 rounded-xl border border-border/80 bg-popover/90 p-1 shadow-lg backdrop-blur-md sm:bottom-3 sm:left-3"
         >
-          <button
-            type="button"
-            onClick={fitView}
-            aria-label="Fit all nodes in view"
-            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <Maximize2Icon className="size-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleAutoLayout()}
-            aria-label="Auto-arrange nodes"
-            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <LayoutGridIcon className="size-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={undoStack.length === 0}
-            aria-label="Undo"
-            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
-          >
-            <Undo2Icon className="size-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={redoStack.length === 0}
-            aria-label="Redo"
-            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
-          >
-            <Redo2Icon className="size-4" />
-          </button>
-          <button
-            type="button"
-            onClick={openPruneDialog}
-            aria-label="Prune settled sessions"
-            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <Trash2Icon className="size-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void loadSnapshot(selectedWorkspaceId)}
-            aria-label="Refresh graph"
-            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
-          </button>
-        </div>
+          {/* Desktop: − | % | + | Fit | Undo | Redo | ? */}
+          <div className="hidden items-center gap-0.5 sm:flex">
+            <button
+              type="button"
+              aria-label="Zoom out"
+              title="Zoom out"
+              onClick={() => setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 0.85) }))}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <MinusIcon className="size-4" />
+            </button>
+            <button
+              type="button"
+              title="Reset zoom to 100%"
+              onClick={() => setViewport((p) => ({ ...p, scale: 1 }))}
+              className="h-8 min-w-11 rounded-lg px-1.5 text-center text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <span ref={zoomLabelRef}>{Math.round(viewport.scale * 100)}%</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              title="Zoom in"
+              onClick={() => setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 1.15) }))}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <PlusIcon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={fitView}
+              aria-label="Fit graph to view"
+              title="Fit all nodes in view"
+              className="flex h-8 items-center justify-center rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              Fit
+            </button>
 
-        {/* Bottom-left helper pill (desktop) */}
-        <div className="pointer-events-none absolute bottom-3 left-3 hidden items-center gap-2 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur sm:flex">
-          <span>
-            Drag empty space to select · Middle-drag to pan · Delete removes selected/hovered node ·
-            Drag frame border to move group · Drag input to empty space to unlink
-          </span>
+            <span className="mx-0.5 h-4 w-px bg-border/70" />
+
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              aria-label="Undo graph edit"
+              title="Undo (Ctrl+Z)"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
+            >
+              <Undo2Icon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              aria-label="Redo graph edit"
+              title="Redo (Ctrl+Shift+Z)"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
+            >
+              <Redo2Icon className="size-4" />
+            </button>
+
+            <span
+              title="Drag empty space to box-select · Middle-drag to pan · Delete removes selected/hovered node · Drag frame border to move group · Drag input to empty space to unlink"
+              className="flex h-8 w-7 cursor-help items-center justify-center rounded-lg text-muted-foreground/60 transition-colors hover:text-muted-foreground"
+            >
+              <InfoIcon className="size-3.5" />
+            </span>
+          </div>
+
+          {/* Mobile: Fit | Auto-layout | Undo | Redo | Prune | Refresh */}
+          <div className="flex items-center gap-0.5 sm:hidden">
+            <button
+              type="button"
+              onClick={fitView}
+              aria-label="Fit all nodes in view"
+              className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <Maximize2Icon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAutoLayout()}
+              aria-label="Auto-arrange nodes"
+              className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <LayoutGridIcon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              aria-label="Undo"
+              className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
+            >
+              <Undo2Icon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              aria-label="Redo"
+              className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
+            >
+              <Redo2Icon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={openPruneDialog}
+              aria-label="Prune settled sessions"
+              className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <Trash2Icon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadSnapshot(selectedWorkspaceId)}
+              aria-label="Refresh graph"
+              className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
+            </button>
+          </div>
         </div>
       </div>
       </div>
