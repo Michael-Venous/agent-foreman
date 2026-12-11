@@ -73,8 +73,8 @@ const scopes: Record<string, McpInvocationContext.McpInvocationScope> = {
   },
 };
 
-// The Standard Webhooks example secret: base64 of 24 bytes.
-const secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+// Encode deterministic test bytes in Standard Webhooks format.
+const secret = "whsec_" + Base64.encode(new Uint8Array(24).fill(7));
 
 /** The Standard Webhooks check a receiver runs: any `v1,` signature over id, timestamp and body. */
 const signedBy = Effect.fnUntraced(function* (
