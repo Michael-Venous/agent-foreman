@@ -4887,8 +4887,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div className="h-8">
                 <div
                   ref={setInlineRestingControlsHost}
-                  className="absolute bottom-2 inset-x-4 min-w-0"
+                  className="absolute bottom-2 inset-x-2.5 flex min-w-0 items-center gap-1.5"
                 >
+                  {composerAttachButton && !dictationTakesFooter ? (
+                    <div className="shrink-0">{composerAttachButton}</div>
+                  ) : null}
                   <div
                     ref={attachRestingComposerControls}
                     data-chat-composer-resting-controls="true"
