@@ -1,6 +1,6 @@
-# Agent Foreman
+# T4
 
-Self-hosted web and mobile control center for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** over Tailscale.
+Self-hosted web and mobile control center (formerly Agent Foreman) for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** over Tailscale.
 
 ## Highlights
 
