@@ -137,28 +137,100 @@ function providerBadge(flavorOrInstance: string | null | undefined): {
   };
 }
 
+type NodeStatusKind = "frozen" | "needs_input" | "working" | "failed" | "idle" | "saved";
+
+function formatCompactRelativeTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return "now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d`;
+  return `${Math.floor(diffDay / 30)}mo`;
+}
+
 function getShellStatus(
   shell: EnvironmentThreadShell | undefined,
   frozen: boolean,
 ): {
+  readonly kind: NodeStatusKind;
   readonly label: string;
   readonly dotClass: string;
-  readonly pulse: boolean;
+  readonly pingClass: string | null;
+  readonly textClass: string;
+  readonly cardClass: string;
 } {
-  if (frozen) return { label: "Frozen", dotClass: "bg-cyan-400", pulse: false };
-  if (!shell) return { label: "Imported", dotClass: "bg-zinc-500", pulse: false };
+  if (frozen) {
+    return {
+      kind: "frozen",
+      label: "Frozen",
+      dotClass: "text-slate-100",
+      pingClass: null,
+      textClass: "text-slate-200",
+      cardClass: "border-slate-300/45 border-dashed bg-[#141a24]/88 hover:border-slate-200/70",
+    };
+  }
+  if (!shell) {
+    return {
+      kind: "saved",
+      label: "Saved",
+      dotClass: "border-[1.5px] border-zinc-400/75 bg-transparent",
+      pingClass: null,
+      textClass: "text-zinc-400",
+      cardClass: "border-slate-700/70 bg-[#10141c]/92 hover:border-slate-500/90",
+    };
+  }
   if (shell.hasPendingApprovals || shell.hasPendingUserInput) {
-    return { label: "Needs input", dotClass: "bg-amber-400", pulse: true };
+    return {
+      kind: "needs_input",
+      label: "Needs input",
+      dotClass: "bg-amber-400",
+      pingClass: "bg-amber-400/75",
+      textClass: "text-amber-300",
+      cardClass: "border-amber-400/75 bg-[#1b170e]/95 shadow-amber-500/10",
+    };
   }
   const runStatus = shell.latestRun?.status;
-  if (runStatus === "running" || runStatus === "starting" || runStatus === "preparing") {
-    return { label: "Working", dotClass: "bg-blue-400", pulse: true };
+  const subagents = shell.runningSubagentCount ?? 0;
+  if (
+    runStatus === "running" ||
+    runStatus === "starting" ||
+    runStatus === "preparing" ||
+    subagents > 0 ||
+    shell.remoteWorking
+  ) {
+    return {
+      kind: "working",
+      label: subagents > 0 ? `Working · ${subagents} sub` : "Working",
+      dotClass: "bg-violet-400",
+      pingClass: "bg-violet-400/75",
+      textClass: "text-violet-300",
+      cardClass: "border-violet-400/75 bg-[#161326]/95 shadow-violet-500/15",
+    };
   }
-  if ((shell.runningSubagentCount ?? 0) > 0 || shell.remoteWorking) {
-    return { label: "Subagents", dotClass: "bg-blue-400", pulse: true };
+  if (runStatus === "failed") {
+    return {
+      kind: "failed",
+      label: "Failed",
+      dotClass: "bg-rose-500",
+      pingClass: null,
+      textClass: "text-rose-400",
+      cardClass: "border-rose-500/70 bg-[#1c1216]/95",
+    };
   }
-  if (runStatus === "failed") return { label: "Failed", dotClass: "bg-red-500", pulse: false };
-  return { label: "Idle", dotClass: "bg-emerald-400", pulse: false };
+  return {
+    kind: "idle",
+    label: "Idle",
+    dotClass: "bg-emerald-400",
+    pingClass: null,
+    textClass: "text-emerald-400/85",
+    cardClass: "border-slate-700/80 bg-[#12161f]/95 hover:border-slate-500",
+  };
 }
 
 function computeBezierPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -330,7 +402,11 @@ export function NodeGraphPage() {
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
   const boxSelectionRef = useRef(false);
 
-  const [openMenuNodeId, setOpenMenuNodeId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    readonly nodeId: string | null;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
   const [addPanelOpen, setAddPanelOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
   const [editingAnnotation, setEditingAnnotation] = useState<{
@@ -374,9 +450,14 @@ export function NodeGraphPage() {
 
   const projectNameById = useMemo(() => {
     const map = new Map<string, string>();
-    for (const p of projects) map.set(p.id, p.name);
+    for (const p of projects) map.set(p.id, p.title);
     return map;
   }, [projects]);
+
+  const defaultEnvironmentId = useMemo(
+    () => shells[0]?.environmentId ?? projects[0]?.environmentId ?? null,
+    [projects, shells],
+  );
 
   const loadSnapshot = useCallback(async (wsId?: string | null) => {
     try {
@@ -669,8 +750,8 @@ export function NodeGraphPage() {
         setAddPanelOpen(false);
         return;
       }
-      if (openMenuNodeId) {
-        setOpenMenuNodeId(null);
+      if (contextMenu) {
+        setContextMenu(null);
         return;
       }
       if (selectedAnnotationId || selectedNodes.length > 0) {
@@ -691,7 +772,7 @@ export function NodeGraphPage() {
     gridMenuOpen,
     handleRedo,
     handleUndo,
-    openMenuNodeId,
+    contextMenu,
     selectedAnnotationId,
     selectedLegacyNode,
     selectedNodes.length,
@@ -771,7 +852,7 @@ export function NodeGraphPage() {
     if (target.closest("[data-graph-ui]")) return;
     if (event.button !== 0 && event.button !== 1) return;
 
-    setOpenMenuNodeId(null);
+    setContextMenu(null);
     setGridMenuOpen(false);
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -1464,6 +1545,8 @@ export function NodeGraphPage() {
       const liveShell = shellById.get(linkedId) ?? shellById.get(g.id);
       if (liveShell) {
         openThreadTarget(liveShell.environmentId, liveShell.id);
+      } else if (legacy?.threadId && defaultEnvironmentId) {
+        openThreadTarget(defaultEnvironmentId, legacy.threadId);
       } else if (legacy) {
         setSelectedLegacyNode(legacy);
       }
@@ -1568,6 +1651,22 @@ export function NodeGraphPage() {
     }
   };
 
+  const openNodeContextMenu = useCallback(
+    (nodeId: string | null, clientX: number, clientY: number) => {
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const cw = rect?.width ?? window.innerWidth;
+      const ch = rect?.height ?? window.innerHeight;
+      const menuW = 216;
+      const menuH = 260;
+      const rawX = clientX - (rect?.left ?? 0);
+      const rawY = clientY - (rect?.top ?? 0);
+      const x = Math.max(8, Math.min(rawX, cw - menuW - 8));
+      const y = Math.max(8, Math.min(rawY, ch - menuH - 8));
+      setContextMenu({ nodeId, x, y });
+    },
+    [],
+  );
+
   const handleRemoveFromFrame = (memberId: string) => {
     const before = captureVisualSnapshot();
     try {
@@ -1578,10 +1677,32 @@ export function NodeGraphPage() {
         true,
       );
       void commitVisual(before, { annotations: nextAnnotations }).then(() => {
-        setOpenMenuNodeId(null);
+        setContextMenu(null);
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not remove from frame");
+    }
+  };
+
+  const handleRemoveManyFromFrames = (memberIds: readonly string[]) => {
+    if (memberIds.length === 0) return;
+    const before = captureVisualSnapshot();
+    const removeSet = new Set(memberIds);
+    try {
+      const stripped = before.annotations.map((a) => {
+        if (a.kind !== "frame" || !a.members?.length) return a;
+        const remaining = a.members.filter((m) => !removeSet.has(m));
+        return remaining.length === a.members.length ? a : { ...a, members: remaining };
+      });
+      const fitted = fitFrames(
+        stripped,
+        framePoints(before.positions, stripped, before.junctions),
+      );
+      void commitVisual(before, { annotations: fitted }).then(() => {
+        setContextMenu(null);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove selection from frame");
     }
   };
 
@@ -2018,7 +2139,12 @@ export function NodeGraphPage() {
         onPointerUp={handleCanvasPointerUp}
         onPointerCancel={handleCanvasPointerUp}
         onWheel={handleWheel}
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (selectedNodes.length + selectedTexts.length + selectedJunctions.length > 0) {
+            openNodeContextMenu(null, e.clientX, e.clientY);
+          }
+        }}
         className="relative min-h-0 flex-1 overflow-hidden touch-none select-none bg-[#0a0d12] outline-none"
         style={
           grid.visible
@@ -2190,11 +2316,17 @@ export function NodeGraphPage() {
             const status = getShellStatus(liveShell, isFrozen);
             const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
             const title = liveShell?.title ?? legacy?.title ?? node.nodeId.slice(0, 8);
-            const subtitle = liveShell
-              ? (projectNameById.get(liveShell.projectId) ?? liveShell.modelSelection?.model ?? "")
-              : (legacy?.path?.split("/").pop() ?? legacy?.model ?? "Imported chat");
+            const projectTitle = liveShell ? projectNameById.get(liveShell.projectId) : undefined;
+            const legacyFolder = legacy?.path?.split("/").filter(Boolean).pop() ?? null;
+            const contextLabel = liveShell?.branch || projectTitle || legacyFolder || null;
+            const modelLabel =
+              liveShell?.modelSelection?.model ??
+              legacy?.model ??
+              (legacyFolder && legacyFolder !== contextLabel ? legacyFolder : null);
+            const recency = formatCompactRelativeTime(
+              liveShell?.latestUserMessageAt ?? liveShell?.createdAt,
+            );
             const hasOwner = ownerByChild.has(node.nodeId);
-            const inFrame = annotations.some((a) => a.members?.includes(node.nodeId));
 
             return (
               <div
@@ -2204,21 +2336,18 @@ export function NodeGraphPage() {
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  setOpenMenuNodeId((cur) => (cur === node.nodeId ? null : node.nodeId));
+                  openNodeContextMenu(node.nodeId, e.clientX, e.clientY);
                 }}
                 className={cn(
-                  "group absolute flex cursor-pointer flex-col justify-between rounded-xl border bg-[#12161f]/95 px-2.5 py-2 shadow-lg transition-colors",
+                  "group absolute flex cursor-pointer flex-col justify-between rounded-xl border px-2.5 py-[7px] shadow-lg transition-colors",
+                  status.cardClass,
                   isLinkTarget
                     ? "border-blue-400 ring-2 ring-blue-400"
                     : isSelected
                       ? "border-[#ed9b4b] ring-1 ring-[#ed9b4b]/50"
                       : isOwnerActive
                         ? "border-primary ring-2 ring-primary/45"
-                        : isFrozen
-                        ? "border-cyan-500/60"
-                        : status.pulse
-                          ? "border-blue-500/60 shadow-blue-500/10"
-                          : "border-slate-700/80 hover:border-slate-500",
+                        : null,
                 )}
               >
                 {/* Top input port (centered on x + 100 = exact grid line; drag to rewire/unlink!) */}
@@ -2242,17 +2371,43 @@ export function NodeGraphPage() {
                   />
                 </button>
 
-                <div className="flex items-start justify-between gap-1.5">
+                {/* Row 1: Status indicator + Title + Menu */}
+                <div className="flex items-center justify-between gap-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
+                    {status.kind === "frozen" ? (
+                      <SnowflakeIcon
+                        className="size-3 shrink-0 text-slate-100"
+                        aria-label={status.label}
+                      />
+                    ) : (
+                      <span
+                        className="relative flex size-2 shrink-0 items-center justify-center"
+                        title={status.label}
+                      >
+                        {status.pingClass ? (
+                          <span
+                            className={cn(
+                              "absolute inline-flex size-full animate-ping rounded-full opacity-75",
+                              status.pingClass,
+                            )}
+                          />
+                        ) : null}
+                        <span
+                          className={cn(
+                            "relative inline-flex size-2 rounded-full",
+                            status.dotClass,
+                          )}
+                        />
+                      </span>
+                    )}
                     <span
                       className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        status.dotClass,
-                        status.pulse && "animate-pulse",
+                        "truncate text-[12px] font-semibold leading-tight",
+                        status.kind === "frozen" ? "text-slate-300" : "text-slate-100",
                       )}
-                      title={status.label}
-                    />
-                    <span className="truncate text-xs font-semibold text-slate-100">{title}</span>
+                    >
+                      {title}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -2260,27 +2415,46 @@ export function NodeGraphPage() {
                     aria-label="Node actions"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setOpenMenuNodeId((cur) => (cur === node.nodeId ? null : node.nodeId));
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      openNodeContextMenu(node.nodeId, rect.right, rect.bottom + 4);
                     }}
-                    className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
+                    className="-mr-0.5 shrink-0 rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-white"
                   >
                     <MoreHorizontalIcon className="size-3.5" />
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-[11px] text-slate-400">{subtitle}</span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {isFrozen ? <SnowflakeIcon className="size-3 text-cyan-400" /> : null}
-                    <span
-                      className={cn(
-                        "rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none",
-                        badge.className,
-                      )}
-                    >
-                      {badge.label}
+                {/* Row 2: Live status + Project/branch + Relative time */}
+                <div className="flex min-w-0 items-center gap-1 text-[10.5px] leading-tight">
+                  <span className={cn("shrink-0 font-medium", status.textClass)}>
+                    {status.label}
+                  </span>
+                  {contextLabel ? (
+                    <>
+                      <span className="shrink-0 text-slate-600">·</span>
+                      <span className="min-w-0 truncate text-slate-400">{contextLabel}</span>
+                    </>
+                  ) : null}
+                  {recency ? (
+                    <span className="ml-auto shrink-0 tabular-nums text-[10px] text-slate-500">
+                      {recency}
                     </span>
-                  </div>
+                  ) : null}
+                </div>
+
+                {/* Row 3: Model + Provider pill */}
+                <div className="flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1">
+                  <span className="min-w-0 truncate font-mono text-[10px] leading-none text-slate-400">
+                    {modelLabel ?? "—"}
+                  </span>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded border px-1.5 py-[2px] text-[9.5px] font-medium leading-none",
+                      badge.className,
+                    )}
+                  >
+                    {badge.label}
+                  </span>
                 </div>
 
                 {/* Bottom output port (centered on x + 100, y + 80 = exact grid line) */}
@@ -2294,101 +2468,248 @@ export function NodeGraphPage() {
                 >
                   <span className="size-3.5 rounded-full border-2 border-[#12161f] bg-slate-500 transition-transform hover:scale-125 hover:bg-blue-400" />
                 </button>
-
-                {/* Inline Node Context Menu */}
-                {openMenuNodeId === node.nodeId ? (
-                  <div
-                    data-graph-ui
-                    className="absolute top-8 right-1 z-40 w-48 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-xl"
-                  >
-                    {liveShell ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenMenuNodeId(null);
-                          openThreadTarget(liveShell.environmentId, liveShell.id);
-                        }}
-                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
-                      >
-                        Open chat
-                      </button>
-                    ) : legacy ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenMenuNodeId(null);
-                          setSelectedLegacyNode(legacy);
-                        }}
-                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
-                      >
-                        Inspect session
-                      </button>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenuNodeId(null);
-                        void nodeGraphApi
-                          .setFrozen(node.nodeId, !isFrozen, isFrozen ? null : "Manual freeze")
-                          .then((next) => setSnapshot(next))
-                          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-                      }}
-                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
-                    >
-                      <SnowflakeIcon className="size-3.5 text-cyan-400" />
-                      <span>{isFrozen ? "Unfreeze" : "Freeze"}</span>
-                    </button>
-
-                    {inFrame ? (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFromFrame(node.nodeId)}
-                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
-                      >
-                        <SquareIcon className="size-3.5 text-slate-400" />
-                        <span>Remove from frame</span>
-                      </button>
-                    ) : null}
-
-                    {hasOwner ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenMenuNodeId(null);
-                          void nodeGraphApi
-                            .disconnectEdge(node.nodeId, selectedWorkspaceId)
-                            .then((next) => setSnapshot(next));
-                        }}
-                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
-                      >
-                        <Link2OffIcon className="size-3.5" />
-                        <span>Detach from parent</span>
-                      </button>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenuNodeId(null);
-                        void nodeGraphApi
-                          .removeNodes([node.nodeId], selectedWorkspaceId)
-                          .then((next) => setSnapshot(next));
-                      }}
-                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-red-400 hover:bg-red-500/10"
-                    >
-                      <Trash2Icon className="size-3.5" />
-                      <span>Remove from graph</span>
-                    </button>
-                  </div>
-                ) : null}
               </div>
             );
           })}
         </div>
 
+        {/* Floating Context Menu (top-level overlay above all nodes/frames, supports multi-select!) */}
+        {contextMenu
+          ? (() => {
+              const targetId = contextMenu.nodeId;
+              const isMulti =
+                (targetId === null &&
+                  selectedNodes.length + selectedTexts.length + selectedJunctions.length > 0) ||
+                (targetId !== null &&
+                  selectedNodes.includes(targetId) &&
+                  selectedNodes.length + selectedTexts.length + selectedJunctions.length > 1);
+              const selectionMemberIds = [
+                ...selectedNodes,
+                ...selectedTexts.map((id) => `text:${id}`),
+                ...selectedJunctions.map((id) => `junction:${id}`),
+              ];
+              const selectionInFrameIds = selectionMemberIds.filter((id) =>
+                annotations.some((a) => a.members?.includes(id)),
+              );
+              const anySelectedUnfrozen = selectedNodes.some((id) => !snapshot?.frozen[id]);
+
+              const legacy = targetId ? snapshot?.legacyMeta[targetId] : undefined;
+              const liveShell = targetId
+                ? (shellById.get(legacy?.threadId ?? targetId) ?? shellById.get(targetId))
+                : undefined;
+              const isFrozen = targetId ? Boolean(snapshot?.frozen[targetId]) : false;
+              const hasOwner = targetId ? ownerByChild.has(targetId) : false;
+              const inFrame = targetId
+                ? annotations.some((a) => a.members?.includes(targetId))
+                : false;
+
+              return (
+                <div
+                  data-graph-ui
+                  style={{ left: contextMenu.x, top: contextMenu.y }}
+                  className="absolute z-[60] w-52 rounded-xl border border-border bg-popover/98 p-1 text-xs text-popover-foreground shadow-2xl backdrop-blur"
+                >
+                  {isMulti ? (
+                    <>
+                      <div className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                        {selectionMemberIds.length} selected
+                      </div>
+                      {selectionInFrameIds.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveManyFromFrames(selectionInFrameIds)}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          <SquareIcon className="size-3.5 text-slate-400" />
+                          <span>
+                            Remove {selectionInFrameIds.length} from frame
+                          </span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          handleAddAnnotation("frame");
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                      >
+                        <SquareIcon className="size-3.5 text-blue-400" />
+                        <span>Wrap {selectionMemberIds.length} in frame</span>
+                      </button>
+                      {selectedNodes.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const freezeNext = anySelectedUnfrozen;
+                            const ids = [...selectedNodes];
+                            setContextMenu(null);
+                            void Promise.all(
+                              ids.map((id) =>
+                                nodeGraphApi.setFrozen(
+                                  id,
+                                  freezeNext,
+                                  freezeNext ? "Manual freeze" : null,
+                                ),
+                              ),
+                            )
+                              .then((results) => {
+                                const last = results.at(-1);
+                                if (last) setSnapshot(last);
+                              })
+                              .catch((err) =>
+                                setError(err instanceof Error ? err.message : String(err)),
+                              );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          <SnowflakeIcon className="size-3.5 text-slate-200" />
+                          <span>
+                            {anySelectedUnfrozen
+                              ? `Freeze ${selectedNodes.length} nodes`
+                              : `Unfreeze ${selectedNodes.length} nodes`}
+                          </span>
+                        </button>
+                      ) : null}
+                      {selectedNodes.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ids = [...selectedNodes];
+                            setContextMenu(null);
+                            setSelectedNodes([]);
+                            void nodeGraphApi
+                              .removeNodes(ids, selectedWorkspaceId)
+                              .then((next) => setSnapshot(next))
+                              .catch((err) =>
+                                setError(err instanceof Error ? err.message : String(err)),
+                              );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-400 hover:bg-red-500/10"
+                        >
+                          <Trash2Icon className="size-3.5" />
+                          <span>Remove {selectedNodes.length} from graph</span>
+                        </button>
+                      ) : null}
+                      {liveShell ? (
+                        <>
+                          <div className="my-1 border-t border-border/60" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              openThreadTarget(liveShell.environmentId, liveShell.id);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            Open chat ({liveShell.title.slice(0, 18)})
+                          </button>
+                        </>
+                      ) : null}
+                    </>
+                  ) : targetId ? (
+                    <>
+                      {liveShell ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            openThreadTarget(liveShell.environmentId, liveShell.id);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          Open chat
+                        </button>
+                      ) : legacy?.threadId && defaultEnvironmentId ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            openThreadTarget(defaultEnvironmentId, legacy.threadId!);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          Open chat
+                        </button>
+                      ) : legacy ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            setSelectedLegacyNode(legacy);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          Inspect session
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          void nodeGraphApi
+                            .setFrozen(targetId, !isFrozen, isFrozen ? null : "Manual freeze")
+                            .then((next) => setSnapshot(next))
+                            .catch((err) =>
+                              setError(err instanceof Error ? err.message : String(err)),
+                            );
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                      >
+                        <SnowflakeIcon className="size-3.5 text-slate-200" />
+                        <span>{isFrozen ? "Unfreeze" : "Freeze"}</span>
+                      </button>
+
+                      {inFrame ? (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFromFrame(targetId)}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          <SquareIcon className="size-3.5 text-slate-400" />
+                          <span>Remove from frame</span>
+                        </button>
+                      ) : null}
+
+                      {hasOwner ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            void nodeGraphApi
+                              .disconnectEdge(targetId, selectedWorkspaceId)
+                              .then((next) => setSnapshot(next));
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          <Link2OffIcon className="size-3.5" />
+                          <span>Detach from parent</span>
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          void nodeGraphApi
+                            .removeNodes([targetId], selectedWorkspaceId)
+                            .then((next) => setSnapshot(next));
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-400 hover:bg-red-500/10"
+                      >
+                        <Trash2Icon className="size-3.5" />
+                        <span>Remove from graph</span>
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              );
+            })()
+          : null}
+
         {/* Anchored Frame / Text Box Action Toolbar (exact legacy HAPI placement below selected annotation!) */}
-        {selectedAnnotation && !openMenuNodeId && annotationActionPoint ? (
+        {selectedAnnotation && !contextMenu && annotationActionPoint ? (
           <div
             ref={annotationToolbarRef}
             data-graph-ui

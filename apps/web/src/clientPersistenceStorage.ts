@@ -3,6 +3,7 @@ import { ClientSettingsSchema, type ClientSettings } from "@t3tools/contracts";
 import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
 
 const CLIENT_SETTINGS_STORAGE_KEY = "t3code:client-settings:v1";
+const FOLLOW_UP_QUEUE_DEFAULT_MIGRATED_KEY = "foreman:follow-up-queue-default:v1";
 
 function hasWindow(): boolean {
   return typeof window !== "undefined";
@@ -13,7 +14,25 @@ export function readBrowserClientSettings(): ClientSettings | null {
     return null;
   }
 
-  return getLocalStorageItem(CLIENT_SETTINGS_STORAGE_KEY, ClientSettingsSchema);
+  const stored = getLocalStorageItem(CLIENT_SETTINGS_STORAGE_KEY, ClientSettingsSchema);
+  if (!stored) {
+    return null;
+  }
+
+  try {
+    if (!window.localStorage.getItem(FOLLOW_UP_QUEUE_DEFAULT_MIGRATED_KEY)) {
+      window.localStorage.setItem(FOLLOW_UP_QUEUE_DEFAULT_MIGRATED_KEY, "1");
+      if (stored.followUpBehavior === "steer") {
+        const migrated: ClientSettings = { ...stored, followUpBehavior: "queue" };
+        setLocalStorageItem(CLIENT_SETTINGS_STORAGE_KEY, migrated, ClientSettingsSchema);
+        return migrated;
+      }
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+
+  return stored;
 }
 
 export function writeBrowserClientSettings(settings: ClientSettings): void {
