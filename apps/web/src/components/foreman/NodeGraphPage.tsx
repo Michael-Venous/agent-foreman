@@ -7,7 +7,6 @@ import {
   Link2OffIcon,
   Maximize2Icon,
   MinusIcon,
-  MoreHorizontalIcon,
   NetworkIcon,
   PlusIcon,
   Redo2Icon,
@@ -2397,13 +2396,6 @@ export function NodeGraphPage() {
             const status = getShellStatus(liveShell, isFrozen);
             const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
             const title = liveShell?.title ?? legacy?.title ?? node.nodeId.slice(0, 8);
-            const projectTitle = liveShell ? projectNameById.get(liveShell.projectId) : undefined;
-            const legacyFolder = legacy?.path?.split("/").filter(Boolean).pop() ?? null;
-            const contextLabel = liveShell?.branch || projectTitle || legacyFolder || null;
-            const modelLabel =
-              liveShell?.modelSelection?.model ??
-              legacy?.model ??
-              (legacyFolder && legacyFolder !== contextLabel ? legacyFolder : null);
             const recency = formatCompactRelativeTime(
               liveShell?.latestUserMessageAt ?? liveShell?.createdAt,
             );
@@ -2420,7 +2412,7 @@ export function NodeGraphPage() {
                   openNodeContextMenu(node.nodeId, e.clientX, e.clientY);
                 }}
                 className={cn(
-                  "group absolute flex cursor-pointer flex-col justify-between rounded-xl border px-2.5 py-[7px] shadow-lg transition-colors",
+                  "group absolute flex cursor-pointer flex-col justify-between gap-1 rounded-xl border px-3 pt-2.5 pb-2 shadow-lg transition-colors",
                   status.cardClass,
                   isLinkTarget
                     ? "border-blue-400 ring-2 ring-blue-400"
@@ -2452,9 +2444,22 @@ export function NodeGraphPage() {
                   />
                 </button>
 
-                {/* Row 1: Status indicator + Title + Menu */}
+                {/* Primary Chat Title (large, up to 2 lines, fills upper body cleanly) */}
+                <div className="flex min-h-0 flex-1 items-center">
+                  <span
+                    className={cn(
+                      "line-clamp-2 w-full text-[15px] font-semibold leading-[1.2] tracking-[-0.01em]",
+                      status.kind === "frozen" ? "text-slate-300" : "text-slate-100",
+                    )}
+                    title={title}
+                  >
+                    {title}
+                  </span>
+                </div>
+
+                {/* Simplified Footer: Status dot/icon + label + recency | Provider pill */}
                 <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-none">
                     {status.kind === "frozen" ? (
                       <SnowflakeIcon
                         className="size-3 shrink-0 text-slate-100"
@@ -2481,53 +2486,18 @@ export function NodeGraphPage() {
                         />
                       </span>
                     )}
-                    <span
-                      className={cn(
-                        "truncate text-[12px] font-semibold leading-tight",
-                        status.kind === "frozen" ? "text-slate-300" : "text-slate-100",
-                      )}
-                    >
-                      {title}
+                    <span className={cn("truncate font-medium", status.textClass)}>
+                      {status.label}
                     </span>
+                    {recency ? (
+                      <>
+                        <span className="shrink-0 text-slate-600">·</span>
+                        <span className="shrink-0 tabular-nums text-[10.5px] text-slate-500">
+                          {recency}
+                        </span>
+                      </>
+                    ) : null}
                   </div>
-                  <button
-                    type="button"
-                    data-graph-ui
-                    aria-label="Node actions"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      openNodeContextMenu(node.nodeId, rect.right, rect.bottom + 4);
-                    }}
-                    className="-mr-0.5 shrink-0 rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-white"
-                  >
-                    <MoreHorizontalIcon className="size-3.5" />
-                  </button>
-                </div>
-
-                {/* Row 2: Live status + Project/branch + Relative time */}
-                <div className="flex min-w-0 items-center gap-1 text-[10.5px] leading-tight">
-                  <span className={cn("shrink-0 font-medium", status.textClass)}>
-                    {status.label}
-                  </span>
-                  {contextLabel ? (
-                    <>
-                      <span className="shrink-0 text-slate-600">·</span>
-                      <span className="min-w-0 truncate text-slate-400">{contextLabel}</span>
-                    </>
-                  ) : null}
-                  {recency ? (
-                    <span className="ml-auto shrink-0 tabular-nums text-[10px] text-slate-500">
-                      {recency}
-                    </span>
-                  ) : null}
-                </div>
-
-                {/* Row 3: Model + Provider pill */}
-                <div className="flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1">
-                  <span className="min-w-0 truncate font-mono text-[10px] leading-none text-slate-400">
-                    {modelLabel ?? "—"}
-                  </span>
                   <span
                     className={cn(
                       "shrink-0 rounded border px-1.5 py-[2px] text-[9.5px] font-medium leading-none",
