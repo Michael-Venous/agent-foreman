@@ -150,7 +150,15 @@ export function applyProviderInstanceSettings(
   projectId: ProjectId | null,
 ): ReadonlyArray<ProviderInstanceEntry> {
   return entries.map((entry) => {
-    const enabled = resolveProjectProviderInstanceEnabled(settings, projectId, entry.instanceId);
+    // A live snapshot can arrive before its matching settings. Preserve its state
+    // unless machine or project settings actually configure this instance.
+    const configured = Object.hasOwn(settings.providerInstances, entry.instanceId) ||
+      Object.values(settings.projectSettingsOverrides).some(
+        (project) => project?.providerInstances?.[entry.instanceId]?.enabled !== undefined,
+      );
+    const enabled = configured
+      ? resolveProjectProviderInstanceEnabled(settings, projectId, entry.instanceId)
+      : entry.enabled;
     return applyProviderInstanceBranding(
       enabled === entry.enabled ? entry : { ...entry, enabled },
       settings,

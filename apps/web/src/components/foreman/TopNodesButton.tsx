@@ -40,7 +40,9 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
       closeModal();
       return;
     }
-    void navigate({ to: "/graph" });
+    const graph = window.open("/graph", "foreman-nodes", "popup,width=1280,height=800");
+    if (graph) graph.focus();
+    else void navigate({ to: "/graph" });
   };
 
   return (

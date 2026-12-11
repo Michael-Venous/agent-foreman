@@ -125,6 +125,15 @@ describe("isProviderInstancePickerReady", () => {
 });
 
 describe("applyProviderInstanceSettings", () => {
+  it("keeps a live Antigravity instance visible while settings catch up", () => {
+    const entries = deriveProviderInstanceEntries([
+      provider({ provider: ProviderDriverKind.make("antigravity"), instanceId: "antigravity" }),
+    ]);
+    const [entry] = applyProviderInstanceSettings(
+      entries, { providerInstances: {}, projectSettingsOverrides: {} }, null,
+    );
+    expect(entry?.enabled).toBe(true);
+  });
   it("uses settings when a streamed snapshot still reports a disabled default as enabled", () => {
     const entries = deriveProviderInstanceEntries([
       provider({ provider: ProviderDriverKind.make("codex"), instanceId: "codex" }),

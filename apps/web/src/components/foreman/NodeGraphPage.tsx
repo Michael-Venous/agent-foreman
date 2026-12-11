@@ -24,6 +24,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
+import { createPortal } from "react-dom";
 import { cn } from "~/lib/utils";
 import { useProjects, useThreadShells } from "~/state/entities";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
@@ -143,7 +144,11 @@ interface ViewportState {
 
 export function NodeGraphPage() {
   const navigate = useNavigate();
-  const closeModal = useCloseAppModal();
+  const returnToChat = useCloseAppModal();
+  const closeModal = useCallback(() => {
+    if (window.name === "foreman-nodes" && window.opener) window.close();
+    else returnToChat();
+  }, [returnToChat]);
   const shells = useThreadShells();
   const projects = useProjects();
 
@@ -178,6 +183,7 @@ export function NodeGraphPage() {
   // Wiring drag state (output port -> target node)
   const [wiringFrom, setWiringFrom] = useState<{
     readonly ownerId: string;
+    readonly detachChild?: string;
     readonly x: number;
     readonly y: number;
   } | null>(null);
@@ -355,11 +361,13 @@ export function NodeGraphPage() {
   }>({ active: false, dist: 0, scale: 1, midX: 0, midY: 0, originX: 0, originY: 0 });
 
   const handleCanvasPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget && !(event.target as HTMLElement).dataset.graphBackdrop) {
+    if (event.button !== 1 && event.target !== event.currentTarget && !(event.target as HTMLElement).dataset.graphBackdrop) {
       return;
     }
     setOpenMenuNodeId(null);
-    if (event.shiftKey && canvasRef.current) {
+    if (event.button === 2) return;
+    if (event.button === 1) { event.preventDefault(); event.stopPropagation(); }
+    if (event.button === 0 && event.pointerType !== "touch" && canvasRef.current) {
       const rect = canvasRef.current.getBoundingClientRect();
       const wx = (event.clientX - rect.left - viewport.x) / viewport.scale;
       const wy = (event.clientY - rect.top - viewport.y) / viewport.scale;
@@ -367,7 +375,7 @@ export function NodeGraphPage() {
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
-    if (selectedNodeIds.size > 0) setSelectedNodeIds(new Set());
+
     panState.current = {
       active: true,
       startX: event.clientX,
@@ -420,7 +428,10 @@ export function NodeGraphPage() {
       return;
     }
     panState.current.active = false;
-    if (wiringFrom) setWiringFrom(null);
+    if (wiringFrom?.detachChild) {
+      void nodeGraphApi.disconnectEdge(wiringFrom.detachChild, selectedWorkspaceId).then(setSnapshot).catch(e => setError(String(e)));
+    }
+    setWiringFrom(null);
   };
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
@@ -559,10 +570,9 @@ export function NodeGraphPage() {
     const startX = event.clientX;
     const startY = event.clientY;
     const memberStarts = new Map<string, { x: number; y: number }>();
-    if (ann.kind === "frame" && ann.members) {
-      for (const m of ann.members) {
-        const p = resolvedPositions.get(m);
-        if (p) memberStarts.set(m, p);
+    if (ann.kind === "frame") {
+      for (const [m, p] of resolvedPositions) {
+        if (p.x >= ann.x && p.y >= ann.y && p.x + CARD_W <= ann.x + ann.width && p.y + CARD_H <= ann.y + ann.height) memberStarts.set(m, p);
       }
     }
     let lastAnn = ann;
@@ -673,7 +683,7 @@ export function NodeGraphPage() {
   };
 
   const handleDropWireOnNode = (targetNodeId: string) => {
-    if (!wiringFrom || wiringFrom.ownerId === targetNodeId) {
+    if (!wiringFrom || wiringFrom.detachChild || wiringFrom.ownerId === targetNodeId) {
       setWiringFrom(null);
       return;
     }
@@ -790,16 +800,22 @@ export function NodeGraphPage() {
 
   const handleAddAnnotation = (kind: "frame" | "text") => {
     const pos = centerWorldPos();
+    const members = kind === "frame" ? [...selectedNodeIds].flatMap(id => {
+      const point = resolvedPositions.get(id);
+      return point ? [{id, ...point}] : [];
+    }) : [];
+    const left = members.length ? Math.min(...members.map(p => p.x)) - 20 : pos.x;
+    const top = members.length ? Math.min(...members.map(p => p.y)) - 44 : pos.y;
     const next: NodeAnnotation = {
       id: crypto.randomUUID(),
       kind,
       text: kind === "frame" ? "Group" : "Note",
       color: kind === "frame" ? "blue" : "amber",
-      x: pos.x,
-      y: pos.y,
-      width: kind === "frame" ? 360 : 240,
-      height: kind === "frame" ? 240 : 120,
-      ...(kind === "frame" ? { members: [] } : {}),
+      x: left,
+      y: top,
+      width: members.length ? Math.max(...members.map(p => p.x)) + CARD_W + 20 - left : kind === "frame" ? 360 : 240,
+      height: members.length ? Math.max(...members.map(p => p.y)) + CARD_H + 20 - top : kind === "frame" ? 240 : 120,
+      ...(kind === "frame" ? { members: members.map(p => p.id) } : {}),
     };
     setAddPanelOpen(false);
     void nodeGraphApi
@@ -857,9 +873,9 @@ export function NodeGraphPage() {
 
   const activeWorkspace = snapshot?.workspaces.find((w) => w.id === snapshot.workspaceId) ?? null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-40 flex flex-col bg-background text-foreground"
+      className="fixed inset-0 z-[200] flex flex-col bg-background text-foreground"
       role="dialog"
       aria-label="Node Graph"
     >
@@ -1065,7 +1081,9 @@ export function NodeGraphPage() {
       <div
         ref={canvasRef}
         data-graph-backdrop="true"
+        onPointerDownCapture={(e) => { if (e.button === 1) handleCanvasPointerDown(e); }}
         onPointerDown={handleCanvasPointerDown}
+        onPointerCancel={() => { panState.current.active = false; setMarquee(null); setWiringFrom(null); }}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
         onWheel={handleWheel}
@@ -1081,7 +1099,7 @@ export function NodeGraphPage() {
         }}
       >
         <div
-          className="absolute top-0 left-0 origin-top-left"
+          data-graph-backdrop="true" className="absolute top-0 left-0 origin-top-left"
           style={{
             transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
           }}
@@ -1109,7 +1127,7 @@ export function NodeGraphPage() {
             {(snapshot?.edges ?? []).map((edge) => {
               const from = resolvedPositions.get(edge.owner);
               const to = resolvedPositions.get(edge.child);
-              if (!from || !to) return null;
+              if (!from || !to || wiringFrom?.detachChild === edge.child) return null;
               const path = computeBezierPath(
                 from.x + CARD_W / 2,
                 from.y + CARD_H,
@@ -1295,8 +1313,8 @@ export function NodeGraphPage() {
                 key={node.nodeId}
                 style={{ left: pos.x, top: pos.y, width: CARD_W, height: CARD_H }}
                 onPointerDown={(e) => startDragNode(node.nodeId, e)}
-                onPointerUp={() => {
-                  if (wiringFrom) handleDropWireOnNode(node.nodeId);
+                onPointerUp={(e) => {
+                  if (wiringFrom) { e.stopPropagation(); handleDropWireOnNode(node.nodeId); }
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -1315,6 +1333,11 @@ export function NodeGraphPage() {
               >
                 {/* Top input port */}
                 <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const ownerId = ownerByChild.get(node.nodeId);
+                    if (ownerId && e.button === 0) setWiringFrom({ownerId, detachChild: node.nodeId, x: pos.x + CARD_W / 2, y: pos.y});
+                  }}
                   onPointerUp={(e) => {
                     e.stopPropagation();
                     handleDropWireOnNode(node.nodeId);
@@ -1323,7 +1346,7 @@ export function NodeGraphPage() {
                     "absolute -top-2 left-1/2 size-3.5 -translate-x-1/2 rounded-full border-2 border-[#12161f] transition-transform",
                     wiringFrom ? "scale-125 bg-blue-400" : hasOwner ? "bg-blue-400/80" : "bg-slate-600 group-hover:bg-slate-400",
                   )}
-                  title="Input port (drop wire here)"
+                  title="Input port · drag onto empty canvas to detach"
                 />
 
                 <div className="flex items-start justify-between gap-1.5">
@@ -1691,9 +1714,9 @@ export function NodeGraphPage() {
         {/* Bottom hint pill */}
         <div className="pointer-events-none absolute bottom-3 left-3 hidden items-center gap-2 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur sm:flex">
           <BoxSelectIcon className="size-3" />
-          <span>Drag canvas to pan · Scroll to zoom · Drag bottom dot onto another card to connect</span>
+          <span>Drag to select · Middle-drag to pan · Scroll to zoom · Drag input to empty space to unlink</span>
         </div>
       </div>
-    </div>
+    </div>, document.body,
   );
 }
