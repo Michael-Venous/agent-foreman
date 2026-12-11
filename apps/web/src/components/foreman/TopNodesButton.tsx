@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { NetworkIcon } from "lucide-react";
 import { memo, useMemo } from "react";
 
@@ -26,13 +27,26 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
     let attention = 0;
     for (const shell of shells) {
       if (shell.archivedAt !== null) continue;
-      if (shell.hasPendingApprovals || shell.hasPendingUserInput) {
+      if (
+        shell.hasPendingApprovals ||
+        shell.hasPendingUserInput ||
+        shell.pendingSubagentRequest != null
+      ) {
         attention += 1;
       } else if (
+        isThreadWorking(shell) ||
         shell.latestRun?.status === "running" ||
         shell.latestRun?.status === "starting" ||
         shell.latestRun?.status === "preparing" ||
-        (shell.runningSubagentCount ?? 0) > 0
+        shell.latestRun?.status === "queued" ||
+        shell.latestRun?.status === "waiting" ||
+        shell.runtime?.status === "running" ||
+        shell.runtime?.status === "starting" ||
+        shell.runtime?.status === "preparing" ||
+        shell.runtime?.status === "queued" ||
+        shell.runtime?.status === "waiting" ||
+        (shell.runningSubagentCount ?? 0) > 0 ||
+        (shell.pendingBackgroundTasks?.length ?? 0) > 0
       ) {
         active += 1;
       }

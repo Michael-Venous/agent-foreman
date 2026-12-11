@@ -35,6 +35,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 
 import { cn } from "~/lib/utils";
 import { useProjects, useThreadShells } from "~/state/entities";
@@ -235,7 +236,11 @@ function getShellStatus(
       cardClass: "border-slate-700/70 bg-[#10141c]/92 hover:border-slate-500/90",
     };
   }
-  if (shell.hasPendingApprovals || shell.hasPendingUserInput) {
+  if (
+    shell.hasPendingApprovals ||
+    shell.hasPendingUserInput ||
+    shell.pendingSubagentRequest != null
+  ) {
     return {
       kind: "needs_input",
       label: "Needs input",
@@ -246,12 +251,23 @@ function getShellStatus(
     };
   }
   const runStatus = shell.latestRun?.status;
+  const runtimeStatus = shell.runtime?.status;
   const subagents = shell.runningSubagentCount ?? 0;
+  const bgTasks = shell.pendingBackgroundTasks?.length ?? 0;
   if (
+    isThreadWorking(shell) ||
     runStatus === "running" ||
     runStatus === "starting" ||
     runStatus === "preparing" ||
+    runStatus === "queued" ||
+    runStatus === "waiting" ||
+    runtimeStatus === "running" ||
+    runtimeStatus === "starting" ||
+    runtimeStatus === "preparing" ||
+    runtimeStatus === "queued" ||
+    runtimeStatus === "waiting" ||
     subagents > 0 ||
+    bgTasks > 0 ||
     shell.remoteWorking
   ) {
     return {
