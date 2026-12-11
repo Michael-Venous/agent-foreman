@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { remainingPercent } from "@t3tools/shared/usageLimits";
-import { ActivityIcon, CheckIcon, CopyIcon, FolderIcon, XIcon } from "lucide-react";
+import { ActivityIcon, CheckIcon, CopyIcon, XIcon } from "lucide-react";
 
 import { useThreadProjection } from "~/state/entities";
 import { cn } from "~/lib/utils";
@@ -406,42 +406,50 @@ export const ComposerUsageStatsControl = memo(function ComposerUsageStatsControl
               </p>
             )}
 
-            {/* Token & Turn Metrics Grid */}
+            {/* Token & Turn Metrics Grid (only show token breakdown cards when reported) */}
             <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-              <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
-                <div className="text-[10px] text-muted-foreground">Input tokens</div>
-                <div className="font-mono font-medium tabular-nums">
-                  {formatCompactTokens(metrics.inputTokens)}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
-                <div className="text-[10px] text-muted-foreground">Output tokens</div>
-                <div className="font-mono font-medium tabular-nums">
-                  {formatCompactTokens(metrics.outputTokens)}
-                  {metrics.reasoningTokens !== null && metrics.reasoningTokens > 0 ? (
-                    <span className="ml-1 text-[10px] text-muted-foreground">
-                      ({formatCompactTokens(metrics.reasoningTokens)} think)
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
-                <div className="text-[10px] text-muted-foreground">Cached input</div>
-                <div className="font-mono font-medium tabular-nums">
-                  {formatCompactTokens(metrics.cachedTokens)}
-                  {metrics.cacheHitPct !== null ? (
-                    <span className="ml-1 text-[10px] text-muted-foreground">
-                      ({metrics.cacheHitPct}%)
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
-                <div className="text-[10px] text-muted-foreground">Total processed</div>
-                <div className="font-mono font-medium tabular-nums">
-                  {formatCompactTokens(metrics.totalProcessed)}
-                </div>
-              </div>
+              {metrics.inputTokens !== null || metrics.outputTokens !== null ? (
+                <>
+                  <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
+                    <div className="text-[10px] text-muted-foreground">Input tokens</div>
+                    <div className="font-mono font-medium tabular-nums">
+                      {formatCompactTokens(metrics.inputTokens)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
+                    <div className="text-[10px] text-muted-foreground">Output tokens</div>
+                    <div className="font-mono font-medium tabular-nums">
+                      {formatCompactTokens(metrics.outputTokens)}
+                      {metrics.reasoningTokens !== null && metrics.reasoningTokens > 0 ? (
+                        <span className="ml-1 text-[10px] text-muted-foreground">
+                          ({formatCompactTokens(metrics.reasoningTokens)} think)
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                </>
+              ) : null}
+              {metrics.cachedTokens !== null || metrics.totalProcessed !== null ? (
+                <>
+                  <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
+                    <div className="text-[10px] text-muted-foreground">Cached input</div>
+                    <div className="font-mono font-medium tabular-nums">
+                      {formatCompactTokens(metrics.cachedTokens)}
+                      {metrics.cacheHitPct !== null ? (
+                        <span className="ml-1 text-[10px] text-muted-foreground">
+                          ({metrics.cacheHitPct}%)
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
+                    <div className="text-[10px] text-muted-foreground">Total processed</div>
+                    <div className="font-mono font-medium tabular-nums">
+                      {formatCompactTokens(metrics.totalProcessed)}
+                    </div>
+                  </div>
+                </>
+              ) : null}
               <div className="rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
                 <div className="text-[10px] text-muted-foreground">Turns / Msgs</div>
                 <div className="font-mono font-medium tabular-nums">
@@ -476,36 +484,9 @@ export const ComposerUsageStatsControl = memo(function ComposerUsageStatsControl
               <ThreadDetailsUsage {...usage} environmentId={environmentId} showResetInline />
             </div>
 
-            {/* Session Directory & Metadata */}
-            {(cwd || metrics.resolvedModel || metrics.nativeSessionId) ? (
+            {/* Session Metadata (folder lives in top Thread Details to avoid duplication) */}
+            {(metrics.resolvedModel || metrics.nativeSessionId) ? (
               <div className="space-y-1 border-t border-border/60 pt-2 text-[10.5px] text-muted-foreground">
-                {cwd ? (
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex min-w-0 items-center gap-1.5" title={cwd}>
-                      <FolderIcon className="size-3 shrink-0" />
-                      <span className="truncate font-mono text-foreground/85" dir="rtl">
-                        {cwd}
-                      </span>
-                      {isWorktree ? (
-                        <span className="shrink-0 rounded bg-primary/15 px-1 py-0.5 text-[9px] font-medium text-primary">
-                          worktree
-                        </span>
-                      ) : null}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void copyText("cwd", cwd)}
-                      className="shrink-0 rounded p-0.5 hover:bg-accent hover:text-foreground"
-                      title={copiedKey === "cwd" ? "Copied directory" : "Copy directory path"}
-                    >
-                      {copiedKey === "cwd" ? (
-                        <CheckIcon className="size-3 text-emerald-400" />
-                      ) : (
-                        <CopyIcon className="size-3" />
-                      )}
-                    </button>
-                  </div>
-                ) : null}
                 {metrics.resolvedModel ? (
                   <div className="truncate font-mono">
                     {metrics.resolvedProvider ? `${metrics.resolvedProvider} · ` : ""}

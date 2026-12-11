@@ -88,7 +88,14 @@ export function ThreadDetailsUsage({
       showHeading={false}
       data-thread-details-compact-rows
     >
-      <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+      <div
+        className={cn(
+          "text-xs",
+          showResetInline
+            ? "flex flex-col gap-1 py-1"
+            : "grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3",
+        )}
+      >
         {resolved?.kind === "pool" ? (
           resolved.windows.map((window) => (
             <PoolRow
@@ -312,6 +319,7 @@ function LimitRow({
       tick={timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed)}
       value={`${displayed}%`}
       ariaValue={showUsed ? gt`${{ used: displayed }}% used` : gt`${{ left }}% left`}
+      stacked={showResetInline}
       subtitle={showResetInline ? resetText : null}
       description={details}
       opensUsage
@@ -383,6 +391,7 @@ function PoolRow({
       }
       value={`${displayed}%`}
       ariaValue={showUsed ? gt`${{ used: displayed }}% used` : gt`${{ left }}% left`}
+      stacked={showResetInline}
       subtitle={showResetInline ? resetText : null}
       description={details}
       opensUsage
@@ -416,6 +425,7 @@ export function UsageRow({
   tick = null,
   value,
   ariaValue = value,
+  stacked = false,
   subtitle = null,
   description = [],
   tooltip,
@@ -430,6 +440,8 @@ export function UsageRow({
   readonly tick?: number | null;
   readonly value: string;
   readonly ariaValue?: string;
+  /** Stacked full-width layout so long labels never truncate and reset time sits neatly below. */
+  readonly stacked?: boolean;
   /** Optional inline secondary caption (e.g. reset countdown) shown right under the row. */
   readonly subtitle?: string | null;
   /** Tooltip details a screen reader announces after the row's name. */
@@ -440,6 +452,91 @@ export function UsageRow({
 }) {
   const gt = useGT();
   const descriptionId = useId();
+  const valueToneClass =
+    tone === "error"
+      ? "text-error-foreground"
+      : tone === "warning"
+        ? "text-warning-foreground"
+        : fill === null
+          ? "text-muted-foreground"
+          : "text-foreground/85";
+  const barFillClass =
+    tone === "error"
+      ? "bg-error"
+      : tone === "warning"
+        ? "bg-warning"
+        : muted
+          ? "bg-muted-foreground"
+          : "bg-foreground/80";
+
+  if (stacked) {
+    const stackedProps = {
+      "aria-label": gt`${{ label }}: ${{ value: ariaValue }}`,
+      "aria-describedby": description.length > 0 ? descriptionId : undefined,
+      className: cn(
+        "flex flex-col gap-1 rounded-lg px-2.5 py-1.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
+        opensUsage
+          ? "group cursor-pointer active:bg-black/[0.06] dark:active:bg-white/[0.12]"
+          : "cursor-default",
+      ),
+    };
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            opensUsage ? (
+              <Link to="/usage" {...stackedProps} />
+            ) : (
+              <div tabIndex={0} {...stackedProps} />
+            )
+          }
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="min-w-0 truncate text-foreground/85 group-hover:text-foreground">
+              {label}
+            </span>
+            <span className={cn("shrink-0 font-medium whitespace-nowrap tabular-nums", valueToneClass)}>
+              {value}
+            </span>
+          </div>
+          {fill !== null ? (
+            <span className="relative block h-1.5 w-full rounded-full bg-muted-foreground/25 dark:bg-muted-foreground/20">
+              {fill > 0 ? (
+                <span
+                  className={cn("absolute inset-y-0 left-0 rounded-full", barFillClass)}
+                  style={{ width: `max(${fill}%, 6px)` }}
+                />
+              ) : null}
+              {tick !== null ? (
+                <span
+                  aria-hidden
+                  className="absolute -top-[2px] h-[10px] w-px -translate-x-1/2 bg-foreground/75"
+                  style={{ left: `clamp(0.5px, ${tick}%, calc(100% - 0.5px))` }}
+                />
+              ) : null}
+            </span>
+          ) : null}
+          {subtitle ? (
+            <span className="truncate text-[10px] leading-tight text-muted-foreground/85">
+              {subtitle}
+            </span>
+          ) : null}
+          {description.length > 0 ? (
+            <span id={descriptionId} hidden>
+              {description.join(". ")}
+            </span>
+          ) : null}
+        </TooltipTrigger>
+        <TooltipPopup side="left" sideOffset={16}>
+          <div className="flex flex-col gap-0.5">
+            {tooltip}
+            {opensUsage ? <span className="text-muted-foreground">{gt`Open usage`}</span> : null}
+          </div>
+        </TooltipPopup>
+      </Tooltip>
+    );
+  }
+
   const rowProps = {
     "aria-label": gt`${{ label }}: ${{ value: ariaValue }}`,
     "aria-describedby": description.length > 0 ? descriptionId : undefined,
