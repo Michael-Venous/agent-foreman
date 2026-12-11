@@ -69,6 +69,51 @@ import {
 const CARD_W = NODE_SIZE.width;
 const CARD_H = NODE_SIZE.height;
 const NODE_GRID_KEY = "foreman-node-grid-v1";
+const NODE_VIEW_KEY_PREFIX = "foreman-node-view-v1:";
+
+let cachedGraphSnapshot: NodeGraphSnapshot | null = null;
+const lastViewportByWorkspace = new Map<string, ViewportState>();
+
+function isValidViewport(value: unknown): value is ViewportState {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Partial<ViewportState>;
+  return (
+    typeof v.x === "number" &&
+    typeof v.y === "number" &&
+    typeof v.scale === "number" &&
+    Number.isFinite(v.x) &&
+    Number.isFinite(v.y) &&
+    Number.isFinite(v.scale) &&
+    v.scale >= 0.15 &&
+    v.scale <= 2.5
+  );
+}
+
+function readSavedViewport(workspaceId: string | null | undefined): ViewportState | null {
+  if (!workspaceId) return null;
+  const mem = lastViewportByWorkspace.get(workspaceId);
+  if (mem) return mem;
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${NODE_VIEW_KEY_PREFIX}${workspaceId}`) ?? "null");
+    if (isValidViewport(raw)) {
+      lastViewportByWorkspace.set(workspaceId, raw);
+      return raw;
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return null;
+}
+
+function writeSavedViewport(workspaceId: string, view: ViewportState): void {
+  if (!isValidViewport(view)) return;
+  lastViewportByWorkspace.set(workspaceId, view);
+  try {
+    localStorage.setItem(`${NODE_VIEW_KEY_PREFIX}${workspaceId}`, JSON.stringify(view));
+  } catch {
+    // Ignore storage write errors.
+  }
+}
 
 interface NodeGridSettings {
   readonly enabled: boolean;
@@ -362,13 +407,21 @@ export function NodeGraphPage() {
   const shells = useThreadShells();
   const projects = useProjects();
 
-  const [snapshot, setSnapshot] = useState<NodeGraphSnapshot | null>(null);
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [snapshot, setSnapshotState] = useState<NodeGraphSnapshot | null>(() => cachedGraphSnapshot);
+  const setSnapshot = useCallback((next: NodeGraphSnapshot | null) => {
+    if (next) cachedGraphSnapshot = next;
+    setSnapshotState(next);
+  }, []);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
+    () => cachedGraphSnapshot?.workspaceId ?? null,
+  );
+  const [loading, setLoading] = useState(() => cachedGraphSnapshot === null);
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const [viewport, setViewport] = useState<ViewportState>({ x: 80, y: 80, scale: 0.9 });
+  const [viewport, setViewport] = useState<ViewportState>(
+    () => readSavedViewport(cachedGraphSnapshot?.workspaceId) ?? { x: 80, y: 80, scale: 0.9 },
+  );
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
 
@@ -452,7 +505,11 @@ export function NodeGraphPage() {
     }
   }, []);
   useEffect(() => () => cancelTouchHold(), [cancelTouchHold]);
-  const hasFittedInitial = useRef(false);
+  const initializedWorkspaceRef = useRef<string | null>(
+    cachedGraphSnapshot && readSavedViewport(cachedGraphSnapshot.workspaceId)
+      ? cachedGraphSnapshot.workspaceId
+      : null,
+  );
 
   const shellById = useMemo(() => {
     const map = new Map<string, EnvironmentThreadShell>();
@@ -727,13 +784,38 @@ export function NodeGraphPage() {
     setViewport({ x, y, scale });
   }, [snapshot]);
 
-  useEffect(() => {
-    if (snapshot && !hasFittedInitial.current) {
-      hasFittedInitial.current = true;
-      const timer = window.setTimeout(() => fitView(), 30);
-      return () => window.clearTimeout(timer);
+  // Restore saved pan/zoom per workspace; only auto-fit if no saved view exists yet.
+  useLayoutEffect(() => {
+    const wsId = snapshot?.workspaceId;
+    if (!wsId || initializedWorkspaceRef.current === wsId) return;
+    initializedWorkspaceRef.current = wsId;
+    const saved = readSavedViewport(wsId);
+    if (saved) {
+      setViewport(saved);
+      return;
     }
+    const timer = window.setTimeout(() => fitView(), 30);
+    return () => window.clearTimeout(timer);
   }, [fitView, snapshot]);
+
+  // Persist pan/zoom continuously so closing & reopening Nodes (esp. on mobile) restores the exact view.
+  useEffect(() => {
+    const wsId = snapshot?.workspaceId;
+    if (!wsId || initializedWorkspaceRef.current !== wsId) return;
+    lastViewportByWorkspace.set(wsId, viewport);
+    const timer = window.setTimeout(() => {
+      writeSavedViewport(wsId, viewportRef.current);
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [snapshot?.workspaceId, viewport]);
+
+  // Flush the latest viewport on unmount so quick closes never drop the last pan/zoom.
+  useEffect(() => {
+    return () => {
+      const wsId = initializedWorkspaceRef.current;
+      if (wsId) writeSavedViewport(wsId, viewportRef.current);
+    };
+  }, []);
 
   // Keyboard shortcuts: Escape closes modals/canvas, Ctrl+Z / Ctrl+Shift+Z undo/redo
   useEffect(() => {
@@ -1824,7 +1906,7 @@ export function NodeGraphPage() {
       setSnapshot(res.snapshot);
       setSelectedWorkspaceId(res.snapshot.workspaceId);
       setPositionOverrides({});
-      hasFittedInitial.current = false;
+      initializedWorkspaceRef.current = null;
       const g = res.result;
       const m = res.migration;
       setStatusNotice(
@@ -1968,7 +2050,9 @@ export function NodeGraphPage() {
                 value={snapshot.workspaceId}
                 onChange={(e) => {
                   const id = e.target.value;
-                  hasFittedInitial.current = false;
+                  const prevWsId = initializedWorkspaceRef.current;
+                  if (prevWsId) writeSavedViewport(prevWsId, viewportRef.current);
+                  initializedWorkspaceRef.current = null;
                   void nodeGraphApi
                     .activateWorkspace(id)
                     .then((next) => {
