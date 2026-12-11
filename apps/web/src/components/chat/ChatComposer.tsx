@@ -4562,8 +4562,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               }}
               data-chat-composer-body="true"
               className={cn(
-                "relative px-4 pb-2",
-                "pt-3.5 sm:pt-4",
+                "relative px-3 pb-1.5 sm:px-4 sm:pb-2",
+                "pt-2.5 sm:pt-4",
                 isComposerCollapsedMobile && "hidden",
               )}
             >

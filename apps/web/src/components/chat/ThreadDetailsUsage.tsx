@@ -69,7 +69,11 @@ export function ThreadDetailsUsage({
   model,
   providers,
   sources,
-}: Omit<ThreadDetailsUsageInput, "contextWindow"> & { readonly environmentId: EnvironmentId }) {
+  showResetInline = false,
+}: Omit<ThreadDetailsUsageInput, "contextWindow"> & {
+  readonly environmentId: EnvironmentId;
+  readonly showResetInline?: boolean;
+}) {
   const gt = useGT();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
@@ -86,7 +90,14 @@ export function ThreadDetailsUsage({
     >
       <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
         {resolved?.kind === "pool" ? (
-          resolved.windows.map((window) => <PoolRow key={window.id} window={window} now={now} />)
+          resolved.windows.map((window) => (
+            <PoolRow
+              key={window.id}
+              window={window}
+              now={now}
+              showResetInline={showResetInline}
+            />
+          ))
         ) : resolved?.limits.needsUsageAccess && providerInstanceId !== null ? (
           <UsageAccessRow
             environmentId={environmentId}
@@ -96,11 +107,21 @@ export function ThreadDetailsUsage({
         ) : (
           resolved &&
           (quotas.length === 0 || limitsNotice(resolved.limits) === null) && (
-            <InstanceRows limits={resolved.limits} now={now} />
+            <InstanceRows
+              limits={resolved.limits}
+              now={now}
+              showResetInline={showResetInline}
+            />
           )
         )}
         {quotas.map(({ key, accountLabel, window }) => (
-          <LimitRow key={key} window={window} now={now} accountLabel={accountLabel} />
+          <LimitRow
+            key={key}
+            window={window}
+            now={now}
+            accountLabel={accountLabel}
+            showResetInline={showResetInline}
+          />
         ))}
       </div>
     </ThreadDetailsSection>
@@ -110,9 +131,11 @@ export function ThreadDetailsUsage({
 function InstanceRows({
   limits,
   now,
+  showResetInline = false,
 }: {
   readonly limits: ServerProviderUsageLimits;
   readonly now: number;
+  readonly showResetInline?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -130,7 +153,14 @@ function InstanceRows({
       />
     );
   }
-  return limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />);
+  return limits.windows.map((window) => (
+    <LimitRow
+      key={window.id}
+      window={window}
+      now={now}
+      showResetInline={showResetInline}
+    />
+  ));
 }
 
 /** Limits that need Agent Foreman to read the agent's sign-in, which the user has not allowed yet. */
@@ -247,10 +277,12 @@ function LimitRow({
   window,
   now,
   accountLabel,
+  showResetInline = false,
 }: {
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
   readonly accountLabel?: string;
+  readonly showResetInline?: boolean;
 }) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
@@ -261,14 +293,16 @@ function LimitRow({
   const pace = paceOf(window, now);
   const timeLeft = paceRemainingPercent(window, now);
   const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+  const resetText =
+    window.resetsAt && resetsAt > now
+      ? gt`Resets in ${{ duration: formatDuration(resetsAt - now, m) }} · ${{ time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m) }}`
+      : null;
   const details = [
     accountLabel || null,
     pace && timeLeft !== null
       ? `${m(PACE_LABEL[pace])} · ${gt`${{ timeLeft }}% of the window left`}`
       : null,
-    window.resetsAt && resetsAt > now
-      ? gt`Resets in ${{ duration: formatDuration(resetsAt - now, m) }} · ${{ time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m) }}`
-      : null,
+    resetText,
   ].filter((detail) => detail !== null);
   return (
     <UsageRow
@@ -278,6 +312,7 @@ function LimitRow({
       tick={timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed)}
       value={`${displayed}%`}
       ariaValue={showUsed ? gt`${{ used: displayed }}% used` : gt`${{ left }}% left`}
+      subtitle={showResetInline ? resetText : null}
       description={details}
       opensUsage
       tooltip={
@@ -298,7 +333,15 @@ function LimitRow({
   );
 }
 
-function PoolRow({ window, now }: { readonly window: LimitPoolWindow; readonly now: number }) {
+function PoolRow({
+  window,
+  now,
+  showResetInline = false,
+}: {
+  readonly window: LimitPoolWindow;
+  readonly now: number;
+  readonly showResetInline?: boolean;
+}) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
   const m = useMessages();
@@ -317,13 +360,15 @@ function PoolRow({ window, now }: { readonly window: LimitPoolWindow; readonly n
           time: formatUpcomingTimestamp(resetsAt, timestampFormat, now, undefined, m),
         }
       : null;
-  const details = [
-    window.pace ? m(PACE_LABEL[window.pace]) : null,
+  const resetText =
     next && reset
       ? accounts > 1
         ? gt`+${{ percent: next.restoresPercent }}% in ${{ duration: reset.duration }} · ${{ time: reset.time }}`
         : gt`Resets in ${{ duration: reset.duration }} · ${{ time: reset.time }}`
-      : null,
+      : null;
+  const details = [
+    window.pace ? m(PACE_LABEL[window.pace]) : null,
+    resetText,
     sourceLabels.length > 0 ? gt`From ${{ sources: sourceLabels.join(", ") }}` : null,
   ].filter((detail) => detail !== null);
   return (
@@ -338,6 +383,7 @@ function PoolRow({ window, now }: { readonly window: LimitPoolWindow; readonly n
       }
       value={`${displayed}%`}
       ariaValue={showUsed ? gt`${{ used: displayed }}% used` : gt`${{ left }}% left`}
+      subtitle={showResetInline ? resetText : null}
       description={details}
       opensUsage
       tooltip={
@@ -370,6 +416,7 @@ export function UsageRow({
   tick = null,
   value,
   ariaValue = value,
+  subtitle = null,
   description = [],
   tooltip,
   muted = false,
@@ -383,6 +430,8 @@ export function UsageRow({
   readonly tick?: number | null;
   readonly value: string;
   readonly ariaValue?: string;
+  /** Optional inline secondary caption (e.g. reset countdown) shown right under the row. */
+  readonly subtitle?: string | null;
   /** Tooltip details a screen reader announces after the row's name. */
   readonly description?: readonly string[];
   readonly tooltip: ReactNode;
@@ -395,7 +444,8 @@ export function UsageRow({
     "aria-label": gt`${{ label }}: ${{ value: ariaValue }}`,
     "aria-describedby": description.length > 0 ? descriptionId : undefined,
     className: cn(
-      "col-span-3 grid h-6 grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
+      "col-span-3 grid grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
+      subtitle ? "min-h-6 py-1" : "h-6",
       opensUsage
         ? "group cursor-pointer active:bg-black/[0.06] dark:active:bg-white/[0.12]"
         : "cursor-default",
@@ -453,6 +503,11 @@ export function UsageRow({
         >
           {value}
         </span>
+        {subtitle ? (
+          <span className="col-span-3 mt-0.5 truncate text-[10px] leading-tight text-muted-foreground/80">
+            {subtitle}
+          </span>
+        ) : null}
         {description.length > 0 ? (
           <span id={descriptionId} hidden>
             {description.join(". ")}

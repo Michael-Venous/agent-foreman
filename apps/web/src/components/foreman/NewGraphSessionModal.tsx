@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_MODEL_BY_PROVIDER,
+  type EnvironmentId,
+  type ProjectId,
+  type ProviderInstanceId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { FolderPlusIcon, MessageSquarePlusIcon, XIcon } from "lucide-react";
 
 import { cn, newProjectId, newThreadId } from "~/lib/utils";
-import { useProjects, useServerConfigs } from "~/state/entities";
+import { useProjects } from "~/state/entities";
+import { useEnvironmentProviders, usePrimaryEnvironmentId } from "~/state/environments";
 import { projectEnvironment } from "~/state/projects";
 import { threadEnvironment } from "~/state/threads";
 import {
@@ -80,7 +87,8 @@ export function NewGraphSessionModal({
   onCreated,
 }: NewGraphSessionModalProps) {
   const projects = useProjects();
-  const serverConfigs = useServerConfigs();
+  const providersByEnvironment = useEnvironmentProviders();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const createThreadCmd = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const createProjectCmd = useAtomCommand(projectEnvironment.create, { reportFailure: false });
 
@@ -103,19 +111,31 @@ export function NewGraphSessionModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // If projects arrive shortly after mount while we fell back to "__custom__", switch to initial project.
+  useEffect(() => {
+    if (selectedProjectId === "__custom__" && customPath.length === 0 && initialProjectId !== "__custom__") {
+      setSelectedProjectId(initialProjectId);
+    }
+  }, [customPath.length, initialProjectId, selectedProjectId]);
+
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
 
   const targetEnvironmentId =
-    selectedProject?.environmentId ?? defaultEnvironmentId ?? projects[0]?.environmentId ?? null;
+    selectedProject?.environmentId ??
+    defaultEnvironmentId ??
+    projects[0]?.environmentId ??
+    primaryEnvironmentId ??
+    null;
 
   const availableProviders = useMemo(() => {
-    const config = targetEnvironmentId ? serverConfigs.get(targetEnvironmentId) : undefined;
-    const all = config?.providers ?? [];
-    return all.filter((p) => p.enabled && p.models.length > 0);
-  }, [serverConfigs, targetEnvironmentId]);
+    const all = (targetEnvironmentId ? providersByEnvironment.get(targetEnvironmentId) : undefined) ?? [];
+    const enabled = all.filter((p) => p.enabled);
+    const withModels = enabled.filter((p) => p.models.length > 0);
+    return withModels.length > 0 ? withModels : enabled;
+  }, [providersByEnvironment, targetEnvironmentId]);
 
   const initialProviderId = useMemo(() => {
     if (
@@ -150,23 +170,34 @@ export function NewGraphSessionModal({
     [availableProviders, providerInstanceId],
   );
 
+  const activeProviderModels = useMemo(() => {
+    if (!activeProvider) return [];
+    if (activeProvider.models.length > 0) return activeProvider.models;
+    const fallbackSlug = DEFAULT_MODEL_BY_PROVIDER[activeProvider.driver];
+    return fallbackSlug ? [{ slug: fallbackSlug, name: fallbackSlug, isDefault: true }] : [];
+  }, [activeProvider]);
+
   const [modelSlug, setModelSlug] = useState<string>(() => {
-    const models = activeProvider?.models ?? [];
-    if (saved.model && models.some((m) => m.slug === saved.model)) return saved.model;
-    if (defaultModel && models.some((m) => m.slug === defaultModel)) return defaultModel;
-    return models.find((m) => m.isDefault)?.slug ?? models[0]?.slug ?? "";
+    if (saved.model && activeProviderModels.some((m) => m.slug === saved.model)) return saved.model;
+    if (defaultModel && activeProviderModels.some((m) => m.slug === defaultModel)) return defaultModel;
+    return activeProviderModels.find((m) => m.isDefault)?.slug ?? activeProviderModels[0]?.slug ?? "";
   });
 
   useEffect(() => {
-    const models = activeProvider?.models ?? [];
-    if (models.length === 0) return;
-    if (models.some((m) => m.slug === modelSlug)) return;
-    if (saved.providerInstanceId === activeProvider?.instanceId && saved.model && models.some((m) => m.slug === saved.model)) {
+    if (activeProviderModels.length === 0) return;
+    if (activeProviderModels.some((m) => m.slug === modelSlug)) return;
+    if (
+      saved.providerInstanceId === activeProvider?.instanceId &&
+      saved.model &&
+      activeProviderModels.some((m) => m.slug === saved.model)
+    ) {
       setModelSlug(saved.model);
       return;
     }
-    setModelSlug(models.find((m) => m.isDefault)?.slug ?? models[0]?.slug ?? "");
-  }, [activeProvider, modelSlug, saved.model, saved.providerInstanceId]);
+    setModelSlug(
+      activeProviderModels.find((m) => m.isDefault)?.slug ?? activeProviderModels[0]?.slug ?? "",
+    );
+  }, [activeProvider, activeProviderModels, modelSlug, saved.model, saved.providerInstanceId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -213,7 +244,7 @@ export function NewGraphSessionModal({
         );
         if (existingByPath) {
           projectId = existingByPath.id;
-          fallbackTitle = existingByPath.name;
+          fallbackTitle = existingByPath.title;
         } else {
           const baseName = normalized.split("/").filter(Boolean).pop() ?? "Workspace";
           projectId = newProjectId();
@@ -240,7 +271,7 @@ export function NewGraphSessionModal({
         }
       } else if (selectedProject) {
         projectId = selectedProject.id;
-        fallbackTitle = selectedProject.name;
+        fallbackTitle = selectedProject.title;
       } else {
         setError("Choose a project folder.");
         setBusy(false);
@@ -345,7 +376,7 @@ export function NewGraphSessionModal({
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} — {p.workspaceRoot}
+                  {p.title} — {p.workspaceRoot}
                 </option>
               ))}
               <option value="__custom__">+ Custom folder path…</option>
@@ -405,7 +436,7 @@ export function NewGraphSessionModal({
               onChange={(e) => setModelSlug(e.target.value)}
               className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
             >
-              {activeProvider.models.map((m) => (
+              {activeProviderModels.map((m) => (
                 <option key={m.slug} value={m.slug}>
                   {m.name}
                   {m.isDefault ? " (default)" : ""}

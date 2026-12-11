@@ -473,7 +473,7 @@ export const ComposerUsageStatsControl = memo(function ComposerUsageStatsControl
 
             {/* Provider Usage Quotas / Rate Limits */}
             <div className="rounded-lg border border-border/60 bg-muted/20">
-              <ThreadDetailsUsage {...usage} environmentId={environmentId} />
+              <ThreadDetailsUsage {...usage} environmentId={environmentId} showResetInline />
             </div>
 
             {/* Session Directory & Metadata */}
