@@ -1,0 +1,126 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { ForemanNodeGraphStore } from "./NodeGraphStore.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "foreman-node-graph-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("ForemanNodeGraphStore", () => {
+  it("manages workspaces, nodes, layout, DAG edges with cycle prevention, annotations, junctions, and freeze state", () => {
+    const dir = makeTempDir();
+    const store = new ForemanNodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing-hapi.db"));
+    try {
+      const initial = store.getSnapshot();
+      expect(initial.workspaces).toHaveLength(1);
+      expect(initial.workspaceId).toBe("default");
+
+      store.addNode("node-a", { x: 100, y: 120 });
+      store.addNode("node-b", { x: 340, y: 260 });
+      store.connectEdge("node-a", "node-b");
+      expect(() => store.connectEdge("node-b", "node-a")).toThrow(/cycle/i);
+
+      store.upsertAnnotation({
+        id: "frame-1",
+        kind: "frame",
+        text: "Fumaris",
+        color: "blue",
+        x: 60,
+        y: 60,
+        width: 520,
+        height: 360,
+        members: ["node-a", "node-b"],
+      });
+      store.upsertJunction({
+        id: "j-1",
+        x: 200,
+        y: 220,
+        owner: "node-a",
+        label: "Fan-out",
+        rotation: 90,
+        targets: ["node-b"],
+      });
+      store.setFrozen("node-b", true, "Manual hold");
+
+      const snap = store.getSnapshot();
+      expect(snap.nodes).toHaveLength(2);
+      expect(snap.edges).toEqual([
+        expect.objectContaining({ owner: "node-a", child: "node-b" }),
+      ]);
+      expect(snap.annotations).toHaveLength(1);
+      expect(snap.junctions).toHaveLength(1);
+      expect(snap.frozen["node-b"]?.reason).toBe("Manual hold");
+
+      const cloned = store.createWorkspace("Clone", "default");
+      expect(cloned.nodes).toHaveLength(2);
+      expect(cloned.annotations).toHaveLength(1);
+      expect(cloned.junctions).toHaveLength(1);
+
+      store.activateWorkspace(cloned.workspaceId);
+      expect(store.getSnapshot().activeWorkspaceId).toBe(cloned.workspaceId);
+      expect(() => store.deleteWorkspace(cloned.workspaceId)).toThrow(/active/i);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("imports workspaces, positions, annotations, junctions, freeze states, and session metadata from legacy hapi.db", () => {
+    const dir = makeTempDir();
+    const hapiDbPath = join(dir, "hapi.db");
+    const hapi = new DatabaseSync(hapiDbPath);
+    hapi.exec(`
+      CREATE TABLE node_workspaces (id TEXT PRIMARY KEY, namespace TEXT, name TEXT, kind TEXT, created_at INTEGER, updated_at INTEGER);
+      CREATE TABLE node_graph_state (namespace TEXT PRIMARY KEY, active_workspace_id TEXT);
+      CREATE TABLE node_members (workspace_id TEXT, session_id TEXT, x REAL, y REAL, added_at INTEGER);
+      CREATE TABLE node_edges (workspace_id TEXT, child_id TEXT, owner_id TEXT, created_at INTEGER, created_by TEXT);
+      CREATE TABLE node_junctions (workspace_id TEXT, id TEXT, data TEXT);
+      CREATE TABLE node_edge_routes (workspace_id TEXT, child_id TEXT, junction_id TEXT);
+      CREATE TABLE node_annotations (workspace_id TEXT, id TEXT, data TEXT);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, metadata TEXT);
+      CREATE TABLE manual_pauses (session_id TEXT PRIMARY KEY, paused_at INTEGER, kind TEXT);
+
+      INSERT INTO node_workspaces VALUES ('ws-codex', 'default', 'codex', 'preset', 1, 2);
+      INSERT INTO node_graph_state VALUES ('default', 'ws-codex');
+      INSERT INTO node_members VALUES ('ws-codex', 'sess-1', 120, 240, 10);
+      INSERT INTO node_members VALUES ('ws-codex', 'sess-2', 420, 240, 11);
+      INSERT INTO node_edges VALUES ('ws-codex', 'sess-2', 'sess-1', 12, 'user');
+      INSERT INTO node_annotations VALUES ('ws-codex', 'ann-1', '{"id":"ann-1","kind":"frame","text":"Fumaris","color":"blue","x":80,"y":180,"width":600,"height":240,"members":["sess-1","sess-2"]}');
+      INSERT INTO sessions VALUES ('sess-1', '{"flavor":"agy","name":"fumaris dev AG","path":"/home/mrbcftw/fumaris","agySessionId":"agy-uuid-1","model":"gemini-4-neon-high"}');
+      INSERT INTO sessions VALUES ('sess-2', '{"flavor":"codex","name":"fumaris review","path":"/home/mrbcftw/fumaris","codexSessionId":"codex-uuid-2"}');
+      INSERT INTO manual_pauses VALUES ('sess-2', 999, 'freeze');
+    `);
+    hapi.close();
+
+    const store = new ForemanNodeGraphStore(join(dir, "graph.sqlite"), hapiDbPath);
+    try {
+      const snap = store.getSnapshot();
+      expect(snap.activeWorkspaceId).toBe("ws-codex");
+      expect(snap.nodes).toHaveLength(2);
+      expect(snap.edges).toHaveLength(1);
+      expect(snap.annotations).toHaveLength(1);
+      expect(snap.legacyMeta["sess-1"]).toMatchObject({
+        flavor: "agy",
+        title: "fumaris dev AG",
+        nativeSessionId: "agy-uuid-1",
+      });
+      expect(snap.frozen["sess-2"]).toBeDefined();
+    } finally {
+      store.close();
+    }
+  });
+});

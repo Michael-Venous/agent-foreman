@@ -1,0 +1,946 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+export type NodeAnnotationColor = "slate" | "blue" | "violet" | "green" | "amber";
+
+export interface NodeWorkspace {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "default" | "preset";
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface NodeMember {
+  readonly nodeId: string;
+  readonly x: number | null;
+  readonly y: number | null;
+  readonly addedAt: number;
+}
+
+export interface NodeEdge {
+  readonly owner: string;
+  readonly child: string;
+  readonly via?: string | undefined;
+  readonly createdAt: number;
+  readonly createdBy: string;
+}
+
+export interface NodeJunction {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly owner: string | null;
+  readonly label?: string | undefined;
+  readonly rotation?: 0 | 90 | 180 | 270 | undefined;
+  readonly targets?: readonly string[] | undefined;
+}
+
+export interface NodeAnnotation {
+  readonly id: string;
+  readonly kind: "frame" | "text";
+  readonly text: string;
+  readonly color: NodeAnnotationColor;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly members?: readonly string[] | undefined;
+}
+
+export interface NodeLegacyMeta {
+  readonly nodeId: string;
+  readonly flavor: string;
+  readonly title: string;
+  readonly path: string | null;
+  readonly nativeSessionId: string | null;
+  readonly model: string | null;
+  readonly threadId: string | null;
+}
+
+export interface NodeGraphSnapshot {
+  readonly activeWorkspaceId: string;
+  readonly workspaceId: string;
+  readonly workspaces: readonly NodeWorkspace[];
+  readonly nodes: readonly NodeMember[];
+  readonly edges: readonly NodeEdge[];
+  readonly junctions: readonly NodeJunction[];
+  readonly annotations: readonly NodeAnnotation[];
+  readonly frozen: Readonly<Record<string, { readonly frozenAt: number; readonly reason: string | null }>>;
+  readonly legacyMeta: Readonly<Record<string, NodeLegacyMeta>>;
+  readonly hapiDbAvailable: boolean;
+}
+
+export interface HapiImportResult {
+  readonly importedWorkspaces: number;
+  readonly importedNodes: number;
+  readonly importedEdges: number;
+  readonly importedAnnotations: number;
+  readonly importedJunctions: number;
+  readonly importedFrozen: number;
+  readonly activeWorkspaceId: string;
+}
+
+const DEFAULT_HAPI_DB_PATH = join(homedir(), ".hapi", "hapi.db");
+
+function safeJsonParse<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string") return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export class ForemanNodeGraphStore {
+  private readonly db: DatabaseSync;
+  private readonly defaultHapiDbPath: string;
+
+  constructor(dbPath: string, defaultHapiDbPath = DEFAULT_HAPI_DB_PATH) {
+    mkdirSync(dirname(dbPath), { recursive: true });
+    this.defaultHapiDbPath = defaultHapiDbPath;
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA synchronous = NORMAL;
+
+      CREATE TABLE IF NOT EXISTS node_workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'preset',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS node_graph_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        active_workspace_id TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS node_members (
+        workspace_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        x REAL,
+        y REAL,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, node_id),
+        FOREIGN KEY (workspace_id) REFERENCES node_workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS node_edges (
+        workspace_id TEXT NOT NULL,
+        child_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'user',
+        PRIMARY KEY (workspace_id, child_id),
+        FOREIGN KEY (workspace_id) REFERENCES node_workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS node_junctions (
+        workspace_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, id),
+        FOREIGN KEY (workspace_id) REFERENCES node_workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS node_edge_routes (
+        workspace_id TEXT NOT NULL,
+        child_id TEXT NOT NULL,
+        junction_id TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, child_id),
+        FOREIGN KEY (workspace_id) REFERENCES node_workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS node_annotations (
+        workspace_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, id),
+        FOREIGN KEY (workspace_id) REFERENCES node_workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS node_freeze (
+        node_id TEXT PRIMARY KEY,
+        frozen_at INTEGER NOT NULL,
+        reason TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS node_legacy_meta (
+        node_id TEXT PRIMARY KEY,
+        flavor TEXT NOT NULL,
+        title TEXT NOT NULL,
+        path TEXT,
+        native_session_id TEXT,
+        model TEXT,
+        thread_id TEXT
+      );
+    `);
+
+    this.ensureDefaultWorkspace();
+    this.autoImportHapiIfEmpty();
+  }
+
+  private ensureDefaultWorkspace(): string {
+    const existing = this.db
+      .prepare("SELECT active_workspace_id FROM node_graph_state WHERE id = 1")
+      .get() as { active_workspace_id: string } | undefined;
+    if (existing?.active_workspace_id) {
+      const ws = this.db
+        .prepare("SELECT id FROM node_workspaces WHERE id = ?")
+        .get(existing.active_workspace_id) as { id: string } | undefined;
+      if (ws) return ws.id;
+    }
+
+    const first = this.db
+      .prepare("SELECT id FROM node_workspaces ORDER BY CASE WHEN kind = 'default' THEN 0 ELSE 1 END, created_at ASC LIMIT 1")
+      .get() as { id: string } | undefined;
+    if (first?.id) {
+      this.db
+        .prepare("INSERT OR REPLACE INTO node_graph_state (id, active_workspace_id) VALUES (1, ?)")
+        .run(first.id);
+      return first.id;
+    }
+
+    const now = Date.now();
+    const id = "default";
+    this.db
+      .prepare(
+        "INSERT INTO node_workspaces (id, name, kind, created_at, updated_at) VALUES (?, ?, 'default', ?, ?)",
+      )
+      .run(id, "Default", now, now);
+    this.db
+      .prepare("INSERT OR REPLACE INTO node_graph_state (id, active_workspace_id) VALUES (1, ?)")
+      .run(id);
+    return id;
+  }
+
+  private autoImportHapiIfEmpty(): void {
+    const memberCount = (
+      this.db.prepare("SELECT COUNT(*) AS c FROM node_members").get() as { c: number }
+    ).c;
+    const workspaceCount = (
+      this.db.prepare("SELECT COUNT(*) AS c FROM node_workspaces").get() as { c: number }
+    ).c;
+    if (memberCount === 0 && workspaceCount <= 1 && existsSync(this.defaultHapiDbPath)) {
+      try {
+        this.importFromHapiDb(this.defaultHapiDbPath);
+      } catch {
+        // Non-fatal: user can trigger manual import later.
+      }
+    }
+  }
+
+  public close(): void {
+    this.db.close();
+  }
+
+  public resolveWorkspaceId(requested?: string | null): string {
+    const active = this.ensureDefaultWorkspace();
+    if (!requested) return active;
+    const row = this.db
+      .prepare("SELECT id FROM node_workspaces WHERE id = ?")
+      .get(requested) as { id: string } | undefined;
+    return row ? row.id : active;
+  }
+
+  public getSnapshot(requestedWorkspaceId?: string | null): NodeGraphSnapshot {
+    const activeWorkspaceId = this.ensureDefaultWorkspace();
+    const workspaceId = this.resolveWorkspaceId(requestedWorkspaceId);
+
+    const workspaces = (
+      this.db
+        .prepare(
+          "SELECT id, name, kind, created_at, updated_at FROM node_workspaces ORDER BY CASE WHEN kind = 'default' THEN 0 ELSE 1 END, created_at ASC",
+        )
+        .all() as Array<{
+        id: string;
+        name: string;
+        kind: string;
+        created_at: number;
+        updated_at: number;
+      }>
+    ).map((w) => ({
+      id: w.id,
+      name: w.name,
+      kind: (w.kind === "default" ? "default" : "preset") as "default" | "preset",
+      createdAt: w.created_at,
+      updatedAt: w.updated_at,
+    }));
+
+    const nodes = (
+      this.db
+        .prepare(
+          "SELECT node_id, x, y, added_at FROM node_members WHERE workspace_id = ? ORDER BY added_at ASC",
+        )
+        .all(workspaceId) as Array<{
+        node_id: string;
+        x: number | null;
+        y: number | null;
+        added_at: number;
+      }>
+    ).map((n) => ({
+      nodeId: n.node_id,
+      x: typeof n.x === "number" && Number.isFinite(n.x) ? n.x : null,
+      y: typeof n.y === "number" && Number.isFinite(n.y) ? n.y : null,
+      addedAt: n.added_at,
+    }));
+
+    const routeRows = this.db
+      .prepare("SELECT child_id, junction_id FROM node_edge_routes WHERE workspace_id = ?")
+      .all(workspaceId) as Array<{ child_id: string; junction_id: string }>;
+    const routeByChild = new Map(routeRows.map((r) => [r.child_id, r.junction_id]));
+
+    const edges = (
+      this.db
+        .prepare(
+          "SELECT owner_id, child_id, created_at, created_by FROM node_edges WHERE workspace_id = ? ORDER BY created_at ASC",
+        )
+        .all(workspaceId) as Array<{
+        owner_id: string;
+        child_id: string;
+        created_at: number;
+        created_by: string;
+      }>
+    ).map((e) => ({
+      owner: e.owner_id,
+      child: e.child_id,
+      ...(routeByChild.has(e.child_id) ? { via: routeByChild.get(e.child_id) } : {}),
+      createdAt: e.created_at,
+      createdBy: e.created_by,
+    }));
+
+    const junctions = (
+      this.db
+        .prepare("SELECT id, data_json FROM node_junctions WHERE workspace_id = ?")
+        .all(workspaceId) as Array<{ id: string; data_json: string }>
+    )
+      .map((row) => safeJsonParse<NodeJunction | null>(row.data_json, null))
+      .filter((item): item is NodeJunction => item !== null && typeof item.id === "string");
+
+    const annotations = (
+      this.db
+        .prepare("SELECT id, data_json FROM node_annotations WHERE workspace_id = ?")
+        .all(workspaceId) as Array<{ id: string; data_json: string }>
+    )
+      .map((row) => safeJsonParse<NodeAnnotation | null>(row.data_json, null))
+      .filter((item): item is NodeAnnotation => item !== null && typeof item.id === "string");
+
+    const frozen: Record<string, { readonly frozenAt: number; readonly reason: string | null }> = {};
+    for (const row of this.db
+      .prepare("SELECT node_id, frozen_at, reason FROM node_freeze")
+      .all() as Array<{ node_id: string; frozen_at: number; reason: string | null }>) {
+      frozen[row.node_id] = { frozenAt: row.frozen_at, reason: row.reason };
+    }
+
+    const legacyMeta: Record<string, NodeLegacyMeta> = {};
+    for (const row of this.db
+      .prepare(
+        "SELECT node_id, flavor, title, path, native_session_id, model, thread_id FROM node_legacy_meta",
+      )
+      .all() as Array<{
+      node_id: string;
+      flavor: string;
+      title: string;
+      path: string | null;
+      native_session_id: string | null;
+      model: string | null;
+      thread_id: string | null;
+    }>) {
+      legacyMeta[row.node_id] = {
+        nodeId: row.node_id,
+        flavor: row.flavor,
+        title: row.title,
+        path: row.path,
+        nativeSessionId: row.native_session_id,
+        model: row.model,
+        threadId: row.thread_id,
+      };
+    }
+
+    return {
+      activeWorkspaceId,
+      workspaceId,
+      workspaces,
+      nodes,
+      edges,
+      junctions,
+      annotations,
+      frozen,
+      legacyMeta,
+      hapiDbAvailable: existsSync(this.defaultHapiDbPath),
+    };
+  }
+
+  public addNode(
+    nodeId: string,
+    options?: {
+      readonly workspaceId?: string | null;
+      readonly x?: number | null;
+      readonly y?: number | null;
+    },
+  ): NodeGraphSnapshot {
+    const workspaceId = this.resolveWorkspaceId(options?.workspaceId);
+    const now = Date.now();
+    const x = typeof options?.x === "number" && Number.isFinite(options.x) ? options.x : null;
+    const y = typeof options?.y === "number" && Number.isFinite(options.y) ? options.y : null;
+    this.db
+      .prepare(
+        `INSERT INTO node_members (workspace_id, node_id, x, y, added_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, node_id) DO UPDATE SET
+           x = COALESCE(excluded.x, node_members.x),
+           y = COALESCE(excluded.y, node_members.y)`,
+      )
+      .run(workspaceId, nodeId, x, y, now);
+    this.touchWorkspace(workspaceId, now);
+    return this.getSnapshot(workspaceId);
+  }
+
+  public removeNodes(nodeIds: readonly string[], workspaceId?: string | null): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const removeMember = this.db.prepare(
+      "DELETE FROM node_members WHERE workspace_id = ? AND node_id = ?",
+    );
+    const removeEdges = this.db.prepare(
+      "DELETE FROM node_edges WHERE workspace_id = ? AND (child_id = ? OR owner_id = ?)",
+    );
+    const removeRoute = this.db.prepare(
+      "DELETE FROM node_edge_routes WHERE workspace_id = ? AND child_id = ?",
+    );
+    for (const id of nodeIds) {
+      if (!id) continue;
+      removeMember.run(ws, id);
+      removeEdges.run(ws, id, id);
+      removeRoute.run(ws, id);
+    }
+    this.touchWorkspace(ws);
+    return this.getSnapshot(ws);
+  }
+
+  public setLayout(
+    positions: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
+    workspaceId?: string | null,
+  ): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const now = Date.now();
+    const stmt = this.db.prepare(
+      `INSERT INTO node_members (workspace_id, node_id, x, y, added_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(workspace_id, node_id) DO UPDATE SET x = excluded.x, y = excluded.y`,
+    );
+    for (const [nodeId, pos] of Object.entries(positions)) {
+      if (
+        !nodeId ||
+        !pos ||
+        typeof pos.x !== "number" ||
+        typeof pos.y !== "number" ||
+        !Number.isFinite(pos.x) ||
+        !Number.isFinite(pos.y)
+      ) {
+        continue;
+      }
+      stmt.run(ws, nodeId, pos.x, pos.y, now);
+    }
+    this.touchWorkspace(ws, now);
+    return this.getSnapshot(ws);
+  }
+
+  public connectEdge(
+    owner: string,
+    child: string,
+    options?: { readonly workspaceId?: string | null; readonly via?: string | null; readonly createdBy?: string },
+  ): NodeGraphSnapshot {
+    if (!owner || !child || owner === child) {
+      throw new Error("Cannot connect a node to itself");
+    }
+    const ws = this.resolveWorkspaceId(options?.workspaceId);
+    // Cycle check: walk ancestors of `owner`; if `child` is an ancestor, reject.
+    const edgeRows = this.db
+      .prepare("SELECT child_id, owner_id FROM node_edges WHERE workspace_id = ?")
+      .all(ws) as Array<{ child_id: string; owner_id: string }>;
+    const parentOf = new Map(edgeRows.map((r) => [r.child_id, r.owner_id]));
+    let cursor: string | undefined = owner;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor)) {
+      if (cursor === child) {
+        throw new Error("Connection would create a cycle");
+      }
+      seen.add(cursor);
+      cursor = parentOf.get(cursor);
+    }
+
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO node_members (workspace_id, node_id, x, y, added_at) VALUES (?, ?, NULL, NULL, ?)`,
+      )
+      .run(ws, owner, now);
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO node_members (workspace_id, node_id, x, y, added_at) VALUES (?, ?, NULL, NULL, ?)`,
+      )
+      .run(ws, child, now);
+    this.db
+      .prepare(
+        `INSERT INTO node_edges (workspace_id, child_id, owner_id, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, child_id) DO UPDATE SET
+           owner_id = excluded.owner_id,
+           created_at = excluded.created_at,
+           created_by = excluded.created_by`,
+      )
+      .run(ws, child, owner, now, options?.createdBy ?? "user");
+
+    if (options?.via) {
+      this.db
+        .prepare(
+          `INSERT INTO node_edge_routes (workspace_id, child_id, junction_id)
+           VALUES (?, ?, ?)
+           ON CONFLICT(workspace_id, child_id) DO UPDATE SET junction_id = excluded.junction_id`,
+        )
+        .run(ws, child, options.via);
+    } else {
+      this.db
+        .prepare("DELETE FROM node_edge_routes WHERE workspace_id = ? AND child_id = ?")
+        .run(ws, child);
+    }
+
+    this.touchWorkspace(ws, now);
+    return this.getSnapshot(ws);
+  }
+
+  public disconnectEdge(child: string, workspaceId?: string | null): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    this.db.prepare("DELETE FROM node_edges WHERE workspace_id = ? AND child_id = ?").run(ws, child);
+    this.db
+      .prepare("DELETE FROM node_edge_routes WHERE workspace_id = ? AND child_id = ?")
+      .run(ws, child);
+    this.touchWorkspace(ws);
+    return this.getSnapshot(ws);
+  }
+
+  public upsertJunction(junction: NodeJunction, workspaceId?: string | null): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const id = junction.id?.trim() || randomUUID();
+    const clean: NodeJunction = {
+      id,
+      x: Number.isFinite(junction.x) ? junction.x : 0,
+      y: Number.isFinite(junction.y) ? junction.y : 0,
+      owner: junction.owner ?? null,
+      ...(junction.label ? { label: junction.label.slice(0, 120) } : {}),
+      ...(junction.rotation === 0 ||
+      junction.rotation === 90 ||
+      junction.rotation === 180 ||
+      junction.rotation === 270
+        ? { rotation: junction.rotation }
+        : {}),
+      ...(Array.isArray(junction.targets) ? { targets: junction.targets } : {}),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO node_junctions (workspace_id, id, data_json)
+         VALUES (?, ?, ?)
+         ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
+      )
+      .run(ws, id, JSON.stringify(clean));
+    this.touchWorkspace(ws);
+    return this.getSnapshot(ws);
+  }
+
+  public deleteJunction(id: string, workspaceId?: string | null): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    this.db.prepare("DELETE FROM node_junctions WHERE workspace_id = ? AND id = ?").run(ws, id);
+    this.db
+      .prepare("DELETE FROM node_edge_routes WHERE workspace_id = ? AND junction_id = ?")
+      .run(ws, id);
+    this.touchWorkspace(ws);
+    return this.getSnapshot(ws);
+  }
+
+  public upsertAnnotation(
+    annotation: NodeAnnotation,
+    workspaceId?: string | null,
+  ): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const id = annotation.id?.trim() || randomUUID();
+    const validColor: NodeAnnotationColor =
+      annotation.color === "blue" ||
+      annotation.color === "violet" ||
+      annotation.color === "green" ||
+      annotation.color === "amber"
+        ? annotation.color
+        : "slate";
+    const clean: NodeAnnotation = {
+      id,
+      kind: annotation.kind === "frame" ? "frame" : "text",
+      text: String(annotation.text ?? "").slice(0, 10_000),
+      color: validColor,
+      x: Number.isFinite(annotation.x) ? annotation.x : 0,
+      y: Number.isFinite(annotation.y) ? annotation.y : 0,
+      width: Math.max(140, Math.min(8000, Number.isFinite(annotation.width) ? annotation.width : 280)),
+      height: Math.max(80, Math.min(8000, Number.isFinite(annotation.height) ? annotation.height : 180)),
+      ...(annotation.kind === "frame" && Array.isArray(annotation.members)
+        ? { members: [...new Set(annotation.members)] }
+        : {}),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO node_annotations (workspace_id, id, data_json)
+         VALUES (?, ?, ?)
+         ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
+      )
+      .run(ws, id, JSON.stringify(clean));
+    this.touchWorkspace(ws);
+    return this.getSnapshot(ws);
+  }
+
+  public deleteAnnotation(id: string, workspaceId?: string | null): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    this.db.prepare("DELETE FROM node_annotations WHERE workspace_id = ? AND id = ?").run(ws, id);
+    this.touchWorkspace(ws);
+    return this.getSnapshot(ws);
+  }
+
+  public createWorkspace(name: string, cloneFromWorkspaceId?: string | null): NodeGraphSnapshot {
+    const cleanName = name.trim().slice(0, 80);
+    if (!cleanName) throw new Error("Workspace name cannot be empty");
+    const now = Date.now();
+    const id = randomUUID();
+    this.db
+      .prepare(
+        "INSERT INTO node_workspaces (id, name, kind, created_at, updated_at) VALUES (?, ?, 'preset', ?, ?)",
+      )
+      .run(id, cleanName, now, now);
+
+    if (cloneFromWorkspaceId) {
+      const source = this.resolveWorkspaceId(cloneFromWorkspaceId);
+      for (const row of this.db
+        .prepare("SELECT node_id, x, y, added_at FROM node_members WHERE workspace_id = ?")
+        .all(source) as Array<{ node_id: string; x: number | null; y: number | null; added_at: number }>) {
+        this.db
+          .prepare("INSERT INTO node_members (workspace_id, node_id, x, y, added_at) VALUES (?, ?, ?, ?, ?)")
+          .run(id, row.node_id, row.x, row.y, row.added_at);
+      }
+      for (const row of this.db
+        .prepare("SELECT child_id, owner_id, created_at, created_by FROM node_edges WHERE workspace_id = ?")
+        .all(source) as Array<{ child_id: string; owner_id: string; created_at: number; created_by: string }>) {
+        this.db
+          .prepare("INSERT INTO node_edges (workspace_id, child_id, owner_id, created_at, created_by) VALUES (?, ?, ?, ?, ?)")
+          .run(id, row.child_id, row.owner_id, row.created_at, row.created_by);
+      }
+      for (const row of this.db
+        .prepare("SELECT id, data_json FROM node_junctions WHERE workspace_id = ?")
+        .all(source) as Array<{ id: string; data_json: string }>) {
+        this.db
+          .prepare("INSERT INTO node_junctions (workspace_id, id, data_json) VALUES (?, ?, ?)")
+          .run(id, row.id, row.data_json);
+      }
+      for (const row of this.db
+        .prepare("SELECT child_id, junction_id FROM node_edge_routes WHERE workspace_id = ?")
+        .all(source) as Array<{ child_id: string; junction_id: string }>) {
+        this.db
+          .prepare("INSERT INTO node_edge_routes (workspace_id, child_id, junction_id) VALUES (?, ?, ?)")
+          .run(id, row.child_id, row.junction_id);
+      }
+      for (const row of this.db
+        .prepare("SELECT id, data_json FROM node_annotations WHERE workspace_id = ?")
+        .all(source) as Array<{ id: string; data_json: string }>) {
+        this.db
+          .prepare("INSERT INTO node_annotations (workspace_id, id, data_json) VALUES (?, ?, ?)")
+          .run(id, row.id, row.data_json);
+      }
+    }
+    return this.getSnapshot(id);
+  }
+
+  public activateWorkspace(id: string): NodeGraphSnapshot {
+    const row = this.db
+      .prepare("SELECT id FROM node_workspaces WHERE id = ?")
+      .get(id) as { id: string } | undefined;
+    if (!row) throw new Error("Workspace not found");
+    this.db
+      .prepare("INSERT OR REPLACE INTO node_graph_state (id, active_workspace_id) VALUES (1, ?)")
+      .run(id);
+    return this.getSnapshot(id);
+  }
+
+  public renameWorkspace(id: string, name: string): NodeGraphSnapshot {
+    const cleanName = name.trim().slice(0, 80);
+    if (!cleanName) throw new Error("Workspace name cannot be empty");
+    this.db
+      .prepare("UPDATE node_workspaces SET name = ?, updated_at = ? WHERE id = ?")
+      .run(cleanName, Date.now(), id);
+    return this.getSnapshot(id);
+  }
+
+  public deleteWorkspace(id: string): NodeGraphSnapshot {
+    const active = this.ensureDefaultWorkspace();
+    if (id === active) throw new Error("Cannot delete the active workspace");
+    const row = this.db
+      .prepare("SELECT kind FROM node_workspaces WHERE id = ?")
+      .get(id) as { kind: string } | undefined;
+    if (!row) throw new Error("Workspace not found");
+    if (row.kind === "default") throw new Error("Cannot delete the default workspace");
+    this.db.prepare("DELETE FROM node_workspaces WHERE id = ?").run(id);
+    return this.getSnapshot(active);
+  }
+
+  public setFrozen(nodeId: string, frozen: boolean, reason?: string | null): NodeGraphSnapshot {
+    if (frozen) {
+      this.db
+        .prepare(
+          `INSERT INTO node_freeze (node_id, frozen_at, reason)
+           VALUES (?, ?, ?)
+           ON CONFLICT(node_id) DO UPDATE SET frozen_at = excluded.frozen_at, reason = excluded.reason`,
+        )
+        .run(nodeId, Date.now(), reason ?? null);
+    } else {
+      this.db.prepare("DELETE FROM node_freeze WHERE node_id = ?").run(nodeId);
+    }
+    return this.getSnapshot();
+  }
+
+  public linkLegacyNode(nodeId: string, threadId: string): NodeGraphSnapshot {
+    this.db
+      .prepare("UPDATE node_legacy_meta SET thread_id = ? WHERE node_id = ?")
+      .run(threadId, nodeId);
+    return this.getSnapshot();
+  }
+
+  /**
+   * Read-only import of workspaces, node positions, frames, text boxes, junctions,
+   * ownership edges, freeze states, and session metadata from legacy `~/.hapi/hapi.db`.
+   */
+  public importFromHapiDb(hapiDbPath = this.defaultHapiDbPath): HapiImportResult {
+    if (!existsSync(hapiDbPath)) {
+      throw new Error(`HAPI database not found at ${hapiDbPath}`);
+    }
+    const src = new DatabaseSync(hapiDbPath, { open: true, readOnly: true });
+    try {
+      const srcWorkspaces = src
+        .prepare("SELECT id, name, kind, created_at, updated_at FROM node_workspaces")
+        .all() as Array<{
+        id: string;
+        name: string;
+        kind: string;
+        created_at: number;
+        updated_at: number;
+      }>;
+      const srcState = src
+        .prepare("SELECT active_workspace_id FROM node_graph_state LIMIT 1")
+        .get() as { active_workspace_id: string } | undefined;
+      const srcMembers = src
+        .prepare("SELECT workspace_id, session_id, x, y, added_at FROM node_members")
+        .all() as Array<{
+        workspace_id: string;
+        session_id: string;
+        x: number | null;
+        y: number | null;
+        added_at: number;
+      }>;
+      const srcEdges = src
+        .prepare("SELECT workspace_id, child_id, owner_id, created_at, created_by FROM node_edges")
+        .all() as Array<{
+        workspace_id: string;
+        child_id: string;
+        owner_id: string;
+        created_at: number;
+        created_by: string;
+      }>;
+      const srcJunctions = src
+        .prepare("SELECT workspace_id, id, data FROM node_junctions")
+        .all() as Array<{ workspace_id: string; id: string; data: string }>;
+      const srcEdgeRoutes = src
+        .prepare("SELECT workspace_id, child_id, junction_id FROM node_edge_routes")
+        .all() as Array<{ workspace_id: string; child_id: string; junction_id: string }>;
+      const srcAnnotations = src
+        .prepare("SELECT workspace_id, id, data FROM node_annotations")
+        .all() as Array<{ workspace_id: string; id: string; data: string }>;
+
+      const sessionById = new Map<
+        string,
+        {
+          flavor: string;
+          title: string;
+          path: string | null;
+          nativeSessionId: string | null;
+          model: string | null;
+        }
+      >();
+      for (const row of src
+        .prepare("SELECT id, metadata FROM sessions")
+        .all() as Array<{ id: string; metadata: string | null }>) {
+        const meta = safeJsonParse<Record<string, unknown>>(row.metadata, {});
+        const flavor = typeof meta.flavor === "string" ? meta.flavor : "unknown";
+        const summaryObj =
+          meta.summary && typeof meta.summary === "object"
+            ? (meta.summary as Record<string, unknown>)
+            : null;
+        const title =
+          (typeof meta.name === "string" && meta.name.trim()) ||
+          (typeof summaryObj?.text === "string" && summaryObj.text.trim()) ||
+          (typeof meta.path === "string" ? meta.path.split("/").pop() || row.id.slice(0, 8) : row.id.slice(0, 8));
+        const nativeSessionId =
+          (typeof meta.agySessionId === "string" && meta.agySessionId) ||
+          (typeof meta.codexSessionId === "string" && meta.codexSessionId) ||
+          (typeof meta.claudeSessionId === "string" && meta.claudeSessionId) ||
+          (typeof meta.opencodeSessionId === "string" && meta.opencodeSessionId) ||
+          null;
+        sessionById.set(row.id, {
+          flavor,
+          title,
+          path: typeof meta.path === "string" ? meta.path : null,
+          nativeSessionId,
+          model: typeof meta.model === "string" ? meta.model : null,
+        });
+      }
+
+      const srcFrozen: Array<{ session_id: string; paused_at: number }> = [];
+      try {
+        for (const row of src
+          .prepare("SELECT session_id, paused_at, kind FROM manual_pauses WHERE kind = 'freeze'")
+          .all() as Array<{ session_id: string; paused_at: number; kind: string }>) {
+          srcFrozen.push({ session_id: row.session_id, paused_at: row.paused_at });
+        }
+      } catch {
+        // manual_pauses table may not exist in older DBs.
+      }
+
+      this.db.exec("BEGIN");
+      try {
+        // Drop empty placeholder default workspace when real HAPI workspaces exist
+        if (srcWorkspaces.length > 0) {
+          const emptyDefault = this.db
+            .prepare(
+              `SELECT w.id FROM node_workspaces w
+               LEFT JOIN node_members m ON m.workspace_id = w.id
+               WHERE w.id = 'default'
+               GROUP BY w.id HAVING COUNT(m.node_id) = 0`,
+            )
+            .get() as { id: string } | undefined;
+          if (emptyDefault) {
+            this.db.prepare("DELETE FROM node_workspaces WHERE id = 'default'").run();
+          }
+        }
+
+        const upsertWs = this.db.prepare(
+          `INSERT INTO node_workspaces (id, name, kind, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+        );
+        for (const ws of srcWorkspaces) {
+          upsertWs.run(ws.id, ws.name, ws.kind === "default" ? "default" : "preset", ws.created_at, ws.updated_at);
+        }
+
+        const upsertMember = this.db.prepare(
+          `INSERT INTO node_members (workspace_id, node_id, x, y, added_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(workspace_id, node_id) DO UPDATE SET x = excluded.x, y = excluded.y`,
+        );
+        const upsertLegacy = this.db.prepare(
+          `INSERT INTO node_legacy_meta (node_id, flavor, title, path, native_session_id, model, thread_id)
+           VALUES (?, ?, ?, ?, ?, ?, NULL)
+           ON CONFLICT(node_id) DO UPDATE SET
+             flavor = excluded.flavor,
+             title = excluded.title,
+             path = excluded.path,
+             native_session_id = excluded.native_session_id,
+             model = excluded.model`,
+        );
+        for (const m of srcMembers) {
+          upsertMember.run(m.workspace_id, m.session_id, m.x, m.y, m.added_at);
+          const info = sessionById.get(m.session_id);
+          if (info) {
+            upsertLegacy.run(
+              m.session_id,
+              info.flavor,
+              info.title,
+              info.path,
+              info.nativeSessionId,
+              info.model,
+            );
+          }
+        }
+
+        const upsertEdge = this.db.prepare(
+          `INSERT INTO node_edges (workspace_id, child_id, owner_id, created_at, created_by)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(workspace_id, child_id) DO UPDATE SET owner_id = excluded.owner_id`,
+        );
+        for (const e of srcEdges) {
+          upsertEdge.run(e.workspace_id, e.child_id, e.owner_id, e.created_at, e.created_by);
+        }
+
+        const upsertJunction = this.db.prepare(
+          `INSERT INTO node_junctions (workspace_id, id, data_json)
+           VALUES (?, ?, ?)
+           ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
+        );
+        for (const j of srcJunctions) {
+          upsertJunction.run(j.workspace_id, j.id, j.data);
+        }
+
+        const upsertRoute = this.db.prepare(
+          `INSERT INTO node_edge_routes (workspace_id, child_id, junction_id)
+           VALUES (?, ?, ?)
+           ON CONFLICT(workspace_id, child_id) DO UPDATE SET junction_id = excluded.junction_id`,
+        );
+        for (const r of srcEdgeRoutes) {
+          upsertRoute.run(r.workspace_id, r.child_id, r.junction_id);
+        }
+
+        const upsertAnnotation = this.db.prepare(
+          `INSERT INTO node_annotations (workspace_id, id, data_json)
+           VALUES (?, ?, ?)
+           ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
+        );
+        for (const a of srcAnnotations) {
+          upsertAnnotation.run(a.workspace_id, a.id, a.data);
+        }
+
+        const upsertFrozen = this.db.prepare(
+          `INSERT INTO node_freeze (node_id, frozen_at, reason)
+           VALUES (?, ?, 'Imported from HAPI')
+           ON CONFLICT(node_id) DO NOTHING`,
+        );
+        for (const f of srcFrozen) {
+          upsertFrozen.run(f.session_id, f.paused_at);
+        }
+
+        const activeId = srcState?.active_workspace_id ?? srcWorkspaces[0]?.id ?? this.ensureDefaultWorkspace();
+        this.db
+          .prepare("INSERT OR REPLACE INTO node_graph_state (id, active_workspace_id) VALUES (1, ?)")
+          .run(activeId);
+
+        this.db.exec("COMMIT");
+        return {
+          importedWorkspaces: srcWorkspaces.length,
+          importedNodes: srcMembers.length,
+          importedEdges: srcEdges.length,
+          importedAnnotations: srcAnnotations.length,
+          importedJunctions: srcJunctions.length,
+          importedFrozen: srcFrozen.length,
+          activeWorkspaceId: activeId,
+        };
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
+      }
+    } finally {
+      src.close();
+    }
+  }
+
+  private touchWorkspace(workspaceId: string, now = Date.now()): void {
+    this.db
+      .prepare("UPDATE node_workspaces SET updated_at = ? WHERE id = ?")
+      .run(now, workspaceId);
+  }
+}
