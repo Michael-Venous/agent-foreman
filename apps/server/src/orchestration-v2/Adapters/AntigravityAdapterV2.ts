@@ -1,5 +1,6 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  antigravityEffectiveContextWindow,
   ProviderDriverKind,
   ProviderInstanceId,
   type OrchestrationV2ProviderCapabilities,
@@ -388,12 +389,7 @@ export function makeAntigravityAcpAdapterFlavor(
     geminiPromptUsage: true,
     // Antigravity ACP emits raw model size (1,048,576) in usage_update, whereas its active
     // checkpointer auto-compacts at 512,000 for Gemini 4 models and 840,000 for Claude 5.5.
-    getModelContextWindow: (selection) => {
-      const model = selection.model.trim().toLowerCase();
-      if (model.startsWith("claude-")) return 840_000;
-      if (model.startsWith("gemini-") || model === "default" || model === "") return 512_000;
-      return undefined;
-    },
+    getModelContextWindow: (selection) => antigravityEffectiveContextWindow(selection.model),
     ...(profileDirectory === undefined
       ? {}
       : {

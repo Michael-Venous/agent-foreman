@@ -3532,9 +3532,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           usage: ThreadTokenUsageSnapshot,
         ) {
           if (sessionId !== (yield* Ref.get(activeSessionId))) return usage;
-          const selection = yield* Ref.get(activeSelection);
+          const selection = (yield* Ref.get(activeSelection)) ?? input.modelSelection;
           const setup = yield* Ref.get(activeSessionSetup);
-          if (selection === null || setup === null) return usage;
+          if (setup === null) return usage;
           const maxTokens = flavor.getModelContextWindow?.(selection, setup);
           return maxTokens === undefined ? usage : { ...usage, maxTokens };
         });
@@ -7816,11 +7816,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
             if (stateEvent === undefined) return;
             if (stateEvent._tag === "UsageUpdated") {
+              const usage = yield* withModelContextWindow(notification.sessionId, stateEvent.usage);
               yield* Ref.update(contextUsageBySessionId, (current) =>
-                new Map(current).set(notification.sessionId, stateEvent.usage),
+                new Map(current).set(notification.sessionId, usage),
               );
               if (context?.nativeThreadId === notification.sessionId) {
-                context.contextUsage = stateEvent.usage;
+                context.contextUsage = usage;
               }
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
@@ -11974,6 +11975,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const rememberedContextUsage = (yield* Ref.get(contextUsageBySessionId)).get(
               requestedSessionId,
             );
+            const rawInitialContextUsage =
+              rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null;
+            const initialContextUsage =
+              rawInitialContextUsage === null
+                ? null
+                : yield* withModelContextWindow(requestedSessionId, rawInitialContextUsage);
+            if (initialContextUsage !== null) {
+              yield* Ref.update(contextUsageBySessionId, (current) =>
+                new Map(current).set(requestedSessionId, initialContextUsage),
+              );
+            }
             const rememberedNativeMetadata = (yield* Ref.get(nativeMetadataBySessionId)).get(
               requestedSessionId,
             );
@@ -12017,7 +12029,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               assistant: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               closingAssistantSegments: [],
-              contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
+              contextUsage: initialContextUsage,
               nativeMetadata: initialNativeMetadata,
               tools: new Map(),
               claimedToolResults: new Map(),
@@ -12865,10 +12877,24 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* Ref.set(activeInteractionMode, nextRuntimePolicy.interactionMode);
                   }
                   const now = yield* DateTime.now;
+                  const existingContextUsage =
+                    (yield* Ref.get(contextUsageBySessionId)).get(sessionId) ??
+                    threadInput.providerThread.contextUsage ??
+                    null;
+                  const contextUsage =
+                    existingContextUsage === null
+                      ? null
+                      : yield* withModelContextWindow(sessionId, existingContextUsage);
+                  if (contextUsage !== null) {
+                    yield* Ref.update(contextUsageBySessionId, (current) =>
+                      new Map(current).set(sessionId, contextUsage),
+                    );
+                  }
                   return {
                     ...threadInput.providerThread,
                     providerSessionId: input.providerSessionId,
                     status: "idle" as const,
+                    contextUsage,
                     updatedAt: now,
                   };
                 }),

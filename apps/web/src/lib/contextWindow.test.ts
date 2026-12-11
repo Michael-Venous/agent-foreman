@@ -178,6 +178,25 @@ describe("latestProviderTurnTokenUsage", () => {
       }),
     ).toBe(true);
   });
+
+  it("applies Antigravity effective compaction windows for Gemini 4 and Claude models", () => {
+    const providerThread = {
+      id: ProviderThreadId.make("pt-ag"),
+      driver: "antigravity" as const,
+      contextUsage: { usedTokens: 256_000, maxTokens: 1_048_576 },
+      updatedAt: DateTime.makeUnsafe("2026-12-11T09:00:00.000Z"),
+    };
+    const neon = deriveLatestContextWindowSnapshot([], null, providerThread, {
+      model: "gemini-4-neon",
+    });
+    expect(neon?.maxTokens).toBe(512_000);
+    expect(neon?.usedPercentage).toBe(50);
+
+    const claude = deriveLatestContextWindowSnapshot([], null, providerThread, {
+      model: "claude-opus-5-5",
+    });
+    expect(claude?.maxTokens).toBe(840_000);
+  });
 });
 
 describe("formatContextWindowTokens", () => {

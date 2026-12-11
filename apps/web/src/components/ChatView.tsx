@@ -1782,6 +1782,7 @@ export default function ChatView(props: ChatViewProps) {
     serverVisibleTurnItems ?? [],
     activeThreadLiveTokenUsage,
     activeProviderThread,
+    activeThread?.modelSelection,
   );
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(
     serverProjection,

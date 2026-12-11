@@ -1,4 +1,5 @@
 import {
+  antigravityEffectiveContextWindow,
   resolveIdleCompaction,
   type ModelSelection,
   type OrchestrationV2ProviderTurn,
@@ -142,12 +143,28 @@ function compactionSnapshot(
   };
 }
 
+function effectiveMaxTokens(
+  reportedMaxTokens: number | null,
+  providerThread?: Pick<OrchestrationV2ProviderThread, "driver"> | null,
+  modelSelection?: Pick<ModelSelection, "model"> | null,
+): number | null {
+  if (providerThread?.driver === "antigravity" && modelSelection != null) {
+    const effective = antigravityEffectiveContextWindow(modelSelection.model);
+    if (effective !== undefined) return effective;
+  }
+  return reportedMaxTokens;
+}
+
 export function deriveLatestContextWindowSnapshot(
   entries: ReadonlyArray<{
     readonly item: ThreadStructureTurnItem;
   }>,
   liveUsage?: OrchestrationV2ProviderTurnTokenUsage | null,
-  providerThread?: Pick<OrchestrationV2ProviderThread, "id" | "contextUsage" | "updatedAt"> | null,
+  providerThread?: Pick<
+    OrchestrationV2ProviderThread,
+    "id" | "contextUsage" | "updatedAt"
+  > & { readonly driver?: OrchestrationV2ProviderThread["driver"] } | null,
+  modelSelection?: Pick<ModelSelection, "model"> | null,
 ): ContextWindowSnapshot | null {
   const latestCompletedCompaction = entries.findLast(
     (entry): entry is { readonly item: CompactionItem } =>
@@ -167,7 +184,11 @@ export function deriveLatestContextWindowSnapshot(
     if (usageUpdatedAt === null || Date.parse(compactedAt) > Date.parse(usageUpdatedAt)) {
       return compactionSnapshot(
         latestCompletedCompaction,
-        liveUsage?.maxTokens ?? asFiniteNumber(providerThread?.contextUsage?.maxTokens),
+        effectiveMaxTokens(
+          liveUsage?.maxTokens ?? asFiniteNumber(providerThread?.contextUsage?.maxTokens),
+          providerThread,
+          modelSelection,
+        ),
         compactedAt,
       );
     }
@@ -175,7 +196,7 @@ export function deriveLatestContextWindowSnapshot(
 
   if (liveUsage != null) {
     const usedTokens = Math.max(0, liveUsage.usedTokens);
-    const maxTokens = liveUsage.maxTokens ?? null;
+    const maxTokens = effectiveMaxTokens(liveUsage.maxTokens ?? null, providerThread, modelSelection);
     const usedPercentage =
       maxTokens !== null && maxTokens > 0 ? Math.min(100, (usedTokens / maxTokens) * 100) : null;
     const remainingTokens =
@@ -212,7 +233,11 @@ export function deriveLatestContextWindowSnapshot(
     providerUsage !== undefined &&
     providerUsageUpdatedAt !== undefined
   ) {
-    const maxTokens = asFiniteNumber(providerUsage.maxTokens);
+    const maxTokens = effectiveMaxTokens(
+      asFiniteNumber(providerUsage.maxTokens),
+      providerThread,
+      modelSelection,
+    );
     const usedTokens = providerUsage.usedTokens;
     const usedPercentage =
       maxTokens !== null && maxTokens > 0 ? Math.min(100, (usedTokens / maxTokens) * 100) : null;
@@ -373,6 +398,7 @@ export function compactBeforeSendTokens(input: {
     input.visibleTurnItems,
     liveUsage,
     providerThread,
+    input.selection,
   );
   return contextWindow !== null &&
     shouldOfferResumeCompaction({

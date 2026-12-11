@@ -148,6 +148,30 @@ export const PREFERRED_DEFAULT_CODEX_MODELS: ReadonlyArray<string> = [
 export const DEFAULT_TEXT_GENERATION_MODEL = "gpt-6-luna";
 /** The model an Antigravity instance advertises as its default. Never send this ID to ACP. */
 export const ANTIGRAVITY_DEFAULT_MODEL = "antigravity-default";
+
+/**
+ * Effective auto-compaction context window for Antigravity models.
+ * Antigravity ACP reports the raw model size (e.g. 1,048,576) in `usage_update`,
+ * whereas its active checkpointer auto-compacts at 512,000 for Gemini 4 models
+ * and 840,000 for Claude 5.5 models.
+ */
+export function antigravityEffectiveContextWindow(model: string): number | undefined {
+  const normalized = model.trim().toLowerCase();
+  if (normalized.startsWith("claude-")) return 840_000;
+  if (
+    normalized.startsWith("gemini-") ||
+    normalized === "neon" ||
+    normalized.startsWith("neon-") ||
+    normalized === "hydrogen" ||
+    normalized.startsWith("hydrogen-") ||
+    normalized === "default" ||
+    normalized === ANTIGRAVITY_DEFAULT_MODEL ||
+    normalized === ""
+  ) {
+    return 512_000;
+  }
+  return undefined;
+}
 export const DEFAULT_TEXT_GENERATION_REASONING_EFFORT = "low";
 
 /** Let Muse pick the account's default model. Never send this ID to Muse. */

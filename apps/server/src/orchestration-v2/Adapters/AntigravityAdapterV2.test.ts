@@ -5445,3 +5445,90 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("AntigravityAdapterV2 context window", () => {
+  it.effect("rewrites raw 1M usage_update size to Antigravity's 512k Gemini compaction window", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const path = yield* Path.Path;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const mockAgentPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdate:
+        | ((notification: EffectAcpSchema.SessionNotification) => Effect.Effect<void>)
+        | undefined;
+      const instanceId = ProviderInstanceId.make("antigravity-context-window-test");
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+        makeRuntime: (input) =>
+          makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd: input.cwd,
+              env: { T3_ACP_ANTIGRAVITY: "1" },
+            },
+          }).pipe(
+            Effect.provideService(SecureRandom.SecureRandom, crypto),
+            Effect.map((runtime): RuntimeService => ({
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Effect.sync(() => {
+                  sessionUpdate = handler;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+            })),
+          ),
+      });
+      const threadId = ThreadId.make("thread-antigravity-context-window");
+      const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const session = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-antigravity-context-window"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* session.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.isDefined(sessionUpdate);
+      yield* sessionUpdate!({
+        sessionId: providerThread.nativeThreadRef!.nativeId,
+        update: { sessionUpdate: "usage_update", used: 256_000, size: 1_048_576 },
+      });
+      const updated = Option.getOrThrow(
+        yield* Stream.fromQueue(events).pipe(
+          Stream.filter(
+            (
+              event,
+            ): event is Extract<
+              ProviderAdapter.ProviderAdapterV2Event,
+              { readonly type: "provider_thread.updated" }
+            > => event.type === "provider_thread.updated" && event.providerThread.contextUsage !== null,
+          ),
+          Stream.runHead,
+        ),
+      );
+      assert.equal(updated.providerThread.contextUsage?.usedTokens, 256_000);
+      assert.equal(updated.providerThread.contextUsage?.maxTokens, 512_000);
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
