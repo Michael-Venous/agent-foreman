@@ -1,19 +1,28 @@
-# Agent Foreman v2
+# Agent Foreman
 
-Self-hosted, web- and mobile-first multi-agent control plane with a first-class interactive **Node Graph** canvas, mid-thread provider switching, real streaming `/btw` side chats, native + portable branching/editing, and direct protocol support for **Antigravity (ACP)**, **Claude Code (Agent SDK)**, **Codex (App Server)**, and **OpenCode (v1/v2)**.
+Self-hosted web and mobile control center for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** over Tailscale.
 
-*Unofficial derivative based on the open-source MIT [T3 Code](https://github.com/pingdotgg/t3code) codebase (see `THIRD_PARTY_MIT_T3CODE.txt`). Not affiliated with or endorsed by T3 Tools, Inc.*
+## Highlights
 
-## What's Live in Milestone 1
-- **Always-visible top `Nodes` button** across chat and workspace views, toggling a zero-teardown full-canvas Node Graph (`/_chat/graph`).
-- **Node Graph backend** (`apps/server/src/foreman/NodeGraphStore.ts`, `NodeGraphHttp.ts`) backed by `node:sqlite` WAL with workspaces, DAG ownership edges, frames, text boxes, branch junctions, Freeze state, and automatic read-only import from `~/.hapi/hapi.db`.
-- **Streamlined UI**: Git/PR/Issues/Worktree panels tucked out of default view into the Thread Details submenu; Usage, Context, Lineage, Side Chats, and Tasks surfaced cleanly.
-- **Native provider parity**: Antigravity ACP (`512k` Gemini 4 / `840k` Claude 5.5 effective compaction ceiling, `full-access` default), Claude Agent SDK, Codex App Server, OpenCode v1/v2, mid-thread provider switching with delta handoffs, real streaming `/btw` side chats, and working fork + edit-from-here checkpoints.
+- **Always-visible Node Graph (`Nodes`)**: Visual multi-workspace canvas with parent→child oversight edges, junctions, color-coded frames/notes, Freeze toggles, marquee multi-select, undo/redo, and auto-layout.
+- **Native Provider Integrations**: Direct Claude Agent SDK, Codex App Server, Antigravity ACP (sharing `~/.gemini/antigravity-cli` history & native keyring auth), and OpenCode support with accurate context windows, live subagent tracking, usage limits, branching/forking, edit-from-here, streaming `/btw` side chats, and mid-thread provider switching.
+- **Native Multi-Agent Coordination**: Built-in MCP tools (`t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_thread_wait`, `foreman_node_graph`) with strict Freeze enforcement, `@` thread reference chips, per-thread Scratchlist notes, and Scheduled Sends.
+- **Consolidated Single-Service Deployment**: One Node.js server (`agent-foreman.service`) and one state directory (`~/.local/state/agent-foreman/`).
 
-## Build & Run
+## Quick Start
+
 ```bash
 pnpm install
 pnpm build
-cd apps/server && node scripts/cli.ts build
-node apps/server/dist/bin.mjs serve --base-dir ~/.local/state/agent-foreman-v2 --host 0.0.0.0 --port 3773 --lan
+node apps/server/dist/bin.mjs serve --base-dir ~/.local/state/agent-foreman --host 127.0.0.1 --port 3006
 ```
+
+Mint a one-time browser pairing code:
+
+```bash
+node apps/server/dist/bin.mjs auth pairing create --base-dir ~/.local/state/agent-foreman --ttl 1h
+```
+
+## Attribution
+
+Built on MIT-licensed open-source foundations; see [THIRD_PARTY_MIT_T3CODE.txt](./THIRD_PARTY_MIT_T3CODE.txt) and [LICENSE](./LICENSE).

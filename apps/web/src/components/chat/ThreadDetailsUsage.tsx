@@ -133,7 +133,7 @@ function InstanceRows({
   return limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />);
 }
 
-/** Limits that need T3 to read the agent's sign-in, which the user has not allowed yet. */
+/** Limits that need Agent Foreman to read the agent's sign-in, which the user has not allowed yet. */
 function UsageAccessRow({
   environmentId,
   instanceId,

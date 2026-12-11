@@ -158,7 +158,7 @@ export const UsageSummaryInput = Schema.Struct({
 });
 export type UsageSummaryInput = typeof UsageSummaryInput.Type;
 
-/** An enabled provider whose usage files T3 has not been allowed to read yet. Nothing was read. */
+/** An enabled provider whose usage files Agent Foreman has not been allowed to read yet. Nothing was read. */
 export const UsageAccessRequest = Schema.Struct({
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,

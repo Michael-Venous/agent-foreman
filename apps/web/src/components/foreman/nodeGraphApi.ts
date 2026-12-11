@@ -70,6 +70,33 @@ export interface NodeGraphSnapshot {
   readonly hapiDbAvailable: boolean;
 }
 
+export interface ScratchlistItem {
+  readonly id: string;
+  readonly threadId: string;
+  readonly text: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export type ScheduledSendStatus =
+  | "pending"
+  | "sending"
+  | "sent"
+  | "cancelled"
+  | "blocked_frozen"
+  | "failed";
+
+export interface ScheduledSend {
+  readonly id: string;
+  readonly threadId: string;
+  readonly text: string;
+  readonly scheduledAt: number;
+  readonly status: ScheduledSendStatus;
+  readonly error: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 export interface HapiImportResponse {
   readonly result: {
     readonly importedWorkspaces: number;
@@ -78,7 +105,17 @@ export interface HapiImportResponse {
     readonly importedAnnotations: number;
     readonly importedJunctions: number;
     readonly importedFrozen: number;
+    readonly importedScratchlist?: number;
+    readonly importedScheduled?: number;
     readonly activeWorkspaceId: string;
+  } | null;
+  readonly migration?: {
+    readonly projectsCreated: number;
+    readonly projectsMatched: number;
+    readonly threadsImported: number;
+    readonly threadsAlreadyPresent: number;
+    readonly threadsSkipped: number;
+    readonly hapiDbFound: boolean;
   };
   readonly snapshot: NodeGraphSnapshot;
 }
@@ -197,10 +234,53 @@ export const nodeGraphApi = {
       body: JSON.stringify({ nodeId, threadId }),
     });
   },
+  autoLayout(workspaceId?: string | null) {
+    return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/auto-layout", {
+      method: "POST",
+      body: JSON.stringify({ workspaceId }),
+    });
+  },
   importHapi() {
     return requestJson<HapiImportResponse>("/api/foreman/node-graph/import-hapi", {
       method: "POST",
       body: JSON.stringify({}),
+    });
+  },
+  listScratchlist(threadId: string) {
+    return requestJson<{ readonly items: readonly ScratchlistItem[] }>(
+      `/api/foreman/scratchlist?threadId=${encodeURIComponent(threadId)}`,
+      { method: "GET" },
+    );
+  },
+  upsertScratchItem(threadId: string, text: string, id?: string | null) {
+    return requestJson<{ readonly item: ScratchlistItem }>("/api/foreman/scratchlist", {
+      method: "POST",
+      body: JSON.stringify({ threadId, text, id }),
+    });
+  },
+  deleteScratchItem(id: string) {
+    return requestJson<{ readonly deleted: boolean }>("/api/foreman/scratchlist/delete", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    });
+  },
+  listScheduledSends(threadId?: string | null) {
+    const query = threadId ? `?threadId=${encodeURIComponent(threadId)}` : "";
+    return requestJson<{ readonly items: readonly ScheduledSend[] }>(
+      `/api/foreman/scheduled-sends${query}`,
+      { method: "GET" },
+    );
+  },
+  createScheduledSend(threadId: string, text: string, scheduledAt: number) {
+    return requestJson<{ readonly item: ScheduledSend }>("/api/foreman/scheduled-sends", {
+      method: "POST",
+      body: JSON.stringify({ threadId, text, scheduledAt }),
+    });
+  },
+  cancelScheduledSend(id: string) {
+    return requestJson<{ readonly cancelled: boolean }>("/api/foreman/scheduled-sends/cancel", {
+      method: "POST",
+      body: JSON.stringify({ id }),
     });
   },
 };

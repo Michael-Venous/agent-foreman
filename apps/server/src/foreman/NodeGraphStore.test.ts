@@ -123,4 +123,41 @@ describe("ForemanNodeGraphStore", () => {
       store.close();
     }
   });
+
+  it("manages scratchlist, scheduled sends, subtree traversal, and auto-layout", () => {
+    const dir = makeTempDir();
+    const store = new ForemanNodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing-hapi.db"));
+    try {
+      store.addNode("root", { x: 0, y: 0 });
+      store.addNode("child-1", { x: 0, y: 0 });
+      store.addNode("grandchild", { x: 0, y: 0 });
+      store.connectEdge("root", "child-1");
+      store.connectEdge("child-1", "grandchild");
+
+      expect(store.getSubtree("root")).toEqual(["child-1", "grandchild"]);
+      expect(store.getParent("grandchild")).toBe("child-1");
+
+      const laidOut = store.autoLayout();
+      const rootPos = laidOut.nodes.find((n) => n.nodeId === "root");
+      const childPos = laidOut.nodes.find((n) => n.nodeId === "child-1");
+      expect((childPos?.y ?? 0) > (rootPos?.y ?? 0)).toBe(true);
+
+      const note = store.upsertScratchItem("root", "Keep files in one folder");
+      expect(store.listScratchlist("root")).toHaveLength(1);
+      store.upsertScratchItem("root", "Updated note", note.id);
+      expect(store.listScratchlist("root")[0]?.text).toBe("Updated note");
+      expect(store.deleteScratchItem(note.id).deleted).toBe(true);
+      expect(store.listScratchlist("root")).toHaveLength(0);
+
+      const due = store.createScheduledSend("root", "Check build", Date.now() - 1000);
+      const future = store.createScheduledSend("root", "Later", Date.now() + 60_000);
+      const claimed = store.claimDueScheduledSends(Date.now());
+      expect(claimed.map((c) => c.id)).toEqual([due.id]);
+      store.markScheduledSend(due.id, "sent");
+      expect(store.cancelScheduledSend(future.id).cancelled).toBe(true);
+      expect(store.listScheduledSends()).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
 });

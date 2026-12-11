@@ -296,7 +296,7 @@ export function makeAntigravityAcpAdapterFlavor(
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.
     mcpOverHttp: true,
-    // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
+    // Antigravity freezes its toolbox per turn, so optional Foreman tools run through `tool_call`.
     deferMcpTools: "proxy",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
@@ -313,7 +313,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ),
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
-    // agy auto-resumes interrupted sessions during startup before session/resume attaches T3 MCP;
+    // agy auto-resumes interrupted sessions during startup before session/resume attaches Foreman MCP;
     // cancelling before the restart continuation keeps MCP tools bound to the resumed turn.
     cancelResumedSessionBeforeRestartContinuation: true,
     subagentsIdleOnTurnCompletion: true,

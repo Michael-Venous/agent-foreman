@@ -4,14 +4,16 @@ import {
   SecretProviderLabel,
   type SecretProviderConfig,
 } from "@t3tools/contracts";
-import {
-  OnePasswordSecretProviderConfig,
-  type OnePasswordAccount,
-} from "@t3tools/secret-provider-onepassword/shared/definition";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
+
+const OnePasswordAccountSchema = Schema.String.check(Schema.isNonEmpty());
+type OnePasswordAccount = typeof OnePasswordAccountSchema.Type;
+const OnePasswordSecretProviderConfig = Schema.Struct({
+  account: OnePasswordAccountSchema,
+});
 
 import { m, type MessageResolver } from "../../i18n/messages";
 

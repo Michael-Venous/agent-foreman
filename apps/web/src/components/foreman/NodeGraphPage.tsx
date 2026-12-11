@@ -4,18 +4,21 @@ import {
   DownloadIcon,
   GitBranchIcon,
   GridIcon,
+  LayoutGridIcon,
   Link2OffIcon,
   Maximize2Icon,
   MinusIcon,
   MoreHorizontalIcon,
   NetworkIcon,
   PlusIcon,
+  Redo2Icon,
   RefreshCwIcon,
   RotateCwIcon,
   SnowflakeIcon,
   SquareIcon,
   StickyNoteIcon,
   Trash2Icon,
+  Undo2Icon,
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -158,6 +161,19 @@ export function NodeGraphPage() {
   const [addSearch, setAddSearch] = useState("");
   const [editingAnnotation, setEditingAnnotation] = useState<NodeAnnotation | null>(null);
   const [selectedLegacyNode, setSelectedLegacyNode] = useState<NodeLegacyMeta | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [marquee, setMarquee] = useState<{
+    readonly startX: number;
+    readonly startY: number;
+    readonly curX: number;
+    readonly curY: number;
+  } | null>(null);
+  const [undoStack, setUndoStack] = useState<
+    ReadonlyArray<Record<string, { x: number; y: number }>>
+  >([]);
+  const [redoStack, setRedoStack] = useState<
+    ReadonlyArray<Record<string, { x: number; y: number }>>
+  >([]);
 
   // Wiring drag state (output port -> target node)
   const [wiringFrom, setWiringFrom] = useState<{
@@ -343,6 +359,15 @@ export function NodeGraphPage() {
       return;
     }
     setOpenMenuNodeId(null);
+    if (event.shiftKey && canvasRef.current) {
+      const rect = canvasRef.current.getBoundingClientRect();
+      const wx = (event.clientX - rect.left - viewport.x) / viewport.scale;
+      const wy = (event.clientY - rect.top - viewport.y) / viewport.scale;
+      setMarquee({ startX: wx, startY: wy, curX: wx, curY: wy });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (selectedNodeIds.size > 0) setSelectedNodeIds(new Set());
     panState.current = {
       active: true,
       startX: event.clientX,
@@ -354,6 +379,13 @@ export function NodeGraphPage() {
   };
 
   const handleCanvasPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (marquee && canvasRef.current) {
+      const rect = canvasRef.current.getBoundingClientRect();
+      const wx = (event.clientX - rect.left - viewport.x) / viewport.scale;
+      const wy = (event.clientY - rect.top - viewport.y) / viewport.scale;
+      setMarquee((prev) => (prev ? { ...prev, curX: wx, curY: wy } : null));
+      return;
+    }
     if (wiringFrom && canvasRef.current) {
       const rect = canvasRef.current.getBoundingClientRect();
       setWiringFrom({
@@ -372,6 +404,21 @@ export function NodeGraphPage() {
   };
 
   const handleCanvasPointerUp = () => {
+    if (marquee) {
+      const minX = Math.min(marquee.startX, marquee.curX);
+      const maxX = Math.max(marquee.startX, marquee.curX);
+      const minY = Math.min(marquee.startY, marquee.curY);
+      const maxY = Math.max(marquee.startY, marquee.curY);
+      const picked = new Set<string>();
+      for (const [id, pos] of resolvedPositions) {
+        if (pos.x + CARD_W >= minX && pos.x <= maxX && pos.y + CARD_H >= minY && pos.y <= maxY) {
+          picked.add(id);
+        }
+      }
+      setSelectedNodeIds(picked);
+      setMarquee(null);
+      return;
+    }
     panState.current.active = false;
     if (wiringFrom) setWiringFrom(null);
   };
@@ -443,7 +490,15 @@ export function NodeGraphPage() {
 
   const startDragNode = (nodeId: string, event: React.PointerEvent) => {
     event.stopPropagation();
-    const startPos = resolvedPositions.get(nodeId) ?? { x: 0, y: 0 };
+    const dragIds =
+      selectedNodeIds.has(nodeId) && selectedNodeIds.size > 1
+        ? [...selectedNodeIds]
+        : [nodeId];
+    const startPositions = new Map<string, { x: number; y: number }>();
+    for (const id of dragIds) {
+      startPositions.set(id, resolvedPositions.get(id) ?? { x: 0, y: 0 });
+    }
+    const beforeSnapshot = captureCurrentPositions();
     const startX = event.clientX;
     const startY = event.clientY;
     let moved = false;
@@ -452,23 +507,38 @@ export function NodeGraphPage() {
       const dx = (moveEvent.clientX - startX) / viewport.scale;
       const dy = (moveEvent.clientY - startY) / viewport.scale;
       if (!moved && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
-      moved = true;
-      const nextPos = {
-        x: snapValue(startPos.x + dx, snapEnabled),
-        y: snapValue(startPos.y + dy, snapEnabled),
-      };
-      setLocalPositions((prev) => ({ ...prev, [nodeId]: nextPos }));
-      scheduleLayoutSave({ [nodeId]: nextPos });
+      if (!moved) {
+        moved = true;
+        pushUndoSnapshot(beforeSnapshot);
+      }
+      const updates: Record<string, { x: number; y: number }> = {};
+      for (const [id, origin] of startPositions) {
+        updates[id] = {
+          x: snapValue(origin.x + dx, snapEnabled),
+          y: snapValue(origin.y + dy, snapEnabled),
+        };
+      }
+      setLocalPositions((prev) => ({ ...prev, ...updates }));
+      scheduleLayoutSave(updates);
     };
 
-    const onUp = () => {
+    const onUp = (upEvent: PointerEvent) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       if (!moved) {
+        if (upEvent.shiftKey) {
+          setSelectedNodeIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(nodeId)) next.delete(nodeId);
+            else next.add(nodeId);
+            return next;
+          });
+          return;
+        }
         // Click -> open thread (or inspect legacy node)
         const legacy = snapshot?.legacyMeta[nodeId];
         const linkedId = legacy?.threadId ?? nodeId;
-        const liveShell = shellById.get(linkedId);
+        const liveShell = shellById.get(linkedId) ?? shellById.get(nodeId);
         if (liveShell) {
           void navigate({
             to: "/$environmentId/$threadId",
@@ -617,21 +687,97 @@ export function NodeGraphPage() {
 
   const handleImportHapi = async () => {
     try {
-      setStatusNotice("Importing workspaces from ~/.hapi/hapi.db…");
+      setStatusNotice("Migrating workspaces, chats & scratchlist from ~/.hapi/hapi.db…");
       const res = await nodeGraphApi.importHapi();
       setSnapshot(res.snapshot);
       setSelectedWorkspaceId(res.snapshot.workspaceId);
       setLocalPositions({});
       hasFittedInitial.current = false;
+      const g = res.result;
+      const m = res.migration;
       setStatusNotice(
-        `Imported ${res.result.importedWorkspaces} workspaces, ${res.result.importedNodes} nodes, ${res.result.importedAnnotations} frames/notes.`,
+        `Synced ${g?.importedWorkspaces ?? 0} workspaces, ${g?.importedNodes ?? 0} nodes` +
+          (m ? `, ${m.threadsImported} threads imported (${m.threadsAlreadyPresent} already live)` : "") +
+          ".",
       );
-      window.setTimeout(() => setStatusNotice(null), 5000);
+      window.setTimeout(() => setStatusNotice(null), 6000);
     } catch (err) {
       setStatusNotice(null);
       setError(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const captureCurrentPositions = useCallback((): Record<string, { x: number; y: number }> => {
+    const out: Record<string, { x: number; y: number }> = {};
+    for (const [id, pos] of resolvedPositions) {
+      out[id] = { x: pos.x, y: pos.y };
+    }
+    return out;
+  }, [resolvedPositions]);
+
+  const pushUndoSnapshot = useCallback(
+    (positions: Record<string, { x: number; y: number }>) => {
+      setUndoStack((prev) => [...prev.slice(-24), positions]);
+      setRedoStack([]);
+    },
+    [],
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1]!;
+      const current = captureCurrentPositions();
+      setRedoStack((r) => [...r.slice(-24), current]);
+      setLocalPositions(target);
+      void nodeGraphApi
+        .setLayout(target, selectedWorkspaceId)
+        .then((next) => setSnapshot(next))
+        .catch(() => {});
+      return prev.slice(0, -1);
+    });
+  }, [captureCurrentPositions, selectedWorkspaceId]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1]!;
+      const current = captureCurrentPositions();
+      setUndoStack((u) => [...u.slice(-24), current]);
+      setLocalPositions(target);
+      void nodeGraphApi
+        .setLayout(target, selectedWorkspaceId)
+        .then((next) => setSnapshot(next))
+        .catch(() => {});
+      return prev.slice(0, -1);
+    });
+  }, [captureCurrentPositions, selectedWorkspaceId]);
+
+  const handleAutoLayout = async () => {
+    pushUndoSnapshot(captureCurrentPositions());
+    try {
+      const next = await nodeGraphApi.autoLayout(selectedWorkspaceId);
+      setSnapshot(next);
+      setLocalPositions({});
+      window.setTimeout(() => fitView(), 50);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Shift+Z for layout undo/redo
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      event.preventDefault();
+      if (event.shiftKey) handleRedo();
+      else handleUndo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleRedo, handleUndo]);
 
   const centerWorldPos = useCallback(() => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -836,6 +982,36 @@ export function NodeGraphPage() {
           >
             <Maximize2Icon className="size-3.5" />
           </button>
+
+          <button
+            type="button"
+            onClick={() => void handleAutoLayout()}
+            title="Auto-arrange nodes (hierarchy + grid)"
+            className="inline-flex h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <LayoutGridIcon className="size-3.5" />
+          </button>
+
+          <div className="hidden items-center rounded-md border border-border/70 sm:inline-flex">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="Undo layout (Ctrl+Z)"
+              className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              <Undo2Icon className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title="Redo layout (Ctrl+Shift+Z)"
+              className="flex h-8 w-7 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              <Redo2Icon className="size-3.5" />
+            </button>
+          </div>
 
           {snapshot?.hapiDbAvailable ? (
             <button
@@ -1086,18 +1262,32 @@ export function NodeGraphPage() {
             </div>
           ))}
 
+          {/* Marquee selection rectangle (Shift + drag on canvas) */}
+          {marquee ? (
+            <div
+              style={{
+                left: Math.min(marquee.startX, marquee.curX),
+                top: Math.min(marquee.startY, marquee.curY),
+                width: Math.abs(marquee.curX - marquee.startX),
+                height: Math.abs(marquee.curY - marquee.startY),
+              }}
+              className="pointer-events-none absolute z-30 rounded border border-blue-400/80 bg-blue-500/15"
+            />
+          ) : null}
+
           {/* Thread / Session Nodes */}
           {(snapshot?.nodes ?? []).map((node) => {
             const pos = resolvedPositions.get(node.nodeId) ?? { x: 0, y: 0 };
             const legacy = snapshot?.legacyMeta[node.nodeId];
-            const liveShell = shellById.get(legacy?.threadId ?? node.nodeId);
+            const liveShell = shellById.get(legacy?.threadId ?? node.nodeId) ?? shellById.get(node.nodeId);
             const isFrozen = Boolean(snapshot?.frozen[node.nodeId]);
+            const isSelected = selectedNodeIds.has(node.nodeId);
             const status = getShellStatus(liveShell, isFrozen);
             const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
             const title = liveShell?.title ?? legacy?.title ?? node.nodeId.slice(0, 8);
             const subtitle = liveShell
               ? (projectNameById.get(liveShell.projectId) ?? liveShell.modelSelection?.model ?? "")
-              : (legacy?.path?.split("/").pop() ?? legacy?.model ?? "Legacy HAPI chat");
+              : (legacy?.path?.split("/").pop() ?? legacy?.model ?? "Migrating chat…");
             const hasOwner = ownerByChild.has(node.nodeId);
 
             return (
@@ -1115,6 +1305,7 @@ export function NodeGraphPage() {
                 }}
                 className={cn(
                   "group absolute flex cursor-pointer flex-col justify-between rounded-xl border bg-[#12161f]/95 p-2.5 shadow-lg transition-colors",
+                  isSelected && "ring-2 ring-blue-400/90",
                   isFrozen
                     ? "border-cyan-500/60"
                     : status.pulse

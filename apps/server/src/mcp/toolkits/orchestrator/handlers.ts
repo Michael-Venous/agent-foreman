@@ -9,6 +9,7 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { getPrimaryNodeGraphStore } from "../../../foreman/NodeGraphStore.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
@@ -306,6 +307,61 @@ const handlers = {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.forceStopThread(scope, input);
       }),
+  ),
+  foreman_node_graph: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const store = getPrimaryNodeGraphStore();
+      if (!store) {
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "Agent Foreman Node Graph store is not initialized.",
+        });
+      }
+      const wsId = input.workspaceId ?? null;
+      let snap = store.getSnapshot(wsId);
+      let subtreeIds: readonly string[] | undefined;
+      if (input.action === "subtree") {
+        const targetOwner = input.ownerId ?? scope.thread?.threadId ?? "";
+        subtreeIds = targetOwner ? store.getSubtree(targetOwner, wsId) : [];
+      } else if (input.action === "connect") {
+        const owner = input.ownerId ?? scope.thread?.threadId ?? "";
+        const child = input.childId ?? "";
+        if (!owner || !child) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "connect requires ownerId and childId.",
+          });
+        }
+        snap = store.connectEdge(owner, child, { workspaceId: wsId, createdBy: "agent" });
+      } else if (input.action === "disconnect") {
+        const child = input.childId ?? "";
+        if (!child) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "disconnect requires childId.",
+          });
+        }
+        snap = store.disconnectEdge(child, wsId);
+      } else if (input.action === "freeze" || input.action === "unfreeze") {
+        const nodeId = input.nodeId ?? input.childId ?? "";
+        if (!nodeId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `${input.action} requires nodeId.`,
+          });
+        }
+        snap = store.setFrozen(nodeId, input.action === "freeze", input.reason ?? null);
+      }
+      return {
+        workspaceId: snap.workspaceId,
+        activeWorkspaceId: snap.activeWorkspaceId,
+        nodes: snap.nodes.map((n) => n.nodeId),
+        edges: snap.edges.map((e) => ({ owner: e.owner, child: e.child })),
+        frozenIds: Object.keys(snap.frozen),
+        ...(subtreeIds === undefined ? {} : { subtreeIds: [...subtreeIds] }),
+      };
+    }),
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 

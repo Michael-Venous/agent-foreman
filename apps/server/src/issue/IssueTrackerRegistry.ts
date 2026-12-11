@@ -38,10 +38,10 @@ export function fromTrackers(
 }
 
 /** Trackers that are not a git host's own. Each signs requests with a credential from Settings. */
-const STANDALONE_TRACKERS = new Map([
-  [IssueTrackerKind.make("linear"), () => import("@t3tools/issue-tracker-linear/server/driver")],
-  [IssueTrackerKind.make("jira"), () => import("@t3tools/issue-tracker-jira/server/driver")],
-]);
+const STANDALONE_TRACKERS = new Map<
+  IssueTrackerKind,
+  () => Promise<{ readonly make: Effect.Effect<StandaloneIssueTrackerApi> }>
+>();
 
 const make = Effect.gen(function* () {
   const drivers = yield* BuiltInDrivers.SourceControlDrivers;

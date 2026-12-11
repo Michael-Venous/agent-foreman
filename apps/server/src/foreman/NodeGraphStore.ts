@@ -81,7 +81,36 @@ export interface HapiImportResult {
   readonly importedAnnotations: number;
   readonly importedJunctions: number;
   readonly importedFrozen: number;
+  readonly importedScratchlist: number;
+  readonly importedScheduled: number;
   readonly activeWorkspaceId: string;
+}
+
+export interface ScratchlistItem {
+  readonly id: string;
+  readonly threadId: string;
+  readonly text: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export type ScheduledSendStatus =
+  | "pending"
+  | "sending"
+  | "sent"
+  | "cancelled"
+  | "blocked_frozen"
+  | "failed";
+
+export interface ScheduledSend {
+  readonly id: string;
+  readonly threadId: string;
+  readonly text: string;
+  readonly scheduledAt: number;
+  readonly status: ScheduledSendStatus;
+  readonly error: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
 }
 
 const DEFAULT_HAPI_DB_PATH = join(homedir(), ".hapi", "hapi.db");
@@ -181,10 +210,331 @@ export class ForemanNodeGraphStore {
         model TEXT,
         thread_id TEXT
       );
+
+      CREATE TABLE IF NOT EXISTS foreman_scratchlist (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_foreman_scratchlist_thread
+        ON foreman_scratchlist (thread_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS foreman_scheduled_sends (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        scheduled_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_foreman_scheduled_sends_due
+        ON foreman_scheduled_sends (status, scheduled_at);
+
+      CREATE TABLE IF NOT EXISTS foreman_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
 
     this.ensureDefaultWorkspace();
     this.autoImportHapiIfEmpty();
+  }
+
+  getMeta(key: string): string | null {
+    const row = this.db
+      .prepare("SELECT value FROM foreman_meta WHERE key = ?")
+      .get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO foreman_meta (key, value) VALUES (?, ?)")
+      .run(key, value);
+  }
+
+  getFrozen(nodeId: string): { readonly frozenAt: number; readonly reason: string | null } | null {
+    const row = this.db
+      .prepare("SELECT frozen_at, reason FROM node_freeze WHERE node_id = ?")
+      .get(nodeId) as { frozen_at: number; reason: string | null } | undefined;
+    return row ? { frozenAt: row.frozen_at, reason: row.reason } : null;
+  }
+
+  getParent(childId: string, workspaceId?: string | null): string | null {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const row = this.db
+      .prepare("SELECT owner_id FROM node_edges WHERE workspace_id = ? AND child_id = ?")
+      .get(wsId, childId) as { owner_id: string } | undefined;
+    return row?.owner_id ?? null;
+  }
+
+  getSubtree(ownerId: string, workspaceId?: string | null): readonly string[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const edges = this.db
+      .prepare("SELECT owner_id, child_id FROM node_edges WHERE workspace_id = ?")
+      .all(wsId) as Array<{ owner_id: string; child_id: string }>;
+    const byOwner = new Map<string, string[]>();
+    for (const e of edges) {
+      const list = byOwner.get(e.owner_id) ?? [];
+      list.push(e.child_id);
+      byOwner.set(e.owner_id, list);
+    }
+    const visited = new Set<string>();
+    const queue = [...(byOwner.get(ownerId) ?? [])];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (visited.has(cur) || cur === ownerId) continue;
+      visited.add(cur);
+      for (const next of byOwner.get(cur) ?? []) {
+        if (!visited.has(next)) queue.push(next);
+      }
+    }
+    return [...visited];
+  }
+
+  autoLayout(workspaceId?: string | null): NodeGraphSnapshot {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const snap = this.getSnapshot(wsId);
+    const childrenByOwner = new Map<string, string[]>();
+    const hasParent = new Set<string>();
+    for (const e of snap.edges) {
+      const arr = childrenByOwner.get(e.owner) ?? [];
+      arr.push(e.child);
+      childrenByOwner.set(e.owner, arr);
+      hasParent.add(e.child);
+    }
+    const roots = snap.nodes
+      .map((n) => n.nodeId)
+      .filter((id) => !hasParent.has(id));
+    const positions: Record<string, { x: number; y: number }> = {};
+    const COL_X = 320;
+    const ROW_Y = 170;
+    const placed = new Set<string>();
+
+    // Lay out hierarchical trees first on the left/top, then unconnected nodes in a clean grid.
+    const treeRoots = roots.filter((r) => (childrenByOwner.get(r)?.length ?? 0) > 0);
+    const soloNodes = roots.filter((r) => (childrenByOwner.get(r)?.length ?? 0) === 0);
+
+    let nextTreeCol = 0;
+    const layoutSubtree = (nodeId: string, depth: number): number => {
+      if (placed.has(nodeId)) return nextTreeCol;
+      placed.add(nodeId);
+      const kids = (childrenByOwner.get(nodeId) ?? []).filter((k) => !placed.has(k));
+      if (kids.length === 0) {
+        const col = nextTreeCol++;
+        positions[nodeId] = { x: 80 + col * COL_X, y: 80 + depth * ROW_Y };
+        return col;
+      }
+      const kidCols = kids.map((k) => layoutSubtree(k, depth + 1));
+      const mid = (Math.min(...kidCols) + Math.max(...kidCols)) / 2;
+      positions[nodeId] = { x: 80 + Math.round(mid * COL_X), y: 80 + depth * ROW_Y };
+      return mid;
+    };
+
+    for (const root of treeRoots) {
+      layoutSubtree(root, 0);
+      nextTreeCol += 0.5;
+    }
+
+    const baseRow = treeRoots.length > 0 ? 3 : 0;
+    const gridCols = Math.max(3, Math.ceil(Math.sqrt(Math.max(1, soloNodes.length))));
+    soloNodes.forEach((nodeId, idx) => {
+      if (placed.has(nodeId)) return;
+      placed.add(nodeId);
+      const col = idx % gridCols;
+      const row = baseRow + Math.floor(idx / gridCols);
+      positions[nodeId] = { x: 80 + col * COL_X, y: 80 + row * ROW_Y };
+    });
+
+    // Place any cycle leftovers safely
+    let extra = 0;
+    for (const n of snap.nodes) {
+      if (!placed.has(n.nodeId)) {
+        positions[n.nodeId] = { x: 80 + (extra % gridCols) * COL_X, y: 80 + (baseRow + 4 + Math.floor(extra / gridCols)) * ROW_Y };
+        extra++;
+      }
+    }
+
+    return this.setLayout(positions, wsId);
+  }
+
+  listScratchlist(threadId: string): readonly ScratchlistItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, text, created_at, updated_at
+         FROM foreman_scratchlist
+         WHERE thread_id = ?
+         ORDER BY updated_at DESC`,
+      )
+      .all(threadId) as Array<{
+      id: string;
+      thread_id: string;
+      text: string;
+      created_at: number;
+      updated_at: number;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      threadId: r.thread_id,
+      text: r.text,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  upsertScratchItem(threadId: string, text: string, id?: string | null): ScratchlistItem {
+    const trimmedThread = threadId.trim();
+    const trimmedText = text.trim();
+    if (!trimmedThread) throw new Error("threadId is required");
+    if (!trimmedText) throw new Error("text is required");
+    const now = Date.now();
+    const entryId = id && id.trim() ? id.trim() : randomUUID();
+    const existing = this.db
+      .prepare("SELECT created_at FROM foreman_scratchlist WHERE id = ?")
+      .get(entryId) as { created_at: number } | undefined;
+    const createdAt = existing?.created_at ?? now;
+    this.db
+      .prepare(
+        `INSERT INTO foreman_scratchlist (id, thread_id, text, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
+      )
+      .run(entryId, trimmedThread, trimmedText, createdAt, now);
+    return { id: entryId, threadId: trimmedThread, text: trimmedText, createdAt, updatedAt: now };
+  }
+
+  deleteScratchItem(id: string): { readonly deleted: boolean } {
+    const info = this.db.prepare("DELETE FROM foreman_scratchlist WHERE id = ?").run(id);
+    return { deleted: Number(info.changes) > 0 };
+  }
+
+  listScheduledSends(threadId?: string | null): readonly ScheduledSend[] {
+    const rows = (
+      threadId && threadId.trim()
+        ? this.db
+            .prepare(
+              `SELECT id, thread_id, text, scheduled_at, status, error, created_at, updated_at
+               FROM foreman_scheduled_sends
+               WHERE thread_id = ?
+               ORDER BY scheduled_at ASC`,
+            )
+            .all(threadId.trim())
+        : this.db
+            .prepare(
+              `SELECT id, thread_id, text, scheduled_at, status, error, created_at, updated_at
+               FROM foreman_scheduled_sends
+               WHERE status = 'pending'
+               ORDER BY scheduled_at ASC`,
+            )
+            .all()
+    ) as Array<{
+      id: string;
+      thread_id: string;
+      text: string;
+      scheduled_at: number;
+      status: ScheduledSendStatus;
+      error: string | null;
+      created_at: number;
+      updated_at: number;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      threadId: r.thread_id,
+      text: r.text,
+      scheduledAt: r.scheduled_at,
+      status: r.status,
+      error: r.error,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  createScheduledSend(threadId: string, text: string, scheduledAt: number): ScheduledSend {
+    const trimmedThread = threadId.trim();
+    const trimmedText = text.trim();
+    if (!trimmedThread) throw new Error("threadId is required");
+    if (!trimmedText) throw new Error("text is required");
+    if (!Number.isFinite(scheduledAt) || scheduledAt <= 0) {
+      throw new Error("scheduledAt must be a positive epoch timestamp (ms)");
+    }
+    const now = Date.now();
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO foreman_scheduled_sends (id, thread_id, text, scheduled_at, status, error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?)`,
+      )
+      .run(id, trimmedThread, trimmedText, Math.round(scheduledAt), now, now);
+    return {
+      id,
+      threadId: trimmedThread,
+      text: trimmedText,
+      scheduledAt: Math.round(scheduledAt),
+      status: "pending",
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  cancelScheduledSend(id: string): { readonly cancelled: boolean } {
+    const info = this.db
+      .prepare(
+        `UPDATE foreman_scheduled_sends
+         SET status = 'cancelled', updated_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(Date.now(), id);
+    return { cancelled: Number(info.changes) > 0 };
+  }
+
+  claimDueScheduledSends(now = Date.now()): readonly ScheduledSend[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, text, scheduled_at, status, error, created_at, updated_at
+         FROM foreman_scheduled_sends
+         WHERE status = 'pending' AND scheduled_at <= ?
+         ORDER BY scheduled_at ASC
+         LIMIT 20`,
+      )
+      .all(now) as Array<{
+      id: string;
+      thread_id: string;
+      text: string;
+      scheduled_at: number;
+      status: ScheduledSendStatus;
+      error: string | null;
+      created_at: number;
+      updated_at: number;
+    }>;
+    const markSending = this.db.prepare(
+      "UPDATE foreman_scheduled_sends SET status = 'sending', updated_at = ? WHERE id = ?",
+    );
+    for (const r of rows) {
+      markSending.run(now, r.id);
+    }
+    return rows.map((r) => ({
+      id: r.id,
+      threadId: r.thread_id,
+      text: r.text,
+      scheduledAt: r.scheduled_at,
+      status: "sending" as const,
+      error: r.error,
+      createdAt: r.created_at,
+      updatedAt: now,
+    }));
+  }
+
+  markScheduledSend(id: string, status: ScheduledSendStatus, error: string | null = null): void {
+    this.db
+      .prepare(
+        "UPDATE foreman_scheduled_sends SET status = ?, error = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(status, error, Date.now(), id);
   }
 
   private ensureDefaultWorkspace(): string {
@@ -813,6 +1163,67 @@ export class ForemanNodeGraphStore {
         // manual_pauses table may not exist in older DBs.
       }
 
+      const srcScratchlist: Array<{
+        entry_id: string;
+        session_id: string;
+        text: string;
+        created_at: number;
+        updated_at: number;
+      }> = [];
+      try {
+        for (const row of src
+          .prepare("SELECT entry_id, session_id, text, created_at, updated_at FROM session_scratchlist")
+          .all() as Array<{
+          entry_id: string;
+          session_id: string;
+          text: string;
+          created_at: number;
+          updated_at: number;
+        }>) {
+          if (row.text && row.text.trim()) srcScratchlist.push(row);
+        }
+      } catch {
+        // session_scratchlist may not exist.
+      }
+
+      const srcScheduled: Array<{
+        id: string;
+        session_id: string;
+        text: string;
+        scheduled_at: number;
+        created_at: number;
+      }> = [];
+      try {
+        const nowMs = Date.now();
+        for (const row of src
+          .prepare(
+            `SELECT id, session_id, content, scheduled_at, created_at
+             FROM messages
+             WHERE scheduled_at IS NOT NULL AND scheduled_at > ? AND (delivery_state IS NULL OR delivery_state = 'scheduled')`,
+          )
+          .all(nowMs) as Array<{
+          id: string;
+          session_id: string;
+          content: string;
+          scheduled_at: number;
+          created_at: number;
+        }>) {
+          const parsed = safeJsonParse<{ content?: { text?: string } }>(row.content, {});
+          const text = typeof parsed.content?.text === "string" ? parsed.content.text.trim() : "";
+          if (text) {
+            srcScheduled.push({
+              id: row.id,
+              session_id: row.session_id,
+              text,
+              scheduled_at: row.scheduled_at,
+              created_at: row.created_at,
+            });
+          }
+        }
+      } catch {
+        // messages table may not have scheduled_at.
+      }
+
       this.db.exec("BEGIN");
       try {
         // Drop empty placeholder default workspace when real HAPI workspaces exist
@@ -914,6 +1325,31 @@ export class ForemanNodeGraphStore {
           upsertFrozen.run(f.session_id, f.paused_at);
         }
 
+        const upsertScratch = this.db.prepare(
+          `INSERT INTO foreman_scratchlist (id, thread_id, text, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO NOTHING`,
+        );
+        for (const item of srcScratchlist) {
+          upsertScratch.run(item.entry_id, item.session_id, item.text, item.created_at, item.updated_at);
+        }
+
+        const upsertScheduled = this.db.prepare(
+          `INSERT INTO foreman_scheduled_sends (id, thread_id, text, scheduled_at, status, error, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?)
+           ON CONFLICT(id) DO NOTHING`,
+        );
+        for (const sched of srcScheduled) {
+          upsertScheduled.run(
+            sched.id,
+            sched.session_id,
+            sched.text,
+            sched.scheduled_at,
+            sched.created_at,
+            sched.created_at,
+          );
+        }
+
         const activeId = srcState?.active_workspace_id ?? srcWorkspaces[0]?.id ?? this.ensureDefaultWorkspace();
         this.db
           .prepare("INSERT OR REPLACE INTO node_graph_state (id, active_workspace_id) VALUES (1, ?)")
@@ -927,6 +1363,8 @@ export class ForemanNodeGraphStore {
           importedAnnotations: srcAnnotations.length,
           importedJunctions: srcJunctions.length,
           importedFrozen: srcFrozen.length,
+          importedScratchlist: srcScratchlist.length,
+          importedScheduled: srcScheduled.length,
           activeWorkspaceId: activeId,
         };
       } catch (error) {
@@ -943,4 +1381,33 @@ export class ForemanNodeGraphStore {
       .prepare("UPDATE node_workspaces SET updated_at = ? WHERE id = ?")
       .run(now, workspaceId);
   }
+}
+
+const storeCache = new Map<string, ForemanNodeGraphStore>();
+
+export function getNodeGraphStoreForStateDir(stateDir: string): ForemanNodeGraphStore {
+  const dbPath = join(stateDir, "foreman-node-graph.sqlite");
+  let store = storeCache.get(dbPath);
+  if (!store) {
+    store = new ForemanNodeGraphStore(dbPath);
+    storeCache.set(dbPath, store);
+  }
+  return store;
+}
+
+export function getPrimaryNodeGraphStore(): ForemanNodeGraphStore | null {
+  for (const store of storeCache.values()) {
+    return store;
+  }
+  return null;
+}
+
+export function isThreadFrozenAnywhere(
+  threadId: string,
+): { readonly frozenAt: number; readonly reason: string | null } | null {
+  for (const store of storeCache.values()) {
+    const frozen = store.getFrozen(threadId);
+    if (frozen !== null) return frozen;
+  }
+  return null;
 }

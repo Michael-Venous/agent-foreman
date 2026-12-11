@@ -1,27 +1,16 @@
-import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
+import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
-  ForemanNodeGraphStore,
+  getNodeGraphStoreForStateDir,
+  type ForemanNodeGraphStore,
   type NodeAnnotation,
   type NodeJunction,
 } from "./NodeGraphStore.ts";
-
-const storeByPath = new Map<string, ForemanNodeGraphStore>();
-
-function getStore(stateDir: string): ForemanNodeGraphStore {
-  const dbPath = join(stateDir, "foreman-node-graph.sqlite");
-  let store = storeByPath.get(dbPath);
-  if (!store) {
-    store = new ForemanNodeGraphStore(dbPath);
-    storeByPath.set(dbPath, store);
-  }
-  return store;
-}
 
 const requireAuthenticatedSession = Effect.fn("foreman.nodeGraph.auth")(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -44,6 +33,18 @@ function jsonOk(payload: unknown, status = 200) {
   });
 }
 
+function handleError(error: unknown) {
+  const tag =
+    error && typeof error === "object" && "_tag" in error
+      ? String((error as { _tag?: unknown })._tag)
+      : "";
+  if (tag.includes("Credential") || tag.includes("Auth")) {
+    return Effect.succeed(jsonOk({ error: "Unauthorized" }, 401));
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return Effect.succeed(jsonOk({ error: message }, 400));
+}
+
 function handleRoute<A>(
   run: (store: ForemanNodeGraphStore, body: Record<string, unknown>, url: URL) => A,
 ) {
@@ -53,22 +54,10 @@ function handleRoute<A>(
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = new URL(request.url, "http://127.0.0.1");
     const body = request.method === "GET" ? {} : yield* readJsonBody();
-    const store = getStore(config.stateDir);
+    const store = getNodeGraphStoreForStateDir(config.stateDir);
     const result = run(store, body, url);
     return jsonOk(result);
-  }).pipe(
-    Effect.catch((error) => {
-      const tag =
-        error && typeof error === "object" && "_tag" in error
-          ? String((error as { _tag?: unknown })._tag)
-          : "";
-      if (tag.includes("Credential") || tag.includes("Auth")) {
-        return Effect.succeed(jsonOk({ error: "Unauthorized" }, 401));
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      return Effect.succeed(jsonOk({ error: message }, 400));
-    }),
-  );
+  }).pipe(Effect.catch(handleError));
 }
 
 export const layerForemanNodeGraphRoutes = Layer.mergeAll(
@@ -106,6 +95,13 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
         (body.positions as Record<string, { x: number; y: number }>) ?? {},
         typeof body.workspaceId === "string" ? body.workspaceId : null,
       ),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/node-graph/auto-layout",
+    handleRoute((store, body) =>
+      store.autoLayout(typeof body.workspaceId === "string" ? body.workspaceId : null),
     ),
   ),
   HttpRouter.add(
@@ -187,7 +183,9 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
   HttpRouter.add(
     "POST",
     "/api/foreman/node-graph/workspaces/rename",
-    handleRoute((store, body) => store.renameWorkspace(String(body.id ?? ""), String(body.name ?? ""))),
+    handleRoute((store, body) =>
+      store.renameWorkspace(String(body.id ?? ""), String(body.name ?? "")),
+    ),
   ),
   HttpRouter.add(
     "POST",
@@ -215,11 +213,77 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
   HttpRouter.add(
     "POST",
     "/api/foreman/node-graph/import-hapi",
-    handleRoute((store, body) => {
-      const result = store.importFromHapiDb(
-        typeof body.hapiDbPath === "string" ? body.hapiDbPath : undefined,
-      );
-      return { result, snapshot: store.getSnapshot() };
-    }),
+    Effect.gen(function* () {
+      yield* requireAuthenticatedSession();
+      const config = yield* ServerConfig;
+      const body = yield* readJsonBody();
+      const migrator = yield* HapiMigrationService.HapiMigrationService;
+      const hapiDbPath = typeof body.hapiDbPath === "string" ? body.hapiDbPath : undefined;
+      const migration = yield* migrator.migrateFromHapi(hapiDbPath);
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      return jsonOk({ result: migration.graph, migration, snapshot: store.getSnapshot() });
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/migrate-hapi",
+    Effect.gen(function* () {
+      yield* requireAuthenticatedSession();
+      const config = yield* ServerConfig;
+      const body = yield* readJsonBody();
+      const migrator = yield* HapiMigrationService.HapiMigrationService;
+      const hapiDbPath = typeof body.hapiDbPath === "string" ? body.hapiDbPath : undefined;
+      const migration = yield* migrator.migrateFromHapi(hapiDbPath);
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      return jsonOk({ migration, snapshot: store.getSnapshot() });
+    }).pipe(Effect.catch(handleError)),
+  ),
+  // Scratchlist endpoints
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/scratchlist",
+    handleRoute((store, _body, url) => ({
+      items: store.listScratchlist(url.searchParams.get("threadId") ?? ""),
+    })),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/scratchlist",
+    handleRoute((store, body) => ({
+      item: store.upsertScratchItem(
+        String(body.threadId ?? ""),
+        String(body.text ?? ""),
+        typeof body.id === "string" ? body.id : null,
+      ),
+    })),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/scratchlist/delete",
+    handleRoute((store, body) => store.deleteScratchItem(String(body.id ?? ""))),
+  ),
+  // Scheduled Sends endpoints
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/scheduled-sends",
+    handleRoute((store, _body, url) => ({
+      items: store.listScheduledSends(url.searchParams.get("threadId")),
+    })),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/scheduled-sends",
+    handleRoute((store, body) => ({
+      item: store.createScheduledSend(
+        String(body.threadId ?? ""),
+        String(body.text ?? ""),
+        Number(body.scheduledAt ?? 0),
+      ),
+    })),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/scheduled-sends/cancel",
+    handleRoute((store, body) => store.cancelScheduledSend(String(body.id ?? ""))),
   ),
 );

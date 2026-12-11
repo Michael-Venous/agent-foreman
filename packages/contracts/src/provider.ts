@@ -82,7 +82,7 @@ export class ProviderMcpSignInError extends Schema.TaggedError<ProviderMcpSignIn
   }
 }
 
-// ── Labs MCP gateway: sign-ins T3 holds for the environment's servers ──
+// ── Labs MCP gateway: sign-ins Agent Foreman holds for the environment's servers ──
 
 /**
  * Why the gateway can't serve a server. `turned-off`: switched off in settings, which still
@@ -103,7 +103,7 @@ export const McpGatewayServer = Schema.Struct({
   name: McpServerName,
   /** Its URL or command line, never a secret. */
   summary: Schema.String,
-  /** Absent when agents reach it through the gateway once T3 signs it in. */
+  /** Absent when agents reach it through the gateway once Agent Foreman signs it in. */
   unavailable: Schema.optionalKey(McpGatewayUnavailableReason),
   /** Its icon as a small data URL: the one it advertises, else its site's favicon. */
   icon: Schema.optionalKey(Schema.String),

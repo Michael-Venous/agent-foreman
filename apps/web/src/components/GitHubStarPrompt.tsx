@@ -181,7 +181,7 @@ function showStarPrompt(environmentId: EnvironmentId) {
       toastManager.update(id, {
         type: "success",
         title: m(msg("Thanks for the star!")),
-        description: m(msg("It really helps T3 Code grow.")),
+        description: m(msg("It really helps Agent Foreman grow.")),
         timeout: 5_000,
         actionProps: undefined,
         data: {},
@@ -198,7 +198,7 @@ function showStarPrompt(environmentId: EnvironmentId) {
     });
   };
   const id = toastManager.add({
-    title: m(msg("Enjoying T3 Code?")),
+    title: m(msg("Enjoying Agent Foreman?")),
     description: m(msg("Give us a star on GitHub to let us know!")),
     timeout: 0,
     onClose: () => {
@@ -289,33 +289,7 @@ async function starRepository(environmentId: EnvironmentId) {
  * idle. Never asks once the prompt was dismissed in local storage, client settings, or any server,
  * or once the environment's GitHub account starred the repo.
  */
-export async function recordPromptSent(environmentId: EnvironmentId): Promise<void> {
-  if (shownThisSession || promptCheckInFlight || isDismissedAnywhere()) return;
-  try {
-    const sent = (getLocalStorageItem(SENT_KEY, Schema.Number) ?? 0) + 1;
-    setLocalStorageItem(SENT_KEY, sent, Schema.Number);
-    if (sent <= PROMPTS_BEFORE_ASKING) return;
-  } catch {
-    // Storage that cannot be read or written cannot track prompt counts reliably, so never ask.
-    return;
-  }
-  promptCheckInFlight = true;
-  try {
-    const canAsk = () => !isDismissedAnywhere() && !isWaitingForServerSettings();
-    const hydrated = await ensureClientSettingsHydrated().then(
-      () => true,
-      () => false,
-    );
-    if (!hydrated || !canAsk()) return;
-    const starred = await alreadyStarred(environmentId);
-    if (starred === undefined) return;
-    if (starred) return dismiss();
-    await waitForIdle();
-    // Another tab or server can dismiss while the check or the idle wait runs.
-    if (!canAsk()) return;
-    shownThisSession = true;
-    showStarPrompt(environmentId);
-  } finally {
-    promptCheckInFlight = false;
-  }
+export async function recordPromptSent(_environmentId: EnvironmentId): Promise<void> {
+  // Disabled in Agent Foreman self-hosted builds.
+  return;
 }

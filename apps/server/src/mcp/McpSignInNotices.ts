@@ -14,8 +14,8 @@ export class McpSignInNotices extends Context.Service<
   McpSignInNotices,
   {
     /**
-     * Shows the thread a Sign in notice for a server T3 holds no usable grant for. The agent's
-     * own client never sees the upstream, so only T3 can ask; once per run, and never for a
+     * Shows the thread a Sign in notice for a server Agent Foreman holds no usable grant for. The agent's
+     * own client never sees the upstream, so only Agent Foreman can ask; once per run, and never for a
      * server whose notice the user turned off. `requested` marks the sign-in that finishes a
      * server an agent just added for the user, which always shows.
      */
@@ -77,7 +77,7 @@ const make = Effect.gen(function* () {
               type: "system_notice",
               message: requested
                 ? `Sign in to ${server} to finish setting it up.`
-                : `Sign in to ${server} in T3 Code for the agent to use it.`,
+                : `Sign in to ${server} in Agent Foreman for the agent to use it.`,
               mcpSignIn: requested ? { server, requested: true } : { server },
             },
           },

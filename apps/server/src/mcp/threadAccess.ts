@@ -26,6 +26,7 @@ import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2Pen
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import { isThreadFrozenAnywhere } from "../foreman/NodeGraphStore.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
@@ -239,19 +240,30 @@ export const assertTargetWithinLimits = (
 export const assertSendableThread = (
   target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource">,
   callerId: ThreadId | undefined,
-) =>
-  isProviderNativeSubagentThread(target)
-    ? Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "thread_not_sendable",
-          message: orchestratorMcpReadOnlySubagentSend({
-            threadId: target.id,
-            parentThreadId: target.lineage.parentThreadId,
-            callerIsParent: callerId === target.lineage.parentThreadId,
-          }),
+) => {
+  if (isProviderNativeSubagentThread(target)) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "thread_not_sendable",
+        message: orchestratorMcpReadOnlySubagentSend({
+          threadId: target.id,
+          parentThreadId: target.lineage.parentThreadId,
+          callerIsParent: callerId === target.lineage.parentThreadId,
         }),
-      )
-    : Effect.void;
+      }),
+    );
+  }
+  const frozen = isThreadFrozenAnywhere(target.id);
+  if (frozen !== null) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "thread_not_sendable",
+        message: `Thread ${target.id} is frozen in Agent Foreman Node Graph${frozen.reason ? ` (${frozen.reason})` : ""}. Peer and automated sends are blocked until the user unfreezes it.`,
+      }),
+    );
+  }
+  return Effect.void;
+};
 
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
 export const isLiveCallerShell = (
@@ -310,7 +322,7 @@ export const resolveProjectId = (context: Caller, projectId: ProjectId | undefin
       : Effect.fail(
           new OrchestratorMcpFailure({
             code: "target_required",
-            message: "Pass projectId: this MCP client is not running inside a T3 thread.",
+            message: "Pass projectId: this MCP client is not running inside a Foreman thread.",
           }),
         );
 
@@ -322,7 +334,7 @@ const resolveThreadId = (context: Caller, threadId: ThreadId | undefined) =>
       : Effect.fail(
           new OrchestratorMcpFailure({
             code: "target_required",
-            message: "Pass threadId: this MCP client is not running inside a T3 thread.",
+            message: "Pass threadId: this MCP client is not running inside a Foreman thread.",
           }),
         );
 
