@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent } from "react";
+import { memo, type CSSProperties, type KeyboardEvent } from "react";
 
 import type { NodeAnnotation, NodeAnnotationColor } from "./nodeGraphApi";
 
@@ -20,7 +20,7 @@ const annotationLabel = (a: NodeAnnotation) =>
  * - Nested frames sort above their parent frames.
  * - Resize handle renders only when selected AND not a populated frame (frames with members auto-fit).
  */
-export function GraphAnnotationLayer({
+export const GraphAnnotationLayer = memo(function GraphAnnotationLayer({
   annotations,
   selected,
   selectedTexts = [],
@@ -197,4 +197,4 @@ export function GraphAnnotationLayer({
       })}
     </>
   );
-}
+});

@@ -29,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
@@ -493,6 +494,10 @@ export function NodeGraphPage() {
   const [redoStack, setRedoStack] = useState<ReadonlyArray<VisualSnapshot>>([]);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
+  const viewportRafRef = useRef<number | null>(null);
+  const wheelCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const annotationToolbarRef = useRef<HTMLDivElement | null>(null);
   const [toolbarSize, setToolbarSize] = useState({ width: 180, height: 40 });
   const pointersRef = useRef(new Map<number, GraphPoint>());
@@ -504,7 +509,44 @@ export function NodeGraphPage() {
       touchHoldTimerRef.current = null;
     }
   }, []);
-  useEffect(() => () => cancelTouchHold(), [cancelTouchHold]);
+  const applyViewportDom = useCallback((v: ViewportState) => {
+    const world = worldRef.current;
+    if (world) {
+      world.style.transform = `translate3d(${v.x}px, ${v.y}px, 0) scale(${v.scale})`;
+      world.style.setProperty("--port-scale", String(Math.max(1, 0.85 / v.scale)));
+    }
+    const canvas = canvasRef.current;
+    if (canvas && gridRef.current.visible) {
+      const step = gridRef.current.size * v.scale;
+      canvas.style.backgroundSize = `${step}px ${step}px`;
+      canvas.style.backgroundPosition = `${v.x}px ${v.y}px`;
+    }
+    if (zoomLabelRef.current) {
+      zoomLabelRef.current.textContent = `${Math.round(v.scale * 100)}%`;
+    }
+  }, []);
+  const scheduleViewportDom = useCallback(
+    (next: ViewportState) => {
+      viewportRef.current = next;
+      const wsId = initializedWorkspaceRef.current;
+      if (wsId) lastViewportByWorkspace.set(wsId, next);
+      if (viewportRafRef.current === null) {
+        viewportRafRef.current = window.requestAnimationFrame(() => {
+          viewportRafRef.current = null;
+          applyViewportDom(viewportRef.current);
+        });
+      }
+    },
+    [applyViewportDom],
+  );
+  useEffect(
+    () => () => {
+      cancelTouchHold();
+      if (viewportRafRef.current !== null) window.cancelAnimationFrame(viewportRafRef.current);
+      if (wheelCommitTimerRef.current !== null) clearTimeout(wheelCommitTimerRef.current);
+    },
+    [cancelTouchHold],
+  );
   const initializedWorkspaceRef = useRef<string | null>(
     cachedGraphSnapshot && readSavedViewport(cachedGraphSnapshot.workspaceId)
       ? cachedGraphSnapshot.workspaceId
@@ -1300,7 +1342,7 @@ export function NodeGraphPage() {
         y: (a.y + b.y) / 2 - (rect?.top ?? 0),
       };
       const start = { x: g.mid.x - (rect?.left ?? 0), y: g.mid.y - (rect?.top ?? 0) };
-      setViewport({
+      scheduleViewportDom({
         scale: nextScale,
         x: mid.x - ((start.x - g.view.x) * nextScale) / g.view.scale,
         y: mid.y - ((start.y - g.view.y) * nextScale) / g.view.scale,
@@ -1316,7 +1358,7 @@ export function NodeGraphPage() {
 
     if (g.kind === "pan") {
       if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) >= 4) g.moved = true;
-      setViewport({
+      scheduleViewportDom({
         ...g.view,
         x: g.view.x + event.clientX - g.x,
         y: g.view.y + event.clientY - g.y,
@@ -1432,9 +1474,11 @@ export function NodeGraphPage() {
       const dx = event.clientX - g.x;
       const dy = event.clientY - g.y;
       if (!g.moved && Math.hypot(dx, dy) < 6) return;
-      g.moved = true;
       const k = viewportRef.current.scale;
-      g.last = snapPoint({ x: g.origin.x + dx / k, y: g.origin.y + dy / k }, gridRef.current);
+      const nextLast = snapPoint({ x: g.origin.x + dx / k, y: g.origin.y + dy / k }, gridRef.current);
+      if (g.moved && nextLast.x === g.last.x && nextLast.y === g.last.y) return;
+      g.moved = true;
+      g.last = nextLast;
       setJunctionDrafts((old) => ({ ...old, [g.id]: g.last }));
       try {
         const nextJunctions = g.junctions.map((j) =>
@@ -1457,9 +1501,8 @@ export function NodeGraphPage() {
       const dx = (event.clientX - g.x) / k;
       const dy = (event.clientY - g.y) / k;
       if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) < 6) return;
-      g.moved = true;
       const snappedDelta = snapPoint({ x: dx, y: dy }, gridRef.current);
-      g.last = g.resize
+      const nextAnn: NodeAnnotation = g.resize
         ? {
             ...g.origin,
             width: Math.max(180, Math.min(8000, Math.round(g.origin.width + snappedDelta.x))),
@@ -1470,6 +1513,17 @@ export function NodeGraphPage() {
             x: g.origin.x + snappedDelta.x,
             y: g.origin.y + snappedDelta.y,
           };
+      if (
+        g.moved &&
+        nextAnn.x === g.last.x &&
+        nextAnn.y === g.last.y &&
+        nextAnn.width === g.last.width &&
+        nextAnn.height === g.last.height
+      ) {
+        return;
+      }
+      g.moved = true;
+      g.last = nextAnn;
       setAnnotationDrafts((old) => ({ ...old, [g.origin.id]: g.last }));
       try {
         if (g.origin.kind === "frame" && !g.resize) {
@@ -1505,9 +1559,10 @@ export function NodeGraphPage() {
     const dx = event.clientX - g.x;
     const dy = event.clientY - g.y;
     if (!g.moved && Math.hypot(dx, dy) < 6) return;
-    g.moved = true;
     const k = viewportRef.current.scale;
     const nextLast = snapPoint({ x: g.origin.x + dx / k, y: g.origin.y + dy / k }, gridRef.current);
+    if (g.moved && nextLast.x === g.last.x && nextLast.y === g.last.y) return;
+    g.moved = true;
     g.last = nextLast;
     const deltaX = nextLast.x - g.origin.x;
     const deltaY = nextLast.y - g.origin.y;
@@ -1532,7 +1587,7 @@ export function NodeGraphPage() {
       setAnnotationDrafts(
         Object.fromEntries(
           visual.annotations
-            .filter((a, i) => JSON.stringify(a) !== JSON.stringify(g.frames[i]))
+            .filter((a, i) => a !== g.frames[i])
             .map((a) => [a.id, a]),
         ),
       );
@@ -1550,7 +1605,10 @@ export function NodeGraphPage() {
     }
     if (!g) return;
     if (g.kind === "pinch") {
-      if (pointersRef.current.size < 2) gestureRef.current = null;
+      if (pointersRef.current.size < 2) {
+        gestureRef.current = null;
+        setViewport(viewportRef.current);
+      }
       return;
     }
     if (g.pointer !== event.pointerId) return;
@@ -1567,7 +1625,10 @@ export function NodeGraphPage() {
       return;
     }
 
-    if (g.kind === "pan") return;
+    if (g.kind === "pan") {
+      if (g.moved) setViewport(viewportRef.current);
+      return;
+    }
 
     if (g.kind === "junction-move") {
       const clear = () => {
@@ -1757,16 +1818,20 @@ export function NodeGraphPage() {
     const cx = event.clientX - rect.left;
     const cy = event.clientY - rect.top;
     const zoomFactor = Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015));
-    setViewport((prev) => {
-      const nextScale = clampZoom(prev.scale * zoomFactor);
-      const worldX = (cx - prev.x) / prev.scale;
-      const worldY = (cy - prev.y) / prev.scale;
-      return {
-        scale: nextScale,
-        x: cx - worldX * nextScale,
-        y: cy - worldY * nextScale,
-      };
+    const prev = viewportRef.current;
+    const nextScale = clampZoom(prev.scale * zoomFactor);
+    const worldX = (cx - prev.x) / prev.scale;
+    const worldY = (cy - prev.y) / prev.scale;
+    scheduleViewportDom({
+      scale: nextScale,
+      x: cx - worldX * nextScale,
+      y: cy - worldY * nextScale,
     });
+    if (wheelCommitTimerRef.current !== null) clearTimeout(wheelCommitTimerRef.current);
+    wheelCommitTimerRef.current = setTimeout(() => {
+      wheelCommitTimerRef.current = null;
+      setViewport(viewportRef.current);
+    }, 120);
   };
 
   const handleAdjustAnnotation = (nextAnn: NodeAnnotation) => {
@@ -1998,6 +2063,7 @@ export function NodeGraphPage() {
   );
 
   const availableThreadsToAdd = useMemo(() => {
+    if (!addPanelOpen) return [];
     const query = addSearch.trim().toLowerCase();
     return shells
       .filter((s) => s.archivedAt === null && !existingNodeIds.has(s.id))
@@ -2011,7 +2077,7 @@ export function NodeGraphPage() {
         );
       })
       .slice(0, 40);
-  }, [addSearch, existingNodeIds, projectNameById, shells]);
+  }, [addPanelOpen, addSearch, existingNodeIds, projectNameById, shells]);
 
   const activeWorkspace = snapshot?.workspaces.find((w) => w.id === snapshot.workspaceId) ?? null;
 
@@ -2022,7 +2088,7 @@ export function NodeGraphPage() {
         "fixed inset-0 z-[200]",
         isPopout
           ? "flex flex-col bg-background text-foreground"
-          : "flex items-center justify-center bg-black/60 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[2px] sm:p-5",
+          : "flex items-center justify-center bg-black/70 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-5",
       )}
     >
       <div
@@ -2035,7 +2101,7 @@ export function NodeGraphPage() {
       {/* Top Bar */}
       <header
         data-graph-ui
-        className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/80 bg-background/95 px-2.5 py-2 backdrop-blur sm:gap-2 sm:px-3"
+        className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/80 bg-background px-2.5 py-2 sm:gap-2 sm:px-3"
       >
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <div className="flex shrink-0 items-center gap-1.5 text-sm font-semibold">
@@ -2197,7 +2263,10 @@ export function NodeGraphPage() {
             >
               <MinusIcon className="size-3.5" />
             </button>
-            <span className="min-w-10 text-center text-[11px] tabular-nums text-muted-foreground">
+            <span
+              ref={zoomLabelRef}
+              className="min-w-10 text-center text-[11px] tabular-nums text-muted-foreground"
+            >
               {Math.round(viewport.scale * 100)}%
             </span>
             <button
@@ -2333,10 +2402,15 @@ export function NodeGraphPage() {
         }
       >
         <div
-          style={{
-            transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
-            transformOrigin: "0 0",
-          }}
+          ref={worldRef}
+          style={
+            {
+              transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.scale})`,
+              transformOrigin: "0 0",
+              willChange: "transform",
+              "--port-scale": Math.max(1, 0.85 / viewport.scale),
+            } as CSSProperties
+          }
           className="absolute top-0 left-0 origin-top-left"
         >
           {/* SVG Edges & Live Wiring Layer */}
@@ -2500,14 +2574,21 @@ export function NodeGraphPage() {
               <div
                 key={node.nodeId}
                 data-node-id={node.nodeId}
-                style={{ left: pos.x, top: pos.y, width: CARD_W, height: CARD_H, zIndex: 2 }}
+                style={{
+                  left: pos.x,
+                  top: pos.y,
+                  width: CARD_W,
+                  height: CARD_H,
+                  zIndex: 2,
+                  contain: "layout style",
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   openNodeContextMenu(node.nodeId, e.clientX, e.clientY);
                 }}
                 className={cn(
-                  "group absolute flex cursor-pointer flex-col justify-between gap-1 rounded-xl border px-3 pt-2.5 pb-2 shadow-lg transition-colors",
+                  "group absolute flex cursor-pointer flex-col justify-between gap-1 rounded-xl border px-3 pt-2.5 pb-2 shadow-xs",
                   status.cardClass,
                   isLinkTarget
                     ? "border-blue-400 ring-2 ring-blue-400"
@@ -2524,7 +2605,7 @@ export function NodeGraphPage() {
                   data-input-handle={node.nodeId}
                   aria-label={`Input for ${title}`}
                   title="Input port · drag connected wire to another node to rewire, or to empty space to unlink"
-                  style={{ scale: Math.max(1, 0.85 / viewport.scale) }}
+                  style={{ scale: "var(--port-scale, 1)" } as CSSProperties}
                   className="absolute -top-3.5 left-1/2 flex size-7 -translate-x-1/2 cursor-crosshair items-center justify-center rounded-full"
                 >
                   <span
@@ -2609,7 +2690,7 @@ export function NodeGraphPage() {
                   data-link-handle={node.nodeId}
                   aria-label={`Output for ${title}`}
                   title="Output port · drag onto another node to connect"
-                  style={{ scale: Math.max(1, 0.85 / viewport.scale) }}
+                  style={{ scale: "var(--port-scale, 1)" } as CSSProperties}
                   className="absolute -bottom-3.5 left-1/2 flex size-7 -translate-x-1/2 cursor-crosshair items-center justify-center rounded-full"
                 >
                   <span className="size-3.5 rounded-full border-2 border-[#12161f] bg-slate-500 transition-transform hover:scale-125 hover:bg-blue-400" />
@@ -3251,7 +3332,7 @@ export function NodeGraphPage() {
         {/* Mobile floating bottom toolbar */}
         <div
           data-graph-ui
-          className="absolute bottom-2.5 left-2.5 z-20 flex items-center gap-1 rounded-xl border border-border/80 bg-background/90 p-1 shadow-xl backdrop-blur sm:hidden"
+          className="absolute bottom-2.5 left-2.5 z-20 flex items-center gap-1 rounded-xl border border-border/80 bg-background/95 p-1 shadow-lg sm:hidden"
         >
           <button
             type="button"
