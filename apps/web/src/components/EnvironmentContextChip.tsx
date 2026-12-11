@@ -33,7 +33,7 @@ export function EnvironmentContextChip(props: {
           <ContextChipLabel>{label}</ContextChipLabel>
         </ContextChip>
       }
-      label={environment ? gt`Agent Foreman environment` : gt`Machine not in this app`}
+      label={environment ? gt`T4 environment` : gt`Machine not in this app`}
     />
   );
 }

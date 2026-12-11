@@ -395,7 +395,7 @@ export function formatWireBenchmarkMarkdown(report: WireTransferBenchmarkReport)
   const violations = wireTransferBenchmarkViolations(report);
 
   const lines = [
-    "# Agent Foreman Wire Transfer Benchmark (RX + TX)",
+    "# T4 Wire Transfer Benchmark (RX + TX)",
     "",
     violations.length === 0
       ? "All weighted session totals and per-scenario RX+TX wire and decoded budgets passed."

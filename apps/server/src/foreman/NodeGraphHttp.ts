@@ -312,7 +312,7 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
     "/api/foreman/scheduled-sends/cancel",
     handleRoute((store, body) => store.cancelScheduledSend(String(body.id ?? ""))),
   ),
-  // Settled session pruning (Agent Foreman + native provider chat cleanup)
+  // Settled session pruning (T4 + native provider chat cleanup)
   HttpRouter.add(
     "GET",
     "/api/foreman/prune-settled/preview",

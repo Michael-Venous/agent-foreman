@@ -181,7 +181,7 @@ function showStarPrompt(environmentId: EnvironmentId) {
       toastManager.update(id, {
         type: "success",
         title: m(msg("Thanks for the star!")),
-        description: m(msg("It really helps Agent Foreman grow.")),
+        description: m(msg("It really helps T4 grow.")),
         timeout: 5_000,
         actionProps: undefined,
         data: {},
@@ -198,7 +198,7 @@ function showStarPrompt(environmentId: EnvironmentId) {
     });
   };
   const id = toastManager.add({
-    title: m(msg("Enjoying Agent Foreman?")),
+    title: m(msg("Enjoying T4?")),
     description: m(msg("Give us a star on GitHub to let us know!")),
     timeout: 0,
     onClose: () => {
@@ -290,6 +290,6 @@ async function starRepository(environmentId: EnvironmentId) {
  * or once the environment's GitHub account starred the repo.
  */
 export async function recordPromptSent(_environmentId: EnvironmentId): Promise<void> {
-  // Disabled in Agent Foreman self-hosted builds.
+  // Disabled in T4 self-hosted builds.
   return;
 }

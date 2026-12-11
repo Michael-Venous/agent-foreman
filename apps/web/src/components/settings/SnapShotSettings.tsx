@@ -268,7 +268,7 @@ export function SnapShotSettings() {
   const shortcutStatus = recording
     ? gt`Press your shortcut. Esc cancels.`
     : candidateConflict
-      ? gt`Agent Foreman already uses this for "${{ command: commandLabel(candidateConflict, messages) }}".`
+      ? gt`T4 already uses this for "${{ command: commandLabel(candidateConflict, messages) }}".`
       : shortcutCheck.status === "checking"
         ? gt`Checking shortcut…`
         : shortcutCheck.availability

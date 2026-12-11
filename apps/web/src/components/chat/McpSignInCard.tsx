@@ -14,7 +14,7 @@ import { WorkLogRow } from "./WorkLog";
 
 /**
  * The sign-in that finishes a server an agent just added for the user: a card with the server's
- * icon and address, settling into a quiet row once Agent Foreman holds the sign-in.
+ * icon and address, settling into a quiet row once T4 holds the sign-in.
  */
 export function McpSignInCard({
   environmentId,
@@ -73,7 +73,7 @@ export function McpSignInCard({
             <span className="truncate">
               {signedIn
                 ? gt`Signed in to ${{ server }}`
-                : gt`${{ server }} needs a sign-in in Agent Foreman`}
+                : gt`${{ server }} needs a sign-in in T4`}
             </span>
             {signedIn ? (
               <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />

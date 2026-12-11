@@ -2834,7 +2834,7 @@ export function NodeGraphPage() {
             <button
               type="button"
               onClick={openPruneDialog}
-              title="Prune settled sessions (cleans Agent Foreman + provider chats)"
+              title="Prune settled sessions (cleans T4 + provider chats)"
               aria-label="Prune settled sessions"
               className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
             >

@@ -91,11 +91,11 @@ export function resolveProviderCompatibility(
       : "unknown";
   const message =
     status === "broken"
-      ? "This provider version is known to be incompatible with this Agent Foreman release."
+      ? "This provider version is known to be incompatible with this T4 release."
       : status === "unsupported"
-        ? "This provider version is outside the supported range for this Agent Foreman release."
+        ? "This provider version is outside the supported range for this T4 release."
         : status === "graceful"
-          ? "This provider version has limited compatibility with this Agent Foreman release."
+          ? "This provider version has limited compatibility with this T4 release."
           : null;
   const recommendedVersion = policy.recommendedVersion ?? null;
   const recommendedRange = policy.recommendedRange ?? null;

@@ -111,7 +111,7 @@ function EmptyMobileClients() {
         </EmptyTitle>
         <EmptyDescription>
           <T>
-            Install Agent Foreman on your phone and sign in to Foreman Connect to get push notifications and
+            Install T4 on your phone and sign in to Foreman Connect to get push notifications and
             Live Activities.
           </T>
         </EmptyDescription>

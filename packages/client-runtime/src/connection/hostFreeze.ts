@@ -33,6 +33,6 @@ export function hostFreezeNotice(
               },
             )}).`,
           )
-        : resolve(msg`Agent Foreman on ${{ host: hostLabel }} was too busy to answer.`),
+        : resolve(msg`T4 on ${{ host: hostLabel }} was too busy to answer.`),
   };
 }

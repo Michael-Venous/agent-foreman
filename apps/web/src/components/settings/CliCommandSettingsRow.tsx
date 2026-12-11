@@ -62,10 +62,10 @@ export function CliCommandSettingsRow() {
   const installed = state.installedPath !== null;
   const description = state.shadowedBy
     ? resolve(
-        msg`Another t3 at ${{ path: state.shadowedBy }} runs first in a new terminal. Remove it to use Agent Foreman's.`,
+        msg`Another t3 at ${{ path: state.shadowedBy }} runs first in a new terminal. Remove it to use T4's.`,
       )
     : !installed
-      ? resolve(msg("Run Agent Foreman's CLI as `t3` from any terminal."))
+      ? resolve(msg("Run T4's CLI as `t3` from any terminal."))
       : state.onPath
         ? resolve(
             msg`Installed at ${{ path: state.installedPath }}. Open a new terminal to use it.`,

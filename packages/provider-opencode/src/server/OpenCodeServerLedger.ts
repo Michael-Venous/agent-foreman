@@ -260,7 +260,7 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
     ) {
       return;
     }
-    yield* Effect.logInfo("Stopping an OpenCode server left by a previous Agent Foreman server", {
+    yield* Effect.logInfo("Stopping an OpenCode server left by a previous T4 server", {
       pid: entry.pgid,
       port: entry.port,
     });

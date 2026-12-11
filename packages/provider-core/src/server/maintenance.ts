@@ -19,9 +19,9 @@ export interface ProviderMaintenanceCapabilities {
   readonly compareVersions?: (current: string, latest: string) => number;
   /** Resolved executable path for advisories when no update command is proven. */
   readonly installPath?: string;
-  /** Displayed for manual updates; never executed by Agent Foreman. */
+  /** Displayed for manual updates; never executed by T4. */
   readonly manualCommand?: string;
-  /** Updates a runtime Agent Foreman installed itself, used when there is no `update` command. */
+  /** Updates a runtime T4 installed itself, used when there is no `update` command. */
   readonly managedUpdate?: ProviderMaintenanceManagedAction;
 }
 

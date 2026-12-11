@@ -1,6 +1,6 @@
 /**
  * Reads the MCP servers agents load from their own config files, so Settings → Tools can offer
- * to add them to T3's list. Read-only: Agent Foreman never writes a provider's config.
+ * to add them to T3's list. Read-only: T4 never writes a provider's config.
  */
 import {
   ProviderDriverKind,
@@ -256,7 +256,7 @@ const configFiles = Effect.gen(function* () {
   ] satisfies ReadonlyArray<ConfigFile>;
 });
 
-/** Two files name the same server when everything Agent Foreman would save matches. */
+/** Two files name the same server when everything T4 would save matches. */
 function sameServerKey({ name, transport, unsupported }: Omit<FoundMcpServer, "disabled">) {
   if (transport === undefined) return [name, unsupported].join("\n");
   const values = transport.type === "stdio" ? transport.env : transport.headers;

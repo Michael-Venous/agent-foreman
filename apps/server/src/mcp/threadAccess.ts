@@ -258,7 +258,7 @@ export const assertSendableThread = (
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "thread_not_sendable",
-        message: `Thread ${target.id} is frozen in Agent Foreman Node Graph${frozen.reason ? ` (${frozen.reason})` : ""}. Peer and automated sends are blocked until the user unfreezes it.`,
+        message: `Thread ${target.id} is frozen in T4 Node Graph${frozen.reason ? ` (${frozen.reason})` : ""}. Peer and automated sends are blocked until the user unfreezes it.`,
       }),
     );
   }

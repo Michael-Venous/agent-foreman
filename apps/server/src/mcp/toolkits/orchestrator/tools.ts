@@ -417,14 +417,14 @@ const ForemanNodeGraphResult = Schema.Struct({
 
 const ForemanNodeGraphTool = Tool.make("foreman_node_graph", {
   description:
-    "Inspect or manage the Agent Foreman Node Graph (workspaces, parent->child oversight edges, subtrees, and frozen nodes). Frozen nodes reject peer and automated wakes.",
+    "Inspect or manage the T4 Node Graph (workspaces, parent->child oversight edges, subtrees, and frozen nodes). Frozen nodes reject peer and automated wakes.",
   parameters: ForemanNodeGraphInput,
   success: ForemanNodeGraphResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
 })
-  .annotate(Tool.Title, "Inspect or manage Agent Foreman Node Graph")
+  .annotate(Tool.Title, "Inspect or manage T4 Node Graph")
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 

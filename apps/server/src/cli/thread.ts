@@ -64,7 +64,7 @@ export class ThreadServerNotRunningError extends Schema.TaggedError<ThreadServer
 ) {
   override readonly [Runtime.errorReported] = false;
   override get message(): string {
-    return `No running Agent Foreman server uses ${this.baseDir}. Start Agent Foreman, then retry.`;
+    return `No running T4 server uses ${this.baseDir}. Start T4, then retry.`;
   }
 }
 
@@ -75,7 +75,7 @@ export class ThreadServerUnreachableError extends Schema.TaggedError<ThreadServe
   override readonly [Runtime.errorReported] = false;
   override get message(): string {
     const reason = this.cause instanceof Error ? ` ${this.cause.message}` : "";
-    return `Could not reach the Agent Foreman server at ${this.origin}.${reason}`;
+    return `Could not reach the T4 server at ${this.origin}.${reason}`;
   }
 }
 
@@ -96,7 +96,7 @@ class ThreadToolMissingError extends Schema.TaggedError<ThreadToolMissingError>(
 ) {
   override readonly [Runtime.errorReported] = false;
   override get message(): string {
-    return `This Agent Foreman server has no ${this.tool} tool. Update Agent Foreman, then retry.`;
+    return `This T4 server has no ${this.tool} tool. Update T4, then retry.`;
   }
 }
 
@@ -115,7 +115,7 @@ export class ThreadProjectNotFoundError extends Schema.TaggedError<ThreadProject
 ) {
   override readonly [Runtime.errorReported] = false;
   override get message(): string {
-    return `No Agent Foreman project matches '${this.identifier}'. Pass a project id or a path inside a project.`;
+    return `No T4 project matches '${this.identifier}'. Pass a project id or a path inside a project.`;
   }
 }
 
@@ -128,7 +128,7 @@ export class ThreadNeedsInputError extends Schema.TaggedError<ThreadNeedsInputEr
   override readonly [Runtime.errorExitCode] = 2;
 
   override get message(): string {
-    return `Thread ${this.threadId} is waiting for an answer. Open it in Agent Foreman to respond.`;
+    return `Thread ${this.threadId} is waiting for an answer. Open it in T4 to respond.`;
   }
 }
 
@@ -1116,7 +1116,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   if (requestId === undefined) return null;
   if (others.length > 0) {
     return yield* new ThreadUsageError({
-      detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in Agent Foreman.`,
+      detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in T4.`,
     });
   }
   const { questions } = yield* tools.call(
@@ -1126,7 +1126,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   );
   if (questions.length > 1) {
     return yield* new ThreadUsageError({
-      detail: `Thread ${threadId} is waiting on ${questions.length} questions. Answer them in Agent Foreman.`,
+      detail: `Thread ${threadId} is waiting on ${questions.length} questions. Answer them in T4.`,
     });
   }
   yield* tools.call(

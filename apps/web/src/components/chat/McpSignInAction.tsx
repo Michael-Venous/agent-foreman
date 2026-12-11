@@ -20,7 +20,7 @@ const stopRowToggle = (event: KeyboardEvent<HTMLElement>) => event.stopPropagati
 
 /**
  * Signs an MCP server in from the notice that says it needs one. The agent keeps the
- * credential, or Agent Foreman does when the Labs MCP gateway serves the server. "Don't ask again" stops
+ * credential, or T4 does when the Labs MCP gateway serves the server. "Don't ask again" stops
  * the notice in new threads on this environment, until the server is signed in.
  */
 export function McpSignInAction({

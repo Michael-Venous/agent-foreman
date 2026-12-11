@@ -1404,9 +1404,9 @@ const program = Effect.gen(function* () {
             rawInput: { variant: "WebFetch", url: "https://t3.codes" },
             rawOutput: {
               type: "WebFetch",
-              Content: { url: "https://t3.codes", content: "Agent Foreman page" },
+              Content: { url: "https://t3.codes", content: "T4 page" },
             },
-            content: [{ type: "content", content: { type: "text", text: "Agent Foreman page" } }],
+            content: [{ type: "content", content: { type: "text", text: "T4 page" } }],
           },
           {
             sessionUpdate: "tool_call_update",

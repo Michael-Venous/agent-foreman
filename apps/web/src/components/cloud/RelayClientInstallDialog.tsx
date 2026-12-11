@@ -73,8 +73,8 @@ export function RelayClientInstallDialog() {
           </DialogTitle>
           <DialogDescription>
             {isInstalling
-              ? gt`Agent Foreman is preparing this environment for secure access through Foreman Connect.`
-              : gt`Agent Foreman needs the relay client to make this environment available through Foreman Connect.`}
+              ? gt`T4 is preparing this environment for secure access through Foreman Connect.`
+              : gt`T4 needs the relay client to make this environment available through Foreman Connect.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel scrollFade={false}>
@@ -95,7 +95,7 @@ export function RelayClientInstallDialog() {
                 value={activeStepIndex + 1}
               />
               <p className="text-xs leading-relaxed text-muted-foreground">
-                <T>Keep Agent Foreman open while the relay client is installed.</T>
+                <T>Keep T4 open while the relay client is installed.</T>
               </p>
             </div>
           ) : (
@@ -105,7 +105,7 @@ export function RelayClientInstallDialog() {
               </p>
               <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
                 <T>
-                  Agent Foreman will download and install version{" "}
+                  T4 will download and install version{" "}
                   <Var>{view.status === "confirming" ? view.version : ""}</Var> locally.
                 </T>
               </p>

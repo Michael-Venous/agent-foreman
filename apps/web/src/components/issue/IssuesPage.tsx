@@ -582,7 +582,7 @@ export function IssuesPage() {
   const listBody: ReactNode = !issuesSupported ? (
     <PullRequestsUnavailableState
       title={gt`Issues unavailable`}
-      error={gt`Update this environment's Agent Foreman server to browse issues.`}
+      error={gt`Update this environment's T4 server to browse issues.`}
     />
   ) : noneAnswered && list.isPending ? (
     <PullRequestListGhost />

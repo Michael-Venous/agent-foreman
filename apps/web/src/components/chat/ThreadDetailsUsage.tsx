@@ -170,7 +170,7 @@ function InstanceRows({
   ));
 }
 
-/** Limits that need Agent Foreman to read the agent's sign-in, which the user has not allowed yet. */
+/** Limits that need T4 to read the agent's sign-in, which the user has not allowed yet. */
 function UsageAccessRow({
   environmentId,
   instanceId,

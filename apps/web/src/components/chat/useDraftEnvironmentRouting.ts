@@ -202,7 +202,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               query: branch.slice(0, 256),
               cursor,
               includeMatchingRemoteRefs: true,
-              // Only a refresh confirms a base created outside Agent Foreman since the last listing.
+              // Only a refresh confirms a base created outside T4 since the last listing.
               refresh: cursor === undefined,
             },
           },

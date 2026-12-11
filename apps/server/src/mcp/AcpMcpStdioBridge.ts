@@ -96,7 +96,7 @@ export interface McpToolSession {
 }
 
 /**
- * One initialized MCP session over Agent Foreman's HTTP endpoint, terminated when
+ * One initialized MCP session over T4's HTTP endpoint, terminated when
  * the scope closes. Used by the ACP terminal fallback and `t3 thread`.
  */
 export const mcpToolSession = (
@@ -131,7 +131,7 @@ export const mcpToolSession = (
     if (!response.ok) {
       yield* discardResponseBody(response);
       return yield* new AcpMcpBridgeError({
-        message: `Agent Foreman MCP endpoint responded with HTTP ${response.status}.`,
+        message: `T4 MCP endpoint responded with HTTP ${response.status}.`,
       });
     }
     const payloads: Array<unknown> = [];
@@ -157,7 +157,7 @@ export const mcpToolSession = (
     if (envelope === null || envelope.error !== undefined) {
       const rpcError = Option.getOrUndefined(decodeRpcError(envelope?.error));
       return yield* new AcpMcpBridgeError({
-        message: `Agent Foreman MCP ${method} failed${envelope?.error === undefined ? "." : `: ${JSON.stringify(envelope.error)}`}`,
+        message: `T4 MCP ${method} failed${envelope?.error === undefined ? "." : `: ${JSON.stringify(envelope.error)}`}`,
         ...(rpcError === undefined ? {} : { rpcError }),
       });
     }
@@ -270,7 +270,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
           if (envelope.id !== undefined) {
             yield* respondWithError(
               envelope.id,
-              `Agent Foreman MCP endpoint responded with HTTP ${response.status}.`,
+              `T4 MCP endpoint responded with HTTP ${response.status}.`,
             );
           }
           return yield* discardResponseBody(response);
@@ -284,7 +284,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
             const error = Cause.squash(cause);
             return respondWithError(
               envelope.id,
-              `Agent Foreman MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
+              `T4 MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
             );
           }),
         ),

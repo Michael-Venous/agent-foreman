@@ -87,21 +87,21 @@ export function classifyReachability(
     fix: string,
     hint: string | null = null,
   ): Unreachable => ({ status: "unreachable", checkedAt, cause, reason, hint, fix });
-  const restart = "Restart Agent Foreman. If it stays, run `t3 connect` again.";
+  const restart = "Restart T4. If it stays, run `t3 connect` again.";
 
   if (!facts.managedTunnelConfigured) {
     // A running server reads the link `t3 connect` stores only at startup.
     return fail(
       "not_linked",
       "The server has not set up a Foreman Connect tunnel.",
-      "Run `t3 connect`, then restart Agent Foreman so it applies the link.",
+      "Run `t3 connect`, then restart T4 so it applies the link.",
     );
   }
   if (connector === null) {
     return fail(
       "connector_not_running",
       "The tunnel client (cloudflared) is not running.",
-      "Restart Agent Foreman. If it stays down, check the server log for relay client errors.",
+      "Restart T4. If it stays down, check the server log for relay client errors.",
     );
   }
   const status = endpoint?.kind === "status" ? endpoint.status : null;
@@ -134,7 +134,7 @@ export function classifyReachability(
     return fail(
       "origin_unreachable",
       "The tunnel is up, but it cannot reach the Foreman server on this machine.",
-      "Restart Agent Foreman so the tunnel uses the port the server listens on.",
+      "Restart T4 so the tunnel uses the port the server listens on.",
     );
   }
   if (endpoint === null || connector.readyConnections === 0) {
@@ -158,7 +158,7 @@ export function classifyReachability(
     return fail(
       "dns_failed",
       "The Foreman Connect address no longer points to this machine's tunnel (Cloudflare error 1016). Foreman Connect may have removed this environment.",
-      "Link this environment again. Turn Foreman Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart Agent Foreman.",
+      "Link this environment again. Turn Foreman Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart T4.",
     );
   }
   if (status !== null) {

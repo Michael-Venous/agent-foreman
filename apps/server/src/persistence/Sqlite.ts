@@ -20,7 +20,7 @@ export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDataba
   { stateDir: Schema.String },
 ) {
   override get message(): string {
-    return `Another Agent Foreman process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
+    return `Another T4 process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
   }
 }
 
@@ -46,7 +46,7 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     reason: new SqlError.UnknownError({
       cause,
       operation: "open",
-      message: `The Agent Foreman database at ${dbPath} is damaged or is not a SQLite database, so Agent Foreman cannot start. To recover, quit Agent Foreman, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. Agent Foreman creates a new database on the next start.`,
+      message: `The T4 database at ${dbPath} is damaged or is not a SQLite database, so T4 cannot start. To recover, quit T4, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. T4 creates a new database on the next start.`,
     }),
   });
 
@@ -152,7 +152,7 @@ const makeLayerConfig = <E, R>(
 
 export const layerConfig = makeLayerConfig(layerFromPath);
 
-/** For CLI commands: pending migrations run only while no server owns the Agent Foreman home. */
+/** For CLI commands: pending migrations run only while no server owns the T4 home. */
 export const layerCliConfig = makeLayerConfig(
   makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
 );

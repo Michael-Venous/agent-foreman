@@ -1,5 +1,5 @@
 /**
- * The vendors' own install scripts for the CLIs Agent Foreman can set up on first run. The server runs
+ * The vendors' own install scripts for the CLIs T4 can set up on first run. The server runs
  * these and the clients show them, so both read this one table. None needs Node or sudo.
  */
 const VENDOR_CLI_INSTALL_COMMANDS = {

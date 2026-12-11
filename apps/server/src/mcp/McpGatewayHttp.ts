@@ -134,7 +134,7 @@ const makeHandler = Effect.gen(function* () {
       return HttpServerResponse.jsonUnsafe(
         {
           error: "invalid_mcp_credential",
-          message: "A valid Agent Foreman MCP credential is required.",
+          message: "A valid T4 MCP credential is required.",
         },
         {
           status: 401,
@@ -212,12 +212,12 @@ const makeHandler = Effect.gen(function* () {
     };
 
     // A handshake that fails is the provider's startup failure, which its adapter shows with a
-    // Sign in card (asking the gateway); a later call fails mid-turn, where only Agent Foreman can ask.
+    // Sign in card (asking the gateway); a later call fails mid-turn, where only T4 can ask.
     const handshake = body === undefined || isHandshake(body);
     const signInRequired = Effect.sync(() => route.setSignInRequired(true)).pipe(
       Effect.andThen(handshake ? Effect.void : notices.announce(scope.thread.threadId, name)),
       Effect.as(
-        refuse(401, "mcp_sign_in_required", `Sign in to ${name} in Agent Foreman, then try again.`),
+        refuse(401, "mcp_sign_in_required", `Sign in to ${name} in T4, then try again.`),
       ),
     );
     /**

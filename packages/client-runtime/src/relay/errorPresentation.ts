@@ -151,7 +151,7 @@ export function relayOfflineReasonMessage(
     case "tunnel_released":
       return resolve(
         msg(
-          "Offline for a while, so its Foreman Connect tunnel was removed. Start Agent Foreman on that computer and update it to the latest version to reconnect.",
+          "Offline for a while, so its Foreman Connect tunnel was removed. Start T4 on that computer and update it to the latest version to reconnect.",
         ),
       );
     case undefined:

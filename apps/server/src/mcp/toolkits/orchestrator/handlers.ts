@@ -315,7 +315,7 @@ const handlers = {
       if (!store) {
         return yield* new OrchestratorMcpFailure({
           code: "orchestration_error",
-          message: "Agent Foreman Node Graph store is not initialized.",
+          message: "T4 Node Graph store is not initialized.",
         });
       }
       const wsId = input.workspaceId ?? null;

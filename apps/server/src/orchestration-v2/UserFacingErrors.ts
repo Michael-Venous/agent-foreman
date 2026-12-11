@@ -9,14 +9,14 @@ const GENERIC_ERROR_PREFIXES = [
 ];
 
 const SQLITE_RECOVERY_MESSAGES: Readonly<Record<number, string>> = {
-  5: "The Agent Foreman server database is busy (SQLITE_BUSY). Wait a moment, then retry. If this keeps happening, check for another Agent Foreman process using the same data directory on the server.",
-  6: "The Agent Foreman server database is locked (SQLITE_LOCKED). Wait a moment, then retry. If this keeps happening, check the server logs for the process holding the database lock.",
-  8: "The Agent Foreman server database is read-only (SQLITE_READONLY). On the machine running the server, check that its data directory is writable and its disk is mounted read-write, then retry.",
-  10: "The Agent Foreman server could not read or write its database (SQLITE_IOERR). On the machine running the server, check free disk space and disk health, then retry. If it still fails, check the server logs.",
-  11: "The Agent Foreman server database appears damaged (SQLITE_CORRUPT). Preserve the server data directory and check the server logs before restoring a database backup.",
-  13: "The Agent Foreman server could not save this change because its database or disk is full (SQLITE_FULL). Free space on the machine running the server, then retry. If space is available, check the server logs for a database size limit.",
-  14: "The Agent Foreman server could not open a database file (SQLITE_CANTOPEN). On the machine running the server, check free disk space and that its data and temporary directories exist and are writable, then retry. If it still fails, check the server logs.",
-  26: "The Agent Foreman server could not read its database file (SQLITE_NOTADB). Preserve the server data directory and check the configured database path and server logs before restoring a database backup.",
+  5: "The T4 server database is busy (SQLITE_BUSY). Wait a moment, then retry. If this keeps happening, check for another T4 process using the same data directory on the server.",
+  6: "The T4 server database is locked (SQLITE_LOCKED). Wait a moment, then retry. If this keeps happening, check the server logs for the process holding the database lock.",
+  8: "The T4 server database is read-only (SQLITE_READONLY). On the machine running the server, check that its data directory is writable and its disk is mounted read-write, then retry.",
+  10: "The T4 server could not read or write its database (SQLITE_IOERR). On the machine running the server, check free disk space and disk health, then retry. If it still fails, check the server logs.",
+  11: "The T4 server database appears damaged (SQLITE_CORRUPT). Preserve the server data directory and check the server logs before restoring a database backup.",
+  13: "The T4 server could not save this change because its database or disk is full (SQLITE_FULL). Free space on the machine running the server, then retry. If space is available, check the server logs for a database size limit.",
+  14: "The T4 server could not open a database file (SQLITE_CANTOPEN). On the machine running the server, check free disk space and that its data and temporary directories exist and are writable, then retry. If it still fails, check the server logs.",
+  26: "The T4 server could not read its database file (SQLITE_NOTADB). Preserve the server data directory and check the configured database path and server logs before restoring a database backup.",
 };
 
 function databaseErrorMessage(value: unknown): string | undefined {
@@ -34,7 +34,7 @@ function databaseErrorMessage(value: unknown): string | undefined {
     cause = cause.cause;
   }
 
-  return "The Agent Foreman server could not complete this database request. Retry once; if it still fails, check the server logs for the database error.";
+  return "The T4 server could not complete this database request. Retry once; if it still fails, check the server logs for the database error.";
 }
 
 export function userFacingDatabaseErrorMessage(cause: unknown): string | undefined {

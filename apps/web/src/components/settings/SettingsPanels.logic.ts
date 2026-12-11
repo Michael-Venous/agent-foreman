@@ -180,7 +180,7 @@ export function getChangedBrowserSettingLabels(
       ? [resolve(msg("Floating preview"))]
       : []),
     ...(settings.pullRequestLinksOpenInApp !== DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp
-      ? [resolve(msg("Open pull requests in Agent Foreman"))]
+      ? [resolve(msg("Open pull requests in T4"))]
       : []),
   ];
 }

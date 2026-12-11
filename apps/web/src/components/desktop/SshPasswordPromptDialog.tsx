@@ -177,8 +177,8 @@ function ActiveSshPasswordPrompt({
               <code>
                 <Var>{target}</Var>
               </code>
-              . Agent Foreman passes your response to the local SSH process and keeps it in memory to
-              reuse for this host. Agent Foreman does not write it to disk.
+              . T4 passes your response to the local SSH process and keeps it in memory to
+              reuse for this host. T4 does not write it to disk.
             </T>
           </DialogDescription>
         </DialogHeader>

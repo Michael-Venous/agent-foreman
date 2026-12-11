@@ -115,7 +115,7 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
       return yield* new OutdatedHostUpdateError({
         environmentId,
         ...translatableMessage(
-          msg`Update Agent Foreman on ${{ host: descriptor.label }} manually; it cannot update itself.`,
+          msg`Update T4 on ${{ host: descriptor.label }} manually; it cannot update itself.`,
         ),
       });
     }
@@ -239,7 +239,7 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
       return yield* new OutdatedHostUpdateError({
         environmentId,
         ...translatableMessage(
-          msg`${{ host: descriptor.label }} did not come back on a compatible Agent Foreman version.`,
+          msg`${{ host: descriptor.label }} did not come back on a compatible T4 version.`,
         ),
       });
     }
