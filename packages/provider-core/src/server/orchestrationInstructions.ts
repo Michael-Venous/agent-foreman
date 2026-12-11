@@ -32,7 +32,7 @@ Ordinary coding tasks need no Agent Foreman tools. Keep **subagents** and **sess
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
-- Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
+- Never use \`preview_*\` unasked to verify or show your own edit. For browser work, default to the shared Chrome agent browser (\`chrome\` MCP) rather than \`preview_*\`; use \`preview_*\` only when the user explicitly asks for the built-in preview panel or \`chrome\` MCP is unavailable. Public pages: web fetch or search unless browser work was asked. Close any tab you opened before you reply, unless the user asked for it or uses it.`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
@@ -44,7 +44,7 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## Agent Foreman browser
 
-When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+For browser work, use the shared Chrome agent browser (\`chrome\` MCP, starting via \`~/.local/bin/agent-chrome-browser start\` if needed; fallback: isolated agent Firefox \`fx_*\`) by default — do NOT default to the built-in \`preview_*\` browser. Only use \`preview_*\` (\`preview_status\` / \`preview_open\`) if the user explicitly asks for the built-in preview panel or if the \`chrome\` MCP server is unavailable.
 `;
 
 const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
