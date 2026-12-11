@@ -340,6 +340,8 @@ type Gesture =
       readonly kind: "pinch";
       readonly distance: number;
       readonly mid: GraphPoint;
+      readonly rectLeft: number;
+      readonly rectTop: number;
       readonly view: ViewportState;
     }
   | {
@@ -509,31 +511,31 @@ export function NodeGraphPage() {
       touchHoldTimerRef.current = null;
     }
   }, []);
-  const applyViewportDom = useCallback((v: ViewportState) => {
+  const viewportZoomingRef = useRef(false);
+  const applyViewportDom = useCallback((v: ViewportState, isZoom: boolean) => {
     const world = worldRef.current;
     if (world) {
       world.style.transform = `translate3d(${v.x}px, ${v.y}px, 0) scale(${v.scale})`;
-      world.style.setProperty("--port-scale", String(Math.max(1, 0.85 / v.scale)));
     }
-    const canvas = canvasRef.current;
-    if (canvas && gridRef.current.visible) {
-      const step = gridRef.current.size * v.scale;
-      canvas.style.backgroundSize = `${step}px ${step}px`;
-      canvas.style.backgroundPosition = `${v.x}px ${v.y}px`;
-    }
-    if (zoomLabelRef.current) {
-      zoomLabelRef.current.textContent = `${Math.round(v.scale * 100)}%`;
+    // During pinch/wheel zoom, avoid mutating radial-gradient backgroundSize or CSS custom properties
+    // (both force full-screen rasterization & style recalc on mobile). They sync once on gesture end.
+    if (!isZoom) {
+      const canvas = canvasRef.current;
+      if (canvas && gridRef.current.visible) {
+        canvas.style.backgroundPosition = `${v.x}px ${v.y}px`;
+      }
     }
   }, []);
   const scheduleViewportDom = useCallback(
-    (next: ViewportState) => {
+    (next: ViewportState, isZoom: boolean) => {
       viewportRef.current = next;
+      viewportZoomingRef.current = isZoom;
       const wsId = initializedWorkspaceRef.current;
       if (wsId) lastViewportByWorkspace.set(wsId, next);
       if (viewportRafRef.current === null) {
         viewportRafRef.current = window.requestAnimationFrame(() => {
           viewportRafRef.current = null;
-          applyViewportDom(viewportRef.current);
+          applyViewportDom(viewportRef.current, viewportZoomingRef.current);
         });
       }
     },
@@ -1003,15 +1005,21 @@ export function NodeGraphPage() {
       cancelTouchHold();
       const [a, b] = [...pointersRef.current.values()];
       if (a && b) {
-        setPositionOverrides({});
-        setAnnotationDrafts({});
-        setJunctionDrafts({});
-        setSelectionRect(null);
-        setLinkPreview(null);
+        const prev = gestureRef.current;
+        if (prev && prev.kind !== "pan" && prev.kind !== "pinch") {
+          setPositionOverrides({});
+          setAnnotationDrafts({});
+          setJunctionDrafts({});
+          setSelectionRect(null);
+          setLinkPreview(null);
+        }
+        const rect = canvasRef.current?.getBoundingClientRect();
         gestureRef.current = {
           kind: "pinch",
           distance: Math.hypot(a.x - b.x, a.y - b.y) || 1,
           mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+          rectLeft: rect?.left ?? 0,
+          rectTop: rect?.top ?? 0,
           view: viewportRef.current,
         };
       }
@@ -1335,18 +1343,19 @@ export function NodeGraphPage() {
     if (g.kind === "pinch") {
       const [a, b] = [...pointersRef.current.values()];
       if (!a || !b) return;
-      const rect = canvasRef.current?.getBoundingClientRect();
       const nextScale = clampZoom((g.view.scale * Math.hypot(a.x - b.x, a.y - b.y)) / g.distance);
-      const mid = {
-        x: (a.x + b.x) / 2 - (rect?.left ?? 0),
-        y: (a.y + b.y) / 2 - (rect?.top ?? 0),
-      };
-      const start = { x: g.mid.x - (rect?.left ?? 0), y: g.mid.y - (rect?.top ?? 0) };
-      scheduleViewportDom({
-        scale: nextScale,
-        x: mid.x - ((start.x - g.view.x) * nextScale) / g.view.scale,
-        y: mid.y - ((start.y - g.view.y) * nextScale) / g.view.scale,
-      });
+      const midX = (a.x + b.x) / 2 - g.rectLeft;
+      const midY = (a.y + b.y) / 2 - g.rectTop;
+      const startX = g.mid.x - g.rectLeft;
+      const startY = g.mid.y - g.rectTop;
+      scheduleViewportDom(
+        {
+          scale: nextScale,
+          x: midX - ((startX - g.view.x) * nextScale) / g.view.scale,
+          y: midY - ((startY - g.view.y) * nextScale) / g.view.scale,
+        },
+        true,
+      );
       return;
     }
 
@@ -1358,11 +1367,14 @@ export function NodeGraphPage() {
 
     if (g.kind === "pan") {
       if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) >= 4) g.moved = true;
-      scheduleViewportDom({
-        ...g.view,
-        x: g.view.x + event.clientX - g.x,
-        y: g.view.y + event.clientY - g.y,
-      });
+      scheduleViewportDom(
+        {
+          ...g.view,
+          x: g.view.x + event.clientX - g.x,
+          y: g.view.y + event.clientY - g.y,
+        },
+        false,
+      );
       return;
     }
 
@@ -1822,11 +1834,14 @@ export function NodeGraphPage() {
     const nextScale = clampZoom(prev.scale * zoomFactor);
     const worldX = (cx - prev.x) / prev.scale;
     const worldY = (cy - prev.y) / prev.scale;
-    scheduleViewportDom({
-      scale: nextScale,
-      x: cx - worldX * nextScale,
-      y: cy - worldY * nextScale,
-    });
+    scheduleViewportDom(
+      {
+        scale: nextScale,
+        x: cx - worldX * nextScale,
+        y: cy - worldY * nextScale,
+      },
+      true,
+    );
     if (wheelCommitTimerRef.current !== null) clearTimeout(wheelCommitTimerRef.current);
     wheelCommitTimerRef.current = setTimeout(() => {
       wheelCommitTimerRef.current = null;
