@@ -332,7 +332,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
               {props.isServerThread && !props.draftId ? (
-                <ThreadForemanPanel threadId={props.threadId} />
+                <ThreadForemanPanel
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  cwd={props.worktreePath ?? project?.workspaceRoot ?? props.gitCwd}
+                  isWorktree={props.worktreePath !== null}
+                  contextWindow={props.usage.contextWindow}
+                  providerInstanceId={props.usage.providerInstanceId}
+                  model={props.usage.model}
+                />
               ) : null}
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}

@@ -1,8 +1,11 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
+  CopyIcon,
   DownloadIcon,
+  FolderIcon,
   GitBranchIcon,
   GridIcon,
+  InfoIcon,
   LayoutGridIcon,
   Link2OffIcon,
   Maximize2Icon,
@@ -113,26 +116,28 @@ function clampZoom(scale: number): number {
   return Math.max(0.15, Math.min(2.5, scale));
 }
 
+const NEUTRAL_PROVIDER_BADGE_CLASS = "border-slate-600/60 bg-slate-800/70 text-slate-300";
+
 function providerBadge(flavorOrInstance: string | null | undefined): {
   readonly label: string;
   readonly className: string;
 } {
   const raw = (flavorOrInstance ?? "").toLowerCase();
   if (raw.includes("agy") || raw.includes("antigravity") || raw.includes("gemini")) {
-    return { label: "AG", className: "bg-sky-500/15 text-sky-400 border-sky-500/30" };
+    return { label: "AG", className: NEUTRAL_PROVIDER_BADGE_CLASS };
   }
   if (raw.includes("claude")) {
-    return { label: "Claude", className: "bg-orange-500/15 text-orange-400 border-orange-500/30" };
+    return { label: "Claude", className: NEUTRAL_PROVIDER_BADGE_CLASS };
   }
   if (raw.includes("codex") || raw.includes("openai")) {
-    return { label: "Codex", className: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30" };
+    return { label: "Codex", className: NEUTRAL_PROVIDER_BADGE_CLASS };
   }
   if (raw.includes("opencode")) {
-    return { label: "OpenCode", className: "bg-violet-500/15 text-violet-400 border-violet-500/30" };
+    return { label: "OpenCode", className: NEUTRAL_PROVIDER_BADGE_CLASS };
   }
   return {
     label: raw ? raw.slice(0, 8) : "Agent",
-    className: "bg-muted text-muted-foreground border-border",
+    className: NEUTRAL_PROVIDER_BADGE_CLASS,
   };
 }
 
@@ -225,9 +230,9 @@ function getShellStatus(
   return {
     kind: "idle",
     label: "Idle",
-    dotClass: "bg-emerald-400",
+    dotClass: "bg-slate-400",
     pingClass: null,
-    textClass: "text-emerald-400/85",
+    textClass: "text-slate-400",
     cardClass: "border-slate-700/80 bg-[#12161f]/95 hover:border-slate-500",
   };
 }
@@ -458,6 +463,12 @@ export function NodeGraphPage() {
   const projectNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of projects) map.set(p.id, p.title);
+    return map;
+  }, [projects]);
+
+  const projectWorkspaceById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of projects) map.set(p.id, p.workspaceRoot);
     return map;
   }, [projects]);
 
@@ -2660,6 +2671,33 @@ export function NodeGraphPage() {
                     </>
                   ) : targetId ? (
                     <>
+                      {(() => {
+                        const targetDir =
+                          liveShell?.worktreePath ??
+                          (liveShell ? projectWorkspaceById.get(liveShell.projectId) : undefined) ??
+                          legacy?.path ??
+                          null;
+                        if (!targetDir) return null;
+                        return (
+                          <button
+                            type="button"
+                            title={`${targetDir} (click to copy)`}
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(targetDir).catch(() => {});
+                              setStatusNotice(`Copied directory: ${targetDir}`);
+                              setContextMenu(null);
+                            }}
+                            className="mb-1 flex w-full items-center gap-1.5 rounded-lg border border-border/50 bg-muted/40 px-2 py-1 text-left font-mono text-[10.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            <FolderIcon className="size-3 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate" dir="rtl">
+                              {targetDir}
+                            </span>
+                            <CopyIcon className="size-2.5 shrink-0 opacity-60" />
+                          </button>
+                        );
+                      })()}
+
                       {liveShell ? (
                         <button
                           type="button"
@@ -2682,18 +2720,33 @@ export function NodeGraphPage() {
                         >
                           Open chat
                         </button>
-                      ) : legacy ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setContextMenu(null);
-                            setSelectedLegacyNode(legacy);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
-                        >
-                          Inspect session
-                        </button>
                       ) : null}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          const infoPath =
+                            liveShell?.worktreePath ??
+                            (liveShell ? projectWorkspaceById.get(liveShell.projectId) : undefined) ??
+                            legacy?.path ??
+                            null;
+                          setSelectedLegacyNode({
+                            nodeId: targetId,
+                            flavor: liveShell?.providerInstanceId ?? legacy?.flavor ?? "agent",
+                            title: liveShell?.title ?? legacy?.title ?? targetId.slice(0, 8),
+                            path: infoPath,
+                            nativeSessionId:
+                              liveShell?.activeProviderThreadId ?? legacy?.nativeSessionId ?? null,
+                            model: liveShell?.modelSelection?.model ?? legacy?.model ?? null,
+                            threadId: liveShell?.id ?? legacy?.threadId ?? null,
+                          });
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                      >
+                        <InfoIcon className="size-3.5 text-muted-foreground" />
+                        <span>Session info</span>
+                      </button>
 
                       <button
                         type="button"
@@ -3065,7 +3118,7 @@ export function NodeGraphPage() {
                 <div>
                   <h3 className="text-sm font-semibold">{selectedLegacyNode.title}</h3>
                   <p className="text-xs text-muted-foreground">
-                    Imported HAPI session ({selectedLegacyNode.flavor})
+                    Session info ({selectedLegacyNode.flavor})
                   </p>
                 </div>
                 <button
@@ -3076,8 +3129,23 @@ export function NodeGraphPage() {
                   <XIcon className="size-4" />
                 </button>
               </div>
-              <div className="space-y-1 rounded-lg bg-muted/50 p-2.5 font-mono text-[11px] text-muted-foreground">
-                {selectedLegacyNode.path ? <div>Path: {selectedLegacyNode.path}</div> : null}
+              <div className="space-y-1.5 rounded-lg bg-muted/50 p-2.5 font-mono text-[11px] text-muted-foreground">
+                {selectedLegacyNode.path ? (
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="break-all">Directory: {selectedLegacyNode.path}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(selectedLegacyNode.path!).catch(() => {});
+                        setStatusNotice(`Copied directory: ${selectedLegacyNode.path}`);
+                      }}
+                      className="shrink-0 rounded p-0.5 hover:bg-accent hover:text-foreground"
+                      title="Copy directory path"
+                    >
+                      <CopyIcon className="size-3.5" />
+                    </button>
+                  </div>
+                ) : null}
                 {selectedLegacyNode.model ? <div>Model: {selectedLegacyNode.model}</div> : null}
                 {selectedLegacyNode.nativeSessionId ? (
                   <div className="truncate">Native ID: {selectedLegacyNode.nativeSessionId}</div>

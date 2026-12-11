@@ -1,7 +1,41 @@
-import { useCallback, useEffect, useState } from "react";
-import { ClockIcon, CopyIcon, PlusIcon, SnowflakeIcon, StickyNoteIcon, Trash2Icon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import {
+  ActivityIcon,
+  CheckIcon,
+  ClockIcon,
+  CopyIcon,
+  FolderIcon,
+  PlusIcon,
+  SnowflakeIcon,
+  StickyNoteIcon,
+  Trash2Icon,
+} from "lucide-react";
 
+import { useThreadProjection } from "~/state/entities";
 import { nodeGraphApi, type ScheduledSend, type ScratchlistItem } from "./nodeGraphApi";
+
+function formatCompactTokens(tokens: number | null | undefined): string {
+  if (tokens == null || !Number.isFinite(tokens)) return "—";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return tokens.toLocaleString();
+}
+
+function formatDurationMs(ms: number | null | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return null;
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return sec > 0 ? `${min}m ${sec}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hr}h ${remMin}m` : `${hr}h`;
+}
 
 function formatTime(ms: number): string {
   try {
@@ -16,7 +50,28 @@ function formatTime(ms: number): string {
   }
 }
 
-export function ThreadForemanPanel({ threadId }: { readonly threadId: string }) {
+export interface ThreadForemanPanelProps {
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly threadId: ThreadId;
+  readonly cwd?: string | null | undefined;
+  readonly isWorktree?: boolean | undefined;
+  readonly contextWindow?: ContextWindowSnapshot | null | undefined;
+  readonly providerInstanceId?: ProviderInstanceId | null | undefined;
+  readonly model?: string | null | undefined;
+}
+
+export function ThreadForemanPanel({
+  environmentId,
+  threadId,
+  cwd,
+  isWorktree = false,
+  contextWindow = null,
+  providerInstanceId = null,
+  model = null,
+}: ThreadForemanPanelProps) {
+  const threadProjection = useThreadProjection(
+    environmentId ? scopeThreadRef(environmentId, threadId) : null,
+  );
   const [frozen, setFrozen] = useState(false);
   const [freezeBusy, setFreezeBusy] = useState(false);
   const [scratchItems, setScratchItems] = useState<readonly ScratchlistItem[]>([]);
@@ -25,8 +80,138 @@ export function ThreadForemanPanel({ threadId }: { readonly threadId: string }) 
   const [schedText, setSchedText] = useState("");
   const [schedDelayMin, setSchedDelayMin] = useState<number>(30);
   const [schedCustom, setSchedCustom] = useState("");
-  const [openSection, setOpenSection] = useState<"none" | "scratch" | "schedule">("none");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [openSection, setOpenSection] = useState<"none" | "stats" | "scratch" | "schedule">("none");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const copyText = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
+    } catch {
+      // Clipboard unavailable.
+    }
+  }, []);
+
+  const sessionMetrics = useMemo(() => {
+    const proj = threadProjection?.projection;
+    const providerTurns = proj?.providerTurns ?? [];
+    const runs = proj?.runs ?? [];
+    const turnItems = proj?.turnItems ?? [];
+
+    let sumInput = 0;
+    let sumOutput = 0;
+    let sumCached = 0;
+    let sumReasoning = 0;
+    let turnsWithUsage = 0;
+    let latestTurnUsage = null as (typeof providerTurns)[number]["tokenUsage"] | null;
+
+    for (const turn of providerTurns) {
+      const u = turn.tokenUsage;
+      if (!u) continue;
+      turnsWithUsage += 1;
+      sumInput += u.inputTokens ?? 0;
+      sumOutput += u.outputTokens ?? 0;
+      sumCached += u.cachedInputTokens ?? 0;
+      sumReasoning += u.reasoningOutputTokens ?? 0;
+      if (
+        latestTurnUsage === null ||
+        Date.parse(u.updatedAt) >= Date.parse(latestTurnUsage.updatedAt)
+      ) {
+        latestTurnUsage = u;
+      }
+    }
+
+    const userMessages = turnItems.filter((item) => item.type === "user_message").length;
+    const toolCalls =
+      contextWindow?.toolUses ??
+      turnItems.filter(
+        (item) =>
+          item.type === "command_execution" ||
+          item.type === "file_change" ||
+          item.type === "file_search" ||
+          item.type === "web_search" ||
+          item.type === "dynamic_tool" ||
+          item.type === "subagent",
+      ).length;
+
+    const activeProviderThread = proj?.providerThreads.find(
+      (pt) => pt.id === proj.thread.activeProviderThreadId,
+    );
+    const nativeSessionId =
+      activeProviderThread?.nativeThreadRef?.id ??
+      activeProviderThread?.providerSessionId ??
+      null;
+
+    const usedTokens = contextWindow?.usedTokens ?? latestTurnUsage?.usedTokens ?? null;
+    const maxTokens = contextWindow?.maxTokens ?? latestTurnUsage?.maxTokens ?? null;
+    const remainingTokens =
+      contextWindow?.remainingTokens ??
+      (usedTokens !== null && maxTokens !== null && maxTokens > 0
+        ? Math.max(0, maxTokens - usedTokens)
+        : null);
+    const usedPct =
+      contextWindow?.usedPercentage ??
+      (usedTokens !== null && maxTokens !== null && maxTokens > 0
+        ? Math.min(100, Math.max(0, (usedTokens / maxTokens) * 100))
+        : null);
+    const remainingPct =
+      contextWindow?.remainingPercentage ??
+      (usedPct !== null ? Math.max(0, 100 - usedPct) : null);
+
+    const inputTokens =
+      contextWindow?.inputTokens ??
+      (turnsWithUsage > 0 ? sumInput : null) ??
+      latestTurnUsage?.inputTokens ??
+      null;
+    const outputTokens =
+      contextWindow?.outputTokens ??
+      (turnsWithUsage > 0 ? sumOutput : null) ??
+      latestTurnUsage?.outputTokens ??
+      null;
+    const cachedTokens =
+      contextWindow?.cachedInputTokens ??
+      (turnsWithUsage > 0 ? sumCached : null) ??
+      latestTurnUsage?.cachedInputTokens ??
+      null;
+    const reasoningTokens =
+      contextWindow?.reasoningOutputTokens ??
+      (turnsWithUsage > 0 && sumReasoning > 0 ? sumReasoning : null) ??
+      latestTurnUsage?.reasoningOutputTokens ??
+      null;
+    const totalProcessed =
+      contextWindow?.totalProcessedTokens ??
+      (turnsWithUsage > 0 && sumInput + sumOutput > 0 ? sumInput + sumOutput : null);
+    const cacheHitPct =
+      inputTokens !== null && inputTokens > 0 && cachedTokens !== null && cachedTokens > 0
+        ? Math.min(100, Math.round((cachedTokens / inputTokens) * 100))
+        : null;
+
+    return {
+      usedTokens,
+      maxTokens,
+      remainingTokens,
+      usedPct,
+      remainingPct,
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      cacheHitPct,
+      reasoningTokens,
+      totalProcessed,
+      autoCompactThreshold:
+        contextWindow?.autoCompactThreshold ?? latestTurnUsage?.autoCompactThreshold ?? null,
+      cost: contextWindow?.cost ?? null,
+      durationLabel: formatDurationMs(contextWindow?.durationMs),
+      runCount: runs.length,
+      turnCount: providerTurns.length,
+      userMessages,
+      toolCalls,
+      nativeSessionId,
+      resolvedModel: model ?? proj?.thread.modelSelection.model ?? null,
+      resolvedProvider: providerInstanceId ?? proj?.thread.modelSelection.instanceId ?? null,
+    };
+  }, [contextWindow, model, providerInstanceId, threadProjection]);
 
   const load = useCallback(async () => {
     try {
@@ -71,15 +256,7 @@ export function ThreadForemanPanel({ threadId }: { readonly threadId: string }) 
     setScratchItems((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const copyScratch = async (item: ScratchlistItem) => {
-    try {
-      await navigator.clipboard.writeText(item.text);
-      setCopiedId(item.id);
-      setTimeout(() => setCopiedId((cur) => (cur === item.id ? null : cur)), 1500);
-    } catch {
-      // Clipboard unavailable.
-    }
-  };
+  const copyScratch = (item: ScratchlistItem) => copyText(`scratch:${item.id}`, item.text);
 
   const addScheduled = async () => {
     const trimmed = schedText.trim();
@@ -100,24 +277,74 @@ export function ThreadForemanPanel({ threadId }: { readonly threadId: string }) 
   };
 
   return (
-    <div className="border-t border-border/60 px-2 py-2 space-y-1.5 text-xs">
-      <div className="flex items-center justify-between gap-1.5">
+    <div className="border-t border-border/60 px-2 py-2 space-y-2 text-xs">
+      {/* Session Working Directory (always visible + one-click copy) */}
+      {cwd ? (
+        <div className="flex items-center justify-between gap-1.5 rounded-md border border-border/50 bg-muted/30 px-2 py-1">
+          <div className="flex min-w-0 items-center gap-1.5" title={cwd}>
+            <FolderIcon className="size-3 shrink-0 text-muted-foreground" />
+            <span className="truncate font-mono text-[11px] text-foreground/85" dir="rtl">
+              {cwd}
+            </span>
+            {isWorktree ? (
+              <span className="shrink-0 rounded bg-primary/15 px-1 py-0.5 text-[9px] font-medium text-primary">
+                worktree
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyText("cwd", cwd)}
+            className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            title={copiedKey === "cwd" ? "Copied directory" : "Copy directory path"}
+          >
+            {copiedKey === "cwd" ? (
+              <CheckIcon className="size-3 text-emerald-400" />
+            ) : (
+              <CopyIcon className="size-3" />
+            )}
+          </button>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-1">
         <button
           type="button"
           disabled={freezeBusy}
           onClick={() => void toggleFreeze()}
-          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
             frozen
-              ? "border-sky-500/50 bg-sky-500/15 text-sky-400"
+              ? "border-slate-300/50 bg-slate-200/10 text-slate-100"
               : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
           }`}
           title="Freeze blocks peer and scheduled wakes until unfrozen"
         >
-          <SnowflakeIcon className="size-3.5" />
+          <SnowflakeIcon className="size-3" />
           <span>{frozen ? "Frozen" : "Freeze"}</span>
         </button>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setOpenSection((cur) => (cur === "stats" ? "none" : "stats"))}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+              openSection === "stats"
+                ? "border-primary/40 bg-primary/10 text-foreground"
+                : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
+            }`}
+            title="Session token usage, context remaining, and metrics"
+          >
+            <ActivityIcon className="size-3" />
+            <span>
+              Stats
+              {sessionMetrics.remainingPct !== null
+                ? ` (${Math.round(sessionMetrics.remainingPct)}% left)`
+                : sessionMetrics.usedTokens !== null
+                  ? ` (${formatCompactTokens(sessionMetrics.usedTokens)})`
+                  : ""}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setOpenSection((cur) => (cur === "scratch" ? "none" : "scratch"))}
@@ -145,6 +372,150 @@ export function ThreadForemanPanel({ threadId }: { readonly threadId: string }) 
           </button>
         </div>
       </div>
+
+      {openSection === "stats" && (
+        <div className="space-y-2 rounded-md border border-border/60 bg-background/50 p-2">
+          {/* Context window progress bar */}
+          {sessionMetrics.usedTokens !== null ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-foreground/90">Context Window</span>
+                <span className="tabular-nums text-muted-foreground">
+                  {formatCompactTokens(sessionMetrics.usedTokens)}
+                  {sessionMetrics.maxTokens !== null
+                    ? ` / ${formatCompactTokens(sessionMetrics.maxTokens)}`
+                    : " used"}
+                </span>
+              </div>
+              {sessionMetrics.usedPct !== null ? (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      sessionMetrics.usedPct >= 90
+                        ? "bg-rose-500"
+                        : sessionMetrics.usedPct >= 75
+                          ? "bg-amber-400"
+                          : "bg-primary"
+                    }`}
+                    style={{ width: `${Math.max(2, Math.round(sessionMetrics.usedPct))}%` }}
+                  />
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                <span>
+                  {sessionMetrics.remainingTokens !== null
+                    ? `${formatCompactTokens(sessionMetrics.remainingTokens)} left${
+                        sessionMetrics.remainingPct !== null
+                          ? ` (${Math.round(sessionMetrics.remainingPct)}%)`
+                          : ""
+                      }`
+                    : "Window size unavailable"}
+                </span>
+                {sessionMetrics.autoCompactThreshold !== null ? (
+                  <span>Auto-compact @ {formatCompactTokens(sessionMetrics.autoCompactThreshold)}</span>
+                ) : null}
+              </div>
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              No token telemetry reported by this provider yet.
+            </p>
+          )}
+
+          {/* Metrics Grid */}
+          <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+            <div className="rounded border border-border/50 bg-card/50 px-2 py-1">
+              <div className="text-[10px] text-muted-foreground">Input tokens</div>
+              <div className="font-mono font-medium tabular-nums">
+                {formatCompactTokens(sessionMetrics.inputTokens)}
+              </div>
+            </div>
+            <div className="rounded border border-border/50 bg-card/50 px-2 py-1">
+              <div className="text-[10px] text-muted-foreground">Output tokens</div>
+              <div className="font-mono font-medium tabular-nums">
+                {formatCompactTokens(sessionMetrics.outputTokens)}
+                {sessionMetrics.reasoningTokens !== null && sessionMetrics.reasoningTokens > 0 ? (
+                  <span className="ml-1 text-[10px] text-muted-foreground">
+                    ({formatCompactTokens(sessionMetrics.reasoningTokens)} think)
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            <div className="rounded border border-border/50 bg-card/50 px-2 py-1">
+              <div className="text-[10px] text-muted-foreground">Cached input</div>
+              <div className="font-mono font-medium tabular-nums">
+                {formatCompactTokens(sessionMetrics.cachedTokens)}
+                {sessionMetrics.cacheHitPct !== null ? (
+                  <span className="ml-1 text-[10px] text-muted-foreground">
+                    ({sessionMetrics.cacheHitPct}%)
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            <div className="rounded border border-border/50 bg-card/50 px-2 py-1">
+              <div className="text-[10px] text-muted-foreground">Total processed</div>
+              <div className="font-mono font-medium tabular-nums">
+                {formatCompactTokens(sessionMetrics.totalProcessed)}
+              </div>
+            </div>
+            <div className="rounded border border-border/50 bg-card/50 px-2 py-1">
+              <div className="text-[10px] text-muted-foreground">Turns / Msgs</div>
+              <div className="font-mono font-medium tabular-nums">
+                {sessionMetrics.turnCount || sessionMetrics.runCount} / {sessionMetrics.userMessages}
+              </div>
+            </div>
+            <div className="rounded border border-border/50 bg-card/50 px-2 py-1">
+              <div className="text-[10px] text-muted-foreground">Tool calls</div>
+              <div className="font-mono font-medium tabular-nums">
+                {sessionMetrics.toolCalls.toLocaleString()}
+                {sessionMetrics.durationLabel ? (
+                  <span className="ml-1 text-[10px] text-muted-foreground">
+                    · {sessionMetrics.durationLabel}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {sessionMetrics.cost ? (
+            <div className="flex items-center justify-between rounded border border-border/50 bg-card/50 px-2 py-1 text-[11px]">
+              <span className="text-muted-foreground">Session cost</span>
+              <span className="font-mono font-medium tabular-nums">
+                {sessionMetrics.cost.currency === "USD" ? "$" : `${sessionMetrics.cost.currency} `}
+                {sessionMetrics.cost.amount.toFixed(4)}
+              </span>
+            </div>
+          ) : null}
+
+          {(sessionMetrics.resolvedModel || sessionMetrics.nativeSessionId) ? (
+            <div className="space-y-0.5 border-t border-border/50 pt-1.5 text-[10px] text-muted-foreground">
+              {sessionMetrics.resolvedModel ? (
+                <div className="truncate font-mono">
+                  {sessionMetrics.resolvedProvider ? `${sessionMetrics.resolvedProvider} · ` : ""}
+                  {sessionMetrics.resolvedModel}
+                </div>
+              ) : null}
+              {sessionMetrics.nativeSessionId ? (
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-mono">ID: {sessionMetrics.nativeSessionId}</span>
+                  <button
+                    type="button"
+                    onClick={() => void copyText("nativeId", sessionMetrics.nativeSessionId!)}
+                    className="shrink-0 rounded p-0.5 hover:bg-accent hover:text-foreground"
+                    title={copiedKey === "nativeId" ? "Copied ID" : "Copy native session ID"}
+                  >
+                    {copiedKey === "nativeId" ? (
+                      <CheckIcon className="size-3 text-emerald-400" />
+                    ) : (
+                      <CopyIcon className="size-3" />
+                    )}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {openSection === "scratch" && (
         <div className="space-y-1.5 rounded-md border border-border/60 bg-background/50 p-2">
@@ -185,7 +556,7 @@ export function ThreadForemanPanel({ threadId }: { readonly threadId: string }) 
                       type="button"
                       onClick={() => void copyScratch(item)}
                       className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                      title={copiedId === item.id ? "Copied" : "Copy note"}
+                      title={copiedKey === `scratch:${item.id}` ? "Copied" : "Copy note"}
                     >
                       <CopyIcon className="size-3" />
                     </button>
