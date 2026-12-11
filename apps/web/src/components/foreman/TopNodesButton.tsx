@@ -6,6 +6,7 @@ import { cn } from "~/lib/utils";
 import { useThreadShells } from "~/state/entities";
 
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
+import { NODES_POPOUT_NAME, openNodesPopoutUrl } from "./nodesPopoutBridge";
 
 export const TopNodesButton = memo(function TopNodesButton(props: {
   readonly className?: string;
@@ -40,7 +41,11 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
       closeModal();
       return;
     }
-    const graph = window.open("/graph", "foreman-nodes", "popup,width=1280,height=800");
+    const graph = window.open(
+      openNodesPopoutUrl(),
+      NODES_POPOUT_NAME,
+      "popup,width=1280,height=800",
+    );
     if (graph) graph.focus();
     else void navigate({ to: "/graph" });
   };

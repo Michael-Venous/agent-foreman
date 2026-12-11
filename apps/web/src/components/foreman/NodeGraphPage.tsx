@@ -36,6 +36,11 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { cn } from "~/lib/utils";
 import { useProjects, useThreadShells } from "~/state/entities";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
+import {
+  isNodesPopoutWindow,
+  openThreadInOwnerWindow,
+  subscribeOwnerActiveThread,
+} from "./nodesPopoutBridge";
 import { ANNOTATION_HEX, GraphAnnotationLayer } from "./GraphAnnotations";
 import {
   DEFAULT_NODE_GRID_SIZE,
@@ -334,6 +339,22 @@ export function NodeGraphPage() {
   } | null>(null);
   const [selectedLegacyNode, setSelectedLegacyNode] = useState<NodeLegacyMeta | null>(null);
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
+  const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
+  const isPopout = isNodesPopoutWindow();
+
+  useEffect(() => subscribeOwnerActiveThread(setOwnerActiveThreadId), []);
+
+  const openThreadTarget = useCallback(
+    (environmentId: string, threadId: string) => {
+      setOwnerActiveThreadId(threadId);
+      if (openThreadInOwnerWindow(environmentId, threadId)) return;
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId, threadId },
+      });
+    },
+    [navigate],
+  );
 
   const [undoStack, setUndoStack] = useState<ReadonlyArray<VisualSnapshot>>([]);
   const [redoStack, setRedoStack] = useState<ReadonlyArray<VisualSnapshot>>([]);
@@ -1442,10 +1463,7 @@ export function NodeGraphPage() {
       const linkedId = legacy?.threadId ?? g.id;
       const liveShell = shellById.get(linkedId) ?? shellById.get(g.id);
       if (liveShell) {
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId: liveShell.environmentId, threadId: liveShell.id },
-        });
+        openThreadTarget(liveShell.environmentId, liveShell.id);
       } else if (legacy) {
         setSelectedLegacyNode(legacy);
       }
@@ -2164,6 +2182,10 @@ export function NodeGraphPage() {
               shellById.get(legacy?.threadId ?? node.nodeId) ?? shellById.get(node.nodeId);
             const isFrozen = Boolean(snapshot?.frozen[node.nodeId]);
             const isSelected = selectedNodes.includes(node.nodeId);
+            const isOwnerActive =
+              isPopout &&
+              ownerActiveThreadId !== null &&
+              (liveShell?.id === ownerActiveThreadId || node.nodeId === ownerActiveThreadId);
             const isLinkTarget = linkPreview?.target === node.nodeId;
             const status = getShellStatus(liveShell, isFrozen);
             const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
@@ -2190,7 +2212,9 @@ export function NodeGraphPage() {
                     ? "border-blue-400 ring-2 ring-blue-400"
                     : isSelected
                       ? "border-[#ed9b4b] ring-1 ring-[#ed9b4b]/50"
-                      : isFrozen
+                      : isOwnerActive
+                        ? "border-primary ring-2 ring-primary/45"
+                        : isFrozen
                         ? "border-cyan-500/60"
                         : status.pulse
                           ? "border-blue-500/60 shadow-blue-500/10"
@@ -2282,10 +2306,7 @@ export function NodeGraphPage() {
                         type="button"
                         onClick={() => {
                           setOpenMenuNodeId(null);
-                          void navigate({
-                            to: "/$environmentId/$threadId",
-                            params: { environmentId: liveShell.environmentId, threadId: liveShell.id },
-                          });
+                          openThreadTarget(liveShell.environmentId, liveShell.id);
                         }}
                         className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
                       >
