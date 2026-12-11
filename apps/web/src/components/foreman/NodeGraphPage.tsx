@@ -10,6 +10,7 @@ import {
   LayoutGridIcon,
   Link2OffIcon,
   Maximize2Icon,
+  MessageSquarePlusIcon,
   MinusIcon,
   NetworkIcon,
   PlusIcon,
@@ -47,6 +48,7 @@ import {
   subscribeOwnerActiveThread,
 } from "./nodesPopoutBridge";
 import { ANNOTATION_HEX, GraphAnnotationLayer } from "./GraphAnnotations";
+import { NewGraphSessionModal } from "./NewGraphSessionModal";
 import {
   DEFAULT_NODE_GRID_SIZE,
   NODE_SIZE,
@@ -504,6 +506,16 @@ export function NodeGraphPage() {
     readonly x: number;
     readonly y: number;
   } | null>(null);
+  const [canvasAddMenu, setCanvasAddMenu] = useState<{
+    readonly x: number;
+    readonly y: number;
+    readonly point: GraphPoint;
+  } | null>(null);
+  const [canvasAddQuery, setCanvasAddQuery] = useState("");
+  const [newSessionPlacement, setNewSessionPlacement] = useState<{
+    readonly point: GraphPoint;
+  } | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
   const [addPanelOpen, setAddPanelOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
   const [editingAnnotation, setEditingAnnotation] = useState<{
@@ -1160,7 +1172,37 @@ export function NodeGraphPage() {
         !editingAnnotation &&
         !selectedLegacyNode &&
         !pruneOpen &&
+        !newSessionPlacement &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "a"
+      ) {
+        event.preventDefault();
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (rect) {
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          setContextMenu(null);
+          setGridMenuOpen(false);
+          setCanvasAddQuery("");
+          setCanvasAddMenu({
+            x: Math.max(12, Math.min(rect.width - 276, rect.width / 2 - 132)),
+            y: Math.max(12, Math.min(rect.height - 340, rect.height / 2 - 120)),
+            point: toGraph(cx, cy),
+          });
+        }
+        return;
+      }
+      if (
+        !isInput &&
+        !editingAnnotation &&
+        !selectedLegacyNode &&
+        !pruneOpen &&
+        !newSessionPlacement &&
         !addPanelOpen &&
+        !canvasAddMenu &&
         (event.key === "Delete" || event.key === "Backspace")
       ) {
         const removeNodeIds =
@@ -1200,6 +1242,10 @@ export function NodeGraphPage() {
         }
       }
       if (event.key !== "Escape") return;
+      if (newSessionPlacement) {
+        setNewSessionPlacement(null);
+        return;
+      }
       if (pruneOpen) {
         setPruneOpen(false);
         return;
@@ -1210,6 +1256,10 @@ export function NodeGraphPage() {
       }
       if (selectedLegacyNode) {
         setSelectedLegacyNode(null);
+        return;
+      }
+      if (canvasAddMenu) {
+        setCanvasAddMenu(null);
         return;
       }
       if (gridMenuOpen) {
@@ -1237,6 +1287,7 @@ export function NodeGraphPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     addPanelOpen,
+    canvasAddMenu,
     captureVisualSnapshot,
     closeModal,
     commitVisual,
@@ -1245,6 +1296,7 @@ export function NodeGraphPage() {
     gridMenuOpen,
     handleRedo,
     handleUndo,
+    newSessionPlacement,
     pruneOpen,
     selectedAnnotation,
     selectedAnnotationId,
@@ -1255,6 +1307,7 @@ export function NodeGraphPage() {
     selectedWorkspaceId,
     removeNodesWithUndo,
     setSnapshot,
+    toGraph,
   ]);
 
   // Port lookup helpers for wire dragging & input-end rewiring/detaching
@@ -1328,10 +1381,12 @@ export function NodeGraphPage() {
   const handleCanvasPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const target = event.target as Element;
     if (!event.currentTarget.contains(target)) return;
+    lastPointerTypeRef.current = event.pointerType || "mouse";
     if (target.closest("[data-graph-ui]")) return;
     if (event.button !== 0 && event.button !== 1) return;
 
     setContextMenu(null);
+    setCanvasAddMenu(null);
     setGridMenuOpen(false);
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -2362,10 +2417,75 @@ export function NodeGraphPage() {
     );
   }, [viewport]);
 
-  const handleAddAnnotation = (kind: "frame" | "text") => {
-    const pos = centerWorldPos();
+  const openCanvasAddMenu = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const rawX = rect ? clientX - rect.left : clientX;
+      const rawY = rect ? clientY - rect.top : clientY;
+      const maxX = rect ? Math.max(12, rect.width - 276) : rawX;
+      const maxY = rect ? Math.max(12, rect.height - 340) : rawY;
+      setContextMenu(null);
+      setGridMenuOpen(false);
+      setAddPanelOpen(false);
+      setCanvasAddQuery("");
+      setCanvasAddMenu({
+        x: Math.max(12, Math.min(maxX, rawX)),
+        y: Math.max(12, Math.min(maxY, rawY)),
+        point: toGraph(clientX, clientY),
+      });
+    },
+    [toGraph],
+  );
+
+  const placeSessionAt = useCallback(
+    async (nodeId: string, point: GraphPoint) => {
+      const snapped = snapPoint(
+        { x: point.x - CARD_W / 2, y: point.y - CARD_H / 2 },
+        gridRef.current,
+      );
+      try {
+        let next = await nodeGraphApi.addNode(nodeId, {
+          workspaceId: selectedWorkspaceId,
+          x: snapped.x,
+          y: snapped.y,
+        });
+        // If dropped inside an existing frame, automatically include & fit the frame!
+        const nextPositions: Record<string, GraphPoint> = {
+          ...positionsRef.current,
+          [nodeId]: snapped,
+        };
+        const fitted = placeInFrame(
+          next.annotations,
+          nodeId,
+          framePoints(nextPositions, next.annotations, next.junctions),
+        );
+        if (JSON.stringify(fitted) !== JSON.stringify(next.annotations)) {
+          next = await nodeGraphApi.applyVisualEdit(
+            { annotations: fitted },
+            selectedWorkspaceId,
+          );
+        }
+        setSnapshot(next);
+        setError(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [selectedWorkspaceId],
+  );
+
+  const handleAddAnnotation = (kind: "frame" | "text", atPoint?: GraphPoint) => {
+    const pos = atPoint
+      ? snapPoint(
+          {
+            x: atPoint.x - (kind === "frame" ? 240 : 140),
+            y: atPoint.y - (kind === "frame" ? 160 : 90),
+          },
+          gridRef.current,
+        )
+      : centerWorldPos();
     const memberIds: string[] =
-      kind === "frame"
+      kind === "frame" && !atPoint
         ? [
             ...selectedNodes,
             ...selectedTexts.map((id) => `text:${id}`),
@@ -2388,20 +2508,27 @@ export function NodeGraphPage() {
         ? fitNodeFrame(base, framePoints(positionsRef.current, annotationsRef.current, junctionsRef.current))
         : base;
     setAddPanelOpen(false);
+    setCanvasAddMenu(null);
     setEditingAnnotation({ before: null, value: next });
   };
 
-  const handleAddJunction = () => {
-    const pos = centerWorldPos();
+  const handleAddJunction = (atPoint?: GraphPoint) => {
+    const pos = atPoint
+      ? snapPoint(atPoint, gridRef.current)
+      : (() => {
+          const c = centerWorldPos();
+          return { x: c.x + CARD_W / 2, y: c.y + CARD_H / 2 };
+        })();
     const next: NodeJunction = {
       id: `j-${crypto.randomUUID()}`,
-      x: pos.x + CARD_W / 2,
-      y: pos.y + CARD_H / 2,
+      x: pos.x,
+      y: pos.y,
       owner: null,
       rotation: 0,
       targets: [],
     };
     setAddPanelOpen(false);
+    setCanvasAddMenu(null);
     void nodeGraphApi
       .upsertJunction(next, selectedWorkspaceId)
       .then((s) => setSnapshot(s))
@@ -2414,8 +2541,8 @@ export function NodeGraphPage() {
   );
 
   const availableThreadsToAdd = useMemo(() => {
-    if (!addPanelOpen) return [];
-    const query = addSearch.trim().toLowerCase();
+    if (!addPanelOpen && !canvasAddMenu) return [];
+    const query = (canvasAddMenu ? canvasAddQuery : addSearch).trim().toLowerCase();
     return shells
       .filter((s) => s.archivedAt === null && !existingNodeIds.has(s.id))
       .filter((s) => {
@@ -2428,7 +2555,7 @@ export function NodeGraphPage() {
         );
       })
       .slice(0, 40);
-  }, [addPanelOpen, addSearch, existingNodeIds, projectNameById, shells]);
+  }, [addPanelOpen, addSearch, canvasAddMenu, canvasAddQuery, existingNodeIds, projectNameById, shells]);
 
   const activeWorkspace = snapshot?.workspaces.find((w) => w.id === snapshot.workspaceId) ?? null;
 
@@ -2458,11 +2585,35 @@ export function NodeGraphPage() {
         onPointerUp={handleCanvasPointerUp}
         onPointerCancel={handleCanvasPointerUp}
         onWheel={handleWheel}
+        onDoubleClick={(e) => {
+          if (lastPointerTypeRef.current === "touch") return;
+          const target = e.target as Element;
+          if (
+            target.closest(
+              "[data-graph-ui], [data-node-id], [data-junction-id], [data-annotation-move], [data-annotation-resize], [data-annotation-label], button, input, select, textarea",
+            )
+          ) {
+            return;
+          }
+          e.preventDefault();
+          openCanvasAddMenu(e.clientX, e.clientY);
+        }}
         onContextMenu={(e) => {
+          const target = e.target as Element;
+          if (target.closest("[data-graph-ui]")) return;
           e.preventDefault();
           if (selectedNodes.length + selectedTexts.length + selectedJunctions.length > 0) {
             openNodeContextMenu(null, e.clientX, e.clientY);
+            return;
           }
+          if (
+            target.closest(
+              "[data-node-id], [data-junction-id], [data-annotation-move], [data-annotation-resize]",
+            )
+          ) {
+            return;
+          }
+          openCanvasAddMenu(e.clientX, e.clientY);
         }}
         className="relative min-h-0 flex-1 overflow-hidden touch-none select-none bg-[#0a0d12] outline-none"
         style={
@@ -3382,6 +3533,186 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
+        {/* Anchored Double-Click / Right-Click Quick Add Menu (HAPI-style) */}
+        {canvasAddMenu ? (
+          <div
+            data-graph-ui
+            style={{ left: canvasAddMenu.x, top: canvasAddMenu.y }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setCanvasAddMenu(null);
+                return;
+              }
+              const buttons = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-canvas-add-option]"),
+              );
+              const idx = buttons.indexOf(event.target as HTMLButtonElement);
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (buttons.length === 0) return;
+                const next =
+                  idx < 0
+                    ? event.key === "ArrowDown"
+                      ? 0
+                      : buttons.length - 1
+                    : (idx + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) %
+                      buttons.length;
+                buttons[next]?.focus();
+              } else if (
+                event.key === "Enter" &&
+                event.target instanceof HTMLInputElement &&
+                buttons[0]
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                buttons[0].click();
+              }
+            }}
+            className="absolute z-[65] flex max-h-[min(360px,calc(100%-24px))] w-64 flex-col overflow-hidden rounded-xl border border-border bg-popover/98 p-1.5 text-xs text-popover-foreground shadow-2xl backdrop-blur"
+          >
+            <div className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+              Add to canvas
+            </div>
+            <input
+              autoFocus
+              type="search"
+              value={canvasAddQuery}
+              onChange={(e) => setCanvasAddQuery(e.target.value)}
+              placeholder="Search sessions or actions…"
+              className="mx-1 mb-1.5 rounded-lg border border-border/70 bg-background px-2.5 py-1.5 text-xs focus:border-primary focus:outline-none"
+            />
+            <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain">
+              {(() => {
+                const q = canvasAddQuery.trim().toLowerCase();
+                const actions = [
+                  {
+                    id: "new-session",
+                    label: "New session…",
+                    keywords: "new create chat session thread",
+                    icon: <MessageSquarePlusIcon className="size-3.5 text-primary" />,
+                    emphasis: true,
+                    run: () => {
+                      const pt = canvasAddMenu.point;
+                      setCanvasAddMenu(null);
+                      setNewSessionPlacement({ point: pt });
+                    },
+                  },
+                  {
+                    id: "frame",
+                    label: "Frame",
+                    keywords: "frame group box",
+                    icon: <SquareIcon className="size-3.5 text-blue-400" />,
+                    emphasis: false,
+                    run: () => handleAddAnnotation("frame", canvasAddMenu.point),
+                  },
+                  {
+                    id: "note",
+                    label: "Text box / note",
+                    keywords: "text box note label sticky",
+                    icon: <StickyNoteIcon className="size-3.5 text-amber-400" />,
+                    emphasis: false,
+                    run: () => handleAddAnnotation("text", canvasAddMenu.point),
+                  },
+                  {
+                    id: "junction",
+                    label: "Branch junction",
+                    keywords: "branch junction dot reroute",
+                    icon: <GitBranchIcon className="size-3.5 text-emerald-400" />,
+                    emphasis: false,
+                    run: () => handleAddJunction(canvasAddMenu.point),
+                  },
+                ].filter((a) => !q || a.label.toLowerCase().includes(q) || a.keywords.includes(q));
+
+                return (
+                  <>
+                    {actions.map((action) => (
+                      <button
+                        key={action.id}
+                        type="button"
+                        data-canvas-add-option
+                        onClick={action.run}
+                        className={cn(
+                          "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-accent focus:bg-accent focus:outline-none",
+                          action.emphasis && "font-medium text-foreground",
+                        )}
+                      >
+                        {action.icon}
+                        <span>{action.label}</span>
+                      </button>
+                    ))}
+                    {availableThreadsToAdd.length > 0 ? (
+                      <>
+                        {actions.length > 0 ? (
+                          <div className="my-1 border-t border-border/60" />
+                        ) : null}
+                        <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground/70">
+                          Existing sessions
+                        </div>
+                        {availableThreadsToAdd.slice(0, 15).map((shell) => {
+                          const badge = providerBadge(shell.providerInstanceId);
+                          return (
+                            <button
+                              key={shell.id}
+                              type="button"
+                              data-canvas-add-option
+                              onClick={() => {
+                                const pt = canvasAddMenu.point;
+                                setCanvasAddMenu(null);
+                                void placeSessionAt(shell.id, pt);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent focus:bg-accent focus:outline-none"
+                            >
+                              <span className="min-w-0 truncate">{shell.title}</span>
+                              <span
+                                className={cn(
+                                  "shrink-0 rounded border px-1.5 py-[1px] text-[9.5px]",
+                                  badge.className,
+                                )}
+                              >
+                                {badge.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    ) : actions.length === 0 ? (
+                      <p className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+                        No matching actions or sessions
+                      </p>
+                    ) : null}
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        ) : null}
+
+        {/* New Session Dialog (spawned from double-click, right-click, Shift+A, or Add drawer) */}
+        {newSessionPlacement ? (() => {
+          const ownerShell = ownerActiveThreadId ? shellById.get(ownerActiveThreadId) : null;
+          return (
+            <NewGraphSessionModal
+              defaultEnvironmentId={ownerShell?.environmentId ?? defaultEnvironmentId}
+              defaultProjectId={ownerShell?.projectId ?? null}
+              defaultProviderInstanceId={ownerShell?.providerInstanceId ?? null}
+              defaultModel={ownerShell?.modelSelection?.model ?? null}
+              onClose={() => setNewSessionPlacement(null)}
+              onCreated={({ environmentId, threadId, openInChat }) => {
+                const pt = newSessionPlacement.point;
+                setNewSessionPlacement(null);
+                void placeSessionAt(threadId, pt).then(() => {
+                  if (openInChat) {
+                    openThreadTarget(environmentId, threadId);
+                  }
+                });
+              }}
+            />
+          );
+        })() : null}
+
         {/* Add Drawer */}
         {addPanelOpen ? (
           <div
@@ -3396,6 +3727,21 @@ export function NodeGraphPage() {
                 className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <XIcon className="size-3.5" />
+              </button>
+            </div>
+
+            <div className="border-b border-border p-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAddPanelOpen(false);
+                  const c = centerWorldPos();
+                  setNewSessionPlacement({ point: { x: c.x + CARD_W / 2, y: c.y + CARD_H / 2 } });
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:opacity-90"
+              >
+                <MessageSquarePlusIcon className="size-3.5" />
+                <span>New Session…</span>
               </button>
             </div>
 
@@ -3418,7 +3764,7 @@ export function NodeGraphPage() {
               </button>
               <button
                 type="button"
-                onClick={handleAddJunction}
+                onClick={() => handleAddJunction()}
                 className="flex flex-col items-center gap-1 rounded-lg border border-border/70 p-2 text-[11px] hover:bg-accent"
               >
                 <GitBranchIcon className="size-4 text-emerald-400" />
