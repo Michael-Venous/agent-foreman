@@ -192,8 +192,9 @@ export function ComposerControlsBar(props: {
       workspaceCwd={props.workspaceCwd}
       compact={false}
       isComposerOwned
-      // The trigger grows away from this edge when its model or effort label changes.
-      popupAlign={composerControlsCollapsed ? "start" : "end"}
+      // The trigger grows away from this edge when its model or effort label changes;
+      // center on narrow/mobile composers so the picker spans cleanly across the viewport.
+      popupAlign={composerControlsCollapsed ? "center" : "end"}
       disabled={providerCatalogPending || isSendBusy}
       multipleModelsEnabled={multipleModelsEnabled}
       multipleModelSelections={multipleModelSelections}

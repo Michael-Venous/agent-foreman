@@ -186,6 +186,10 @@ export function describeComposerEffort(
 
 const COLUMN_ROW =
   "flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] disabled:cursor-not-allowed disabled:opacity-64";
+const EFFORT_LEVEL_ROW = cn(
+  COLUMN_ROW,
+  "max-sm:h-8.5 max-sm:rounded-md max-sm:border max-sm:border-border/60 max-sm:bg-background/35 max-sm:px-2.5 max-sm:text-xs max-sm:aria-checked:border-primary/50 max-sm:aria-checked:bg-foreground/[0.1]",
+);
 const COLUMN_LABEL = "px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs";
 
 function ColumnRow(props: {
@@ -210,7 +214,7 @@ function ColumnRow(props: {
     "data-effort-level": props.label,
     // Up and Down move between rows.
     tabIndex: props.tabStop ? 0 : -1,
-    className: COLUMN_ROW,
+    className: EFFORT_LEVEL_ROW,
     onClick: props.onPick,
   } as const;
   const content = (
@@ -334,7 +338,11 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
   const { descriptor } = control;
   if (control.kind === "boolean") {
     return (
-      <div role="radiogroup" aria-label={descriptor.label} className="flex flex-col gap-0.5">
+      <div
+        role="radiogroup"
+        aria-label={descriptor.label}
+        className="flex flex-col gap-0.5 max-sm:grid max-sm:grid-cols-2 max-sm:gap-1.5"
+      >
         {([true, false] as const).map((value) => (
           <ColumnRow
             key={String(value)}
@@ -355,9 +363,13 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
   // An "Ultrathink:" prefix selects a level the column does not offer.
   const shown = choices.some((option) => option.id === value);
   return (
-    <div role="radiogroup" aria-label={descriptor.label} className="flex flex-col gap-0.5">
+    <div
+      role="radiogroup"
+      aria-label={descriptor.label}
+      className="flex flex-col gap-0.5 max-sm:grid max-sm:grid-cols-2 max-sm:gap-1.5"
+    >
       {locked ? (
-        <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
+        <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs max-sm:col-span-2">
           {messages(ULTRATHINK_IN_BODY_NOTE)}
         </div>
       ) : null}
@@ -559,8 +571,8 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
   return (
     <>
       {/* Matches the search row's box, so one rule runs across the top of the popup. */}
-      <div className="shrink-0 px-3 pt-2.5">
-        <div className="flex h-8.25 -translate-y-px items-center gap-2 border-b border-border/70 pb-1.5 text-sm">
+      <div className="shrink-0 px-3 pt-2.5 max-sm:pt-2">
+        <div className="flex h-8.25 -translate-y-px items-center gap-2 border-b border-border/70 pb-1.5 text-sm max-sm:h-7 max-sm:pb-1 max-sm:text-xs">
           <span className="text-muted-foreground">
             {controls?.effort?.descriptor.label ??
               (controls?.others.length
@@ -574,7 +586,7 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
       </div>
       {/* pt-2.5 puts the first level on the same line as the first model. */}
       <div
-        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pt-2.5 pb-1.5"
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pt-2.5 pb-1.5 max-sm:flex-none max-sm:px-2.5 max-sm:pt-2 max-sm:pb-2.5"
         // Capture, so Up and Down on an option row move rows instead of opening its menu.
         onKeyDownCapture={moveBetweenRows}
       >
@@ -760,7 +772,7 @@ export function ComposerPickerFooter(props: {
   onRuntimeModeChange: (mode: RuntimeMode) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2 max-sm:py-1.5">
       {props.traits ? <SpeedControl traits={props.traits} /> : null}
       {props.traits ? <UltracodeControl traits={props.traits} /> : null}
       <PermissionsMenu
