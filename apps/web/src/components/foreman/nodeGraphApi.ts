@@ -296,4 +296,71 @@ export const nodeGraphApi = {
       body: JSON.stringify({ id }),
     });
   },
+  previewPruneSettled(options?: {
+    readonly scope?: PruneScope | undefined;
+    readonly workspaceId?: string | null | undefined;
+  }) {
+    const params = new URLSearchParams();
+    if (options?.scope) params.set("scope", options.scope);
+    if (options?.workspaceId) params.set("workspaceId", options.workspaceId);
+    const qs = params.toString();
+    return requestJson<PrunePreviewResponse>(
+      `/api/foreman/prune-settled/preview${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+    );
+  },
+  pruneSettled(input: {
+    readonly threadIds: readonly string[];
+    readonly deleteProviderHistory?: boolean;
+    readonly workspaceId?: string | null;
+  }) {
+    return requestJson<PruneExecutionResponse & { readonly snapshot: NodeGraphSnapshot }>(
+      "/api/foreman/prune-settled",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  },
 };
+
+export type PruneScope = "off_graph_all" | "off_graph_active" | "on_graph";
+
+export interface PruneNativeSessionRef {
+  readonly driver: string;
+  readonly nativeId: string;
+}
+
+export interface PruneCandidate {
+  readonly threadId: string;
+  readonly title: string;
+  readonly providerInstanceId: string;
+  readonly settledAt: string | null;
+  readonly archivedAt: string | null;
+  readonly updatedAt: string;
+  readonly onActiveGraph: boolean;
+  readonly onAnyGraph: boolean;
+  readonly workspaceNames: readonly string[];
+  readonly nativeSessions: readonly PruneNativeSessionRef[];
+}
+
+export interface PrunePreviewResponse {
+  readonly scope: PruneScope;
+  readonly workspaceId: string;
+  readonly counts: {
+    readonly totalSettled: number;
+    readonly offGraphAll: number;
+    readonly offGraphActive: number;
+    readonly onGraph: number;
+  };
+  readonly candidates: readonly PruneCandidate[];
+}
+
+export interface PruneExecutionResponse {
+  readonly deletedThreads: readonly string[];
+  readonly skippedThreads: readonly { readonly threadId: string; readonly reason: string }[];
+  readonly providerFilesDeleted: number;
+  readonly providerDbRowsDeleted: number;
+  readonly attachmentFilesDeleted: number;
+  readonly errors: readonly string[];
+}

@@ -1481,6 +1481,138 @@ export class ForemanNodeGraphStore {
     }
   }
 
+  public getGraphMembershipMap(): {
+    readonly activeWorkspaceId: string;
+    readonly workspaceNameById: ReadonlyMap<string, string>;
+    readonly workspacesByThreadId: ReadonlyMap<string, ReadonlySet<string>>;
+  } {
+    const activeWorkspaceId = this.getActiveWorkspaceId();
+    const workspaces = this.db
+      .prepare("SELECT id, name FROM node_workspaces")
+      .all() as Array<{ id: string; name: string }>;
+    const workspaceNameById = new Map(workspaces.map((w) => [w.id, w.name]));
+
+    const legacyLinkRows = this.db
+      .prepare("SELECT node_id, thread_id FROM node_legacy_meta WHERE thread_id IS NOT NULL")
+      .all() as Array<{ node_id: string; thread_id: string }>;
+    const linkedThreadByNodeId = new Map(legacyLinkRows.map((r) => [r.node_id, r.thread_id]));
+
+    const memberRows = this.db
+      .prepare("SELECT workspace_id, node_id FROM node_members")
+      .all() as Array<{ workspace_id: string; node_id: string }>;
+
+    const workspacesByThreadId = new Map<string, Set<string>>();
+    const add = (id: string, wsId: string) => {
+      let set = workspacesByThreadId.get(id);
+      if (!set) {
+        set = new Set();
+        workspacesByThreadId.set(id, set);
+      }
+      set.add(wsId);
+    };
+
+    for (const row of memberRows) {
+      add(row.node_id, row.workspace_id);
+      const linked = linkedThreadByNodeId.get(row.node_id);
+      if (linked) add(linked, row.workspace_id);
+    }
+
+    return { activeWorkspaceId, workspaceNameById, workspacesByThreadId };
+  }
+
+  public getLegacyMetaForThread(threadId: string): NodeLegacyMeta | null {
+    const row = this.db
+      .prepare(
+        `SELECT node_id, flavor, title, path, native_session_id, model, thread_id
+         FROM node_legacy_meta
+         WHERE thread_id = ? OR node_id = ?
+         LIMIT 1`,
+      )
+      .get(threadId, threadId) as
+      | {
+          node_id: string;
+          flavor: string;
+          title: string;
+          path: string | null;
+          native_session_id: string | null;
+          model: string | null;
+          thread_id: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      nodeId: row.node_id,
+      flavor: row.flavor,
+      title: row.title,
+      path: row.path,
+      nativeSessionId: row.native_session_id,
+      model: row.model,
+      threadId: row.thread_id,
+    };
+  }
+
+  public cleanupDeletedThreads(threadIds: readonly string[]): void {
+    const cleanIds = [...new Set(threadIds.filter(Boolean))];
+    if (cleanIds.length === 0) return;
+
+    // Also include any legacy node_ids linked to these threadIds.
+    const nodeIds = new Set(cleanIds);
+    const findLegacy = this.db.prepare(
+      "SELECT node_id FROM node_legacy_meta WHERE thread_id = ? OR node_id = ?",
+    );
+    for (const id of cleanIds) {
+      const rows = findLegacy.all(id, id) as Array<{ node_id: string }>;
+      for (const r of rows) nodeIds.add(r.node_id);
+    }
+
+    const delMember = this.db.prepare("DELETE FROM node_members WHERE node_id = ?");
+    const delEdges = this.db.prepare("DELETE FROM node_edges WHERE child_id = ? OR owner_id = ?");
+    const delRoute = this.db.prepare("DELETE FROM node_edge_routes WHERE child_id = ?");
+    const delFreeze = this.db.prepare("DELETE FROM node_freeze WHERE node_id = ?");
+    const delLegacy = this.db.prepare(
+      "DELETE FROM node_legacy_meta WHERE node_id = ? OR thread_id = ?",
+    );
+    const delScratch = this.db.prepare("DELETE FROM foreman_scratchlist WHERE thread_id = ?");
+    const delSched = this.db.prepare("DELETE FROM foreman_scheduled_sends WHERE thread_id = ?");
+
+    this.db.exec("BEGIN");
+    try {
+      for (const id of nodeIds) {
+        delMember.run(id);
+        delEdges.run(id, id);
+        delRoute.run(id);
+        delFreeze.run(id);
+        delLegacy.run(id, id);
+        delScratch.run(id);
+        delSched.run(id);
+      }
+
+      // Strip pruned member IDs from any frame annotations.
+      const annRows = this.db
+        .prepare("SELECT workspace_id, id, members_json FROM node_annotations WHERE members_json IS NOT NULL")
+        .all() as Array<{ workspace_id: string; id: string; members_json: string }>;
+      const updateAnn = this.db.prepare(
+        "UPDATE node_annotations SET members_json = ? WHERE workspace_id = ? AND id = ?",
+      );
+      for (const row of annRows) {
+        try {
+          const members = JSON.parse(row.members_json) as unknown;
+          if (!Array.isArray(members)) continue;
+          const filtered = members.filter((m) => typeof m !== "string" || !nodeIds.has(m));
+          if (filtered.length !== members.length) {
+            updateAnn.run(JSON.stringify(filtered), row.workspace_id, row.id);
+          }
+        } catch {
+          // Ignore malformed annotation JSON.
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   private touchWorkspace(workspaceId: string, now = Date.now()): void {
     this.db
       .prepare("UPDATE node_workspaces SET updated_at = ? WHERE id = ?")

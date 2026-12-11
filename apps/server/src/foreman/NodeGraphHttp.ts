@@ -4,6 +4,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
   getNodeGraphStoreForStateDir,
@@ -11,6 +12,11 @@ import {
   type NodeAnnotation,
   type NodeJunction,
 } from "./NodeGraphStore.ts";
+import {
+  previewPruneSettled,
+  pruneSettledThreads,
+  type PruneScope,
+} from "./SessionPruneService.ts";
 
 const requireAuthenticatedSession = Effect.fn("foreman.nodeGraph.auth")(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -305,5 +311,48 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
     "POST",
     "/api/foreman/scheduled-sends/cancel",
     handleRoute((store, body) => store.cancelScheduledSend(String(body.id ?? ""))),
+  ),
+  // Settled session pruning (Agent Foreman + native provider chat cleanup)
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/prune-settled/preview",
+    Effect.gen(function* () {
+      yield* requireAuthenticatedSession();
+      const config = yield* ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://127.0.0.1");
+      const rawScope = url.searchParams.get("scope");
+      const scope: PruneScope =
+        rawScope === "off_graph_active" || rawScope === "on_graph"
+          ? rawScope
+          : "off_graph_all";
+      const workspaceId = url.searchParams.get("workspaceId");
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      return jsonOk(previewPruneSettled(config.stateDir, store, { scope, workspaceId }));
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/prune-settled",
+    Effect.gen(function* () {
+      yield* requireAuthenticatedSession();
+      const config = yield* ServerConfig;
+      const orchestrator = yield* OrchestratorV2;
+      const body = yield* readJsonBody();
+      const threadIds = Array.isArray(body.threadIds)
+        ? body.threadIds.filter((id): id is string => typeof id === "string")
+        : [];
+      const deleteProviderHistory = body.deleteProviderHistory !== false;
+      const workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : null;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const result = yield* pruneSettledThreads({
+        stateDir: config.stateDir,
+        store,
+        orchestrator,
+        threadIds,
+        deleteProviderHistory,
+      });
+      return jsonOk({ ...result, snapshot: store.getSnapshot(workspaceId) });
+    }).pipe(Effect.catch(handleError)),
   ),
 );

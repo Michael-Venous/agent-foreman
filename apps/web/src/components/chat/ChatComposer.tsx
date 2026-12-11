@@ -451,6 +451,7 @@ export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
+  composerUsageStats?: ReactNode;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
@@ -4789,7 +4790,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                  <div className="me-1">{composerAttachButton}</div>
+                ) : null}
+                {props.composerUsageStats && !dictationTakesFooter ? (
+                  <div className="me-1 shrink-0">{props.composerUsageStats}</div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"
@@ -4891,6 +4895,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 >
                   {composerAttachButton && !dictationTakesFooter ? (
                     <div className="shrink-0">{composerAttachButton}</div>
+                  ) : null}
+                  {props.composerUsageStats && !dictationTakesFooter ? (
+                    <div className="shrink-0">{props.composerUsageStats}</div>
                   ) : null}
                   <div
                     ref={attachRestingComposerControls}

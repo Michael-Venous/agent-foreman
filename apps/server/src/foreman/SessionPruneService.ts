@@ -1,0 +1,659 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { CommandId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
+import type { ForemanNodeGraphStore } from "./NodeGraphStore.ts";
+
+export type PruneScope = "off_graph_all" | "off_graph_active" | "on_graph";
+
+export interface NativeSessionRef {
+  readonly driver: string;
+  readonly nativeId: string;
+}
+
+export interface PruneCandidate {
+  readonly threadId: string;
+  readonly title: string;
+  readonly providerInstanceId: string;
+  readonly settledAt: string | null;
+  readonly archivedAt: string | null;
+  readonly updatedAt: string;
+  readonly onActiveGraph: boolean;
+  readonly onAnyGraph: boolean;
+  readonly workspaceNames: readonly string[];
+  readonly nativeSessions: readonly NativeSessionRef[];
+}
+
+export interface PrunePreviewResponse {
+  readonly scope: PruneScope;
+  readonly workspaceId: string;
+  readonly counts: {
+    readonly totalSettled: number;
+    readonly offGraphAll: number;
+    readonly offGraphActive: number;
+    readonly onGraph: number;
+  };
+  readonly candidates: readonly PruneCandidate[];
+}
+
+export interface PruneExecutionResponse {
+  readonly deletedThreads: readonly string[];
+  readonly skippedThreads: readonly { readonly threadId: string; readonly reason: string }[];
+  readonly providerFilesDeleted: number;
+  readonly providerDbRowsDeleted: number;
+  readonly attachmentFilesDeleted: number;
+  readonly errors: readonly string[];
+}
+
+const SAFE_NATIVE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,128}$/;
+
+function isSafeNativeId(id: string | null | undefined): id is string {
+  if (!id) return false;
+  if (id.startsWith("pending:") || id.includes("/") || id.includes("\\") || id.includes("..")) {
+    return false;
+  }
+  return SAFE_NATIVE_ID_RE.test(id);
+}
+
+function normalizeDriver(raw: string | null | undefined): string {
+  const s = (raw ?? "").toLowerCase();
+  if (s.includes("antigravity") || s.includes("agy") || s.includes("gemini")) return "antigravity";
+  if (s.includes("claude")) return "claudeAgent";
+  if (s.includes("codex") || s.includes("openai")) return "codex";
+  if (s.includes("opencode")) return "opencode";
+  return raw ?? "unknown";
+}
+
+function extractNativeIdFromProviderThread(
+  providerThreadId: string,
+  payloadJson: string | null,
+): string | null {
+  if (payloadJson) {
+    try {
+      const p = JSON.parse(payloadJson) as {
+        nativeThreadRef?: { id?: string } | null;
+        providerSessionId?: string | null;
+      };
+      if (isSafeNativeId(p.nativeThreadRef?.id)) return p.nativeThreadRef!.id;
+    } catch {
+      // Ignore malformed JSON.
+    }
+  }
+  const marker = ":native-thread:";
+  const idx = providerThreadId.indexOf(marker);
+  if (idx >= 0) {
+    const tail = decodeURIComponent(providerThreadId.slice(idx + marker.length));
+    if (isSafeNativeId(tail)) return tail;
+  }
+  return null;
+}
+
+function extractNativeIdFromCursor(cursorJson: string | null): string | null {
+  if (!cursorJson) return null;
+  try {
+    const parsed = JSON.parse(cursorJson) as Record<string, unknown>;
+    for (const key of ["threadId", "sessionId", "conversationId", "nativeThreadId"]) {
+      const v = parsed[key];
+      if (typeof v === "string" && isSafeNativeId(v)) return v;
+    }
+  } catch {
+    // Ignore malformed JSON.
+  }
+  return null;
+}
+
+function collectNativeSessionsForThreads(
+  stateDb: DatabaseSync,
+  store: ForemanNodeGraphStore,
+  threadIds: readonly string[],
+): Map<string, NativeSessionRef[]> {
+  const result = new Map<string, NativeSessionRef[]>();
+  const seenPerThread = new Map<string, Set<string>>();
+
+  const addRef = (threadId: string, driverRaw: string | null | undefined, nativeId: string | null) => {
+    if (!isSafeNativeId(nativeId)) return;
+    const driver = normalizeDriver(driverRaw);
+    const dedupeKey = `${driver}:${nativeId}`;
+    let seen = seenPerThread.get(threadId);
+    if (!seen) {
+      seen = new Set();
+      seenPerThread.set(threadId, seen);
+    }
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    let list = result.get(threadId);
+    if (!list) {
+      list = [];
+      result.set(threadId, list);
+    }
+    list.push({ driver, nativeId });
+  };
+
+  const ptStmt = stateDb.prepare(
+    `SELECT provider_thread_id, driver, provider, provider_instance_id, payload_json
+     FROM orchestration_v2_projection_provider_threads
+     WHERE thread_id = ?`,
+  );
+  const rtStmt = stateDb.prepare(
+    `SELECT provider_name, provider_instance_id, resume_cursor_json
+     FROM provider_session_runtime
+     WHERE thread_id = ?`,
+  );
+
+  for (const tid of threadIds) {
+    try {
+      const ptRows = ptStmt.all(tid) as Array<{
+        provider_thread_id: string;
+        driver: string | null;
+        provider: string | null;
+        provider_instance_id: string | null;
+        payload_json: string | null;
+      }>;
+      for (const r of ptRows) {
+        const nid = extractNativeIdFromProviderThread(r.provider_thread_id, r.payload_json);
+        addRef(tid, r.driver ?? r.provider ?? r.provider_instance_id, nid);
+      }
+    } catch {
+      // Table may not exist in an empty DB.
+    }
+
+    try {
+      const rtRows = rtStmt.all(tid) as Array<{
+        provider_name: string | null;
+        provider_instance_id: string | null;
+        resume_cursor_json: string | null;
+      }>;
+      for (const r of rtRows) {
+        const nid = extractNativeIdFromCursor(r.resume_cursor_json);
+        addRef(tid, r.provider_name ?? r.provider_instance_id, nid);
+      }
+    } catch {
+      // Ignore if table unavailable.
+    }
+
+    const legacy = store.getLegacyMetaForThread(tid);
+    if (legacy?.nativeSessionId) {
+      addRef(tid, legacy.flavor, legacy.nativeSessionId);
+    }
+  }
+
+  return result;
+}
+
+function getActiveRunThreadIds(stateDb: DatabaseSync): Set<string> {
+  const active = new Set<string>();
+  try {
+    const rows = stateDb
+      .prepare(
+        `SELECT DISTINCT thread_id
+         FROM orchestration_v2_projection_runs
+         WHERE status IN ('running', 'starting', 'preparing', 'queued', 'waiting')`,
+      )
+      .all() as Array<{ thread_id: string }>;
+    for (const r of rows) active.add(r.thread_id);
+  } catch {
+    // Ignore if table empty.
+  }
+  return active;
+}
+
+export function previewPruneSettled(
+  stateDir: string,
+  store: ForemanNodeGraphStore,
+  options?: {
+    readonly scope?: PruneScope | undefined;
+    readonly workspaceId?: string | null | undefined;
+  },
+): PrunePreviewResponse {
+  const scope: PruneScope =
+    options?.scope === "off_graph_active" || options?.scope === "on_graph"
+      ? options.scope
+      : "off_graph_all";
+
+  const membership = store.getGraphMembershipMap();
+  const targetWorkspaceId = options?.workspaceId || membership.activeWorkspaceId;
+
+  const stateDbPath = join(stateDir, "statev2.sqlite");
+  if (!existsSync(stateDbPath)) {
+    return {
+      scope,
+      workspaceId: targetWorkspaceId,
+      counts: { totalSettled: 0, offGraphAll: 0, offGraphActive: 0, onGraph: 0 },
+      candidates: [],
+    };
+  }
+
+  const stateDb = new DatabaseSync(stateDbPath, { readOnly: true });
+  try {
+    const activeRunThreads = getActiveRunThreadIds(stateDb);
+    const rows = stateDb
+      .prepare(
+        `SELECT thread_id, title, provider_instance_id, archived_at, updated_at, payload_json
+         FROM orchestration_v2_projection_threads
+         WHERE deleted_at IS NULL
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{
+      thread_id: string;
+      title: string;
+      provider_instance_id: string | null;
+      archived_at: string | null;
+      updated_at: string;
+      payload_json: string | null;
+    }>;
+
+    const settledRows: Array<{
+      threadId: string;
+      title: string;
+      providerInstanceId: string;
+      settledAt: string | null;
+      archivedAt: string | null;
+      updatedAt: string;
+      onActiveGraph: boolean;
+      onAnyGraph: boolean;
+      workspaceNames: string[];
+    }> = [];
+
+    let offGraphAll = 0;
+    let offGraphActive = 0;
+    let onGraph = 0;
+
+    for (const row of rows) {
+      if (activeRunThreads.has(row.thread_id)) continue;
+      let settledAt: string | null = null;
+      let pinnedAt: string | null = null;
+      if (row.payload_json) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as {
+            settledAt?: string | null;
+            pinnedAt?: string | null;
+          };
+          settledAt = typeof parsed.settledAt === "string" ? parsed.settledAt : null;
+          pinnedAt = typeof parsed.pinnedAt === "string" ? parsed.pinnedAt : null;
+        } catch {
+          // Ignore malformed JSON.
+        }
+      }
+      if (!settledAt && !row.archived_at) continue;
+      if (pinnedAt) continue;
+
+      const wsSet = membership.workspacesByThreadId.get(row.thread_id);
+      const onAnyGraph = Boolean(wsSet && wsSet.size > 0);
+      const onActiveGraph = Boolean(wsSet && wsSet.has(targetWorkspaceId));
+      const workspaceNames = wsSet
+        ? [...wsSet].map((id) => membership.workspaceNameById.get(id) ?? id)
+        : [];
+
+      if (!onAnyGraph) offGraphAll += 1;
+      if (!onActiveGraph) offGraphActive += 1;
+      if (onAnyGraph) onGraph += 1;
+
+      const matches =
+        scope === "off_graph_all"
+          ? !onAnyGraph
+          : scope === "off_graph_active"
+            ? !onActiveGraph
+            : onAnyGraph;
+
+      if (matches) {
+        settledRows.push({
+          threadId: row.thread_id,
+          title: row.title || row.thread_id.slice(0, 8),
+          providerInstanceId: row.provider_instance_id ?? "unknown",
+          settledAt,
+          archivedAt: row.archived_at,
+          updatedAt: row.updated_at,
+          onActiveGraph,
+          onAnyGraph,
+          workspaceNames,
+        });
+      }
+    }
+
+    const nativeByThread = collectNativeSessionsForThreads(
+      stateDb,
+      store,
+      settledRows.map((r) => r.threadId),
+    );
+
+    const candidates: PruneCandidate[] = settledRows.map((r) => ({
+      ...r,
+      nativeSessions: nativeByThread.get(r.threadId) ?? [],
+    }));
+
+    return {
+      scope,
+      workspaceId: targetWorkspaceId,
+      counts: {
+        totalSettled: settledRows.length === 0 ? offGraphAll + onGraph : offGraphAll + onGraph,
+        offGraphAll,
+        offGraphActive,
+        onGraph,
+      },
+      candidates,
+    };
+  } finally {
+    stateDb.close();
+  }
+}
+
+function removePathSafe(targetPath: string): boolean {
+  try {
+    if (!existsSync(targetPath)) return false;
+    rmSync(targetPath, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function walkMatchingFiles(
+  rootDir: string,
+  predicate: (name: string, fullPath: string) => boolean,
+  maxDepth = 5,
+): string[] {
+  const found: string[] = [];
+  if (!existsSync(rootDir)) return found;
+  const visit = (dir: string, depth: number) => {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (predicate(entry.name, full)) {
+        found.push(full);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        visit(full, depth + 1);
+      }
+    }
+  };
+  visit(rootDir, 0);
+  return found;
+}
+
+function cleanupNativeProviderSession(
+  stateDir: string,
+  ref: NativeSessionRef,
+): { readonly filesDeleted: number; readonly dbRowsDeleted: number; readonly error?: string } {
+  const { driver, nativeId } = ref;
+  if (!isSafeNativeId(nativeId)) {
+    return { filesDeleted: 0, dbRowsDeleted: 0 };
+  }
+
+  const home = homedir();
+  let filesDeleted = 0;
+  let dbRowsDeleted = 0;
+
+  try {
+    if (driver === "claudeAgent") {
+      const projectsDir = join(home, ".claude", "projects");
+      if (existsSync(projectsDir)) {
+        for (const projEntry of readdirSync(projectsDir, { withFileTypes: true })) {
+          if (!projEntry.isDirectory() && !projEntry.isSymbolicLink()) continue;
+          const projPath = join(projectsDir, projEntry.name);
+          if (removePathSafe(join(projPath, `${nativeId}.jsonl`))) filesDeleted += 1;
+          if (removePathSafe(join(projPath, nativeId))) filesDeleted += 1;
+        }
+      }
+      const sessionMeta = join(home, ".claude", "sessions", `${nativeId}.json`);
+      if (removePathSafe(sessionMeta)) filesDeleted += 1;
+      return { filesDeleted, dbRowsDeleted };
+    }
+
+    if (driver === "antigravity") {
+      const roots = [join(home, ".gemini", "antigravity-cli")];
+      // Also check provider-local antigravity-acp dirs if any are non-symlinked.
+      const agProvidersRoot = join(stateDir, "providers", "antigravity");
+      if (existsSync(agProvidersRoot)) {
+        for (const entry of readdirSync(agProvidersRoot, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            roots.push(join(agProvidersRoot, entry.name, "antigravity-acp"));
+          }
+        }
+      }
+      for (const root of roots) {
+        if (removePathSafe(join(root, "conversations", `${nativeId}.pb`))) filesDeleted += 1;
+        if (removePathSafe(join(root, "brain", nativeId))) filesDeleted += 1;
+        if (removePathSafe(join(root, "annotations", `${nativeId}.pbtxt`))) filesDeleted += 1;
+      }
+      return { filesDeleted, dbRowsDeleted };
+    }
+
+    if (driver === "codex") {
+      if (nativeId.length >= 16) {
+        for (const sub of ["sessions", "archived_sessions"]) {
+          const matches = walkMatchingFiles(
+            join(home, ".codex", sub),
+            (name) => name.endsWith(".jsonl") && name.includes(nativeId),
+            4,
+          );
+          for (const file of matches) {
+            if (removePathSafe(file)) filesDeleted += 1;
+          }
+        }
+      }
+
+      const stateSqlite = join(home, ".codex", "state_5.sqlite");
+      if (existsSync(stateSqlite)) {
+        const db = new DatabaseSync(stateSqlite);
+        try {
+          db.exec("PRAGMA busy_timeout = 3000;");
+          for (const [table, col] of [
+            ["thread_dynamic_tools", "thread_id"],
+            ["thread_spawn_edges", "parent_thread_id"],
+            ["thread_spawn_edges", "child_thread_id"],
+            ["threads", "id"],
+          ] as const) {
+            try {
+              const info = db.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).run(nativeId);
+              dbRowsDeleted += Number(info.changes ?? 0);
+            } catch {
+              // Column/table schema may vary across Codex versions.
+            }
+          }
+        } finally {
+          db.close();
+        }
+      }
+
+      const histSqlite = join(home, ".codex", "thread_history_1.sqlite");
+      if (existsSync(histSqlite)) {
+        const db = new DatabaseSync(histSqlite);
+        try {
+          db.exec("PRAGMA busy_timeout = 3000;");
+          for (const table of [
+            "thread_items",
+            "thread_turns",
+            "thread_realtime_items",
+            "thread_history_projection_state",
+          ]) {
+            try {
+              const info = db.prepare(`DELETE FROM ${table} WHERE thread_id = ?`).run(nativeId);
+              dbRowsDeleted += Number(info.changes ?? 0);
+            } catch {
+              // Ignore missing tables.
+            }
+          }
+        } finally {
+          db.close();
+        }
+      }
+      return { filesDeleted, dbRowsDeleted };
+    }
+
+    if (driver === "opencode") {
+      const ocDbPath = join(home, ".local", "share", "opencode", "opencode.db");
+      if (existsSync(ocDbPath)) {
+        const db = new DatabaseSync(ocDbPath);
+        try {
+          db.exec("PRAGMA busy_timeout = 3000;");
+          for (const [table, col] of [
+            ["part", "session_id"],
+            ["message", "session_id"],
+            ["todo", "session_id"],
+            ["session_share", "session_id"],
+            ["session_part", "session_id"],
+            ["session_message", "session_id"],
+            ["session_inbox", "session_id"],
+            ["session", "id"],
+          ] as const) {
+            try {
+              const info = db.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).run(nativeId);
+              dbRowsDeleted += Number(info.changes ?? 0);
+            } catch {
+              // Ignore optional tables.
+            }
+          }
+        } finally {
+          db.close();
+        }
+      }
+      return { filesDeleted, dbRowsDeleted };
+    }
+
+    return { filesDeleted, dbRowsDeleted };
+  } catch (err) {
+    return {
+      filesDeleted,
+      dbRowsDeleted,
+      error: `${driver}:${nativeId}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function cleanupThreadAttachments(stateDir: string, threadId: string): number {
+  const attachDir = join(stateDir, "attachments");
+  if (!existsSync(attachDir)) return 0;
+  let count = 0;
+  const prefix = `${threadId}-`;
+  try {
+    for (const name of readdirSync(attachDir)) {
+      if (!name.startsWith(prefix)) continue;
+      const full = join(attachDir, name);
+      try {
+        if (statSync(full).isFile()) {
+          rmSync(full, { force: true });
+          count += 1;
+        }
+      } catch {
+        // Ignore individual file unlink failures.
+      }
+    }
+  } catch {
+    // Ignore directory read errors.
+  }
+  return count;
+}
+
+export const pruneSettledThreads = Effect.fn("foreman.pruneSettledThreads")(function* (input: {
+  readonly stateDir: string;
+  readonly store: ForemanNodeGraphStore;
+  readonly orchestrator: OrchestratorV2Shape;
+  readonly threadIds: readonly string[];
+  readonly deleteProviderHistory: boolean;
+}): Effect.fn.Return<PruneExecutionResponse> {
+  const cleanIds = [...new Set(input.threadIds.filter((id) => typeof id === "string" && id.trim().length > 0))];
+  const deletedThreads: string[] = [];
+  const skippedThreads: Array<{ readonly threadId: string; readonly reason: string }> = [];
+  const errors: string[] = [];
+  let providerFilesDeleted = 0;
+  let providerDbRowsDeleted = 0;
+  let attachmentFilesDeleted = 0;
+
+  if (cleanIds.length === 0) {
+    return {
+      deletedThreads,
+      skippedThreads,
+      providerFilesDeleted,
+      providerDbRowsDeleted,
+      attachmentFilesDeleted,
+      errors,
+    };
+  }
+
+  // Snapshot active runs & native session references BEFORE dispatching thread.delete.
+  const stateDbPath = join(input.stateDir, "statev2.sqlite");
+  let activeRunThreads = new Set<string>();
+  let nativeByThread = new Map<string, NativeSessionRef[]>();
+
+  if (existsSync(stateDbPath)) {
+    const stateDb = new DatabaseSync(stateDbPath, { readOnly: true });
+    try {
+      activeRunThreads = getActiveRunThreadIds(stateDb);
+      nativeByThread = collectNativeSessionsForThreads(stateDb, input.store, cleanIds);
+    } finally {
+      stateDb.close();
+    }
+  }
+
+  for (const tid of cleanIds) {
+    if (activeRunThreads.has(tid)) {
+      skippedThreads.push({ threadId: tid, reason: "Session is currently running or queued" });
+      continue;
+    }
+
+    const deleteResult = yield* input.orchestrator
+      .dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(`foreman-prune:${randomUUID()}`),
+        threadId: ThreadId.make(tid),
+      })
+      .pipe(
+        Effect.as({ ok: true as const }),
+        Effect.catch((err) =>
+          Effect.succeed({
+            ok: false as const,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        ),
+      );
+
+    if (!deleteResult.ok) {
+      errors.push(`Delete ${tid}: ${deleteResult.error}`);
+      skippedThreads.push({ threadId: tid, reason: deleteResult.error });
+      continue;
+    }
+
+    deletedThreads.push(tid);
+    attachmentFilesDeleted += cleanupThreadAttachments(input.stateDir, tid);
+
+    if (input.deleteProviderHistory) {
+      const refs = nativeByThread.get(tid) ?? [];
+      for (const ref of refs) {
+        const res = cleanupNativeProviderSession(input.stateDir, ref);
+        providerFilesDeleted += res.filesDeleted;
+        providerDbRowsDeleted += res.dbRowsDeleted;
+        if (res.error) errors.push(res.error);
+      }
+    }
+  }
+
+  if (deletedThreads.length > 0) {
+    try {
+      input.store.cleanupDeletedThreads(deletedThreads);
+    } catch (err) {
+      errors.push(`Graph cleanup: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  return {
+    deletedThreads,
+    skippedThreads,
+    providerFilesDeleted,
+    providerDbRowsDeleted,
+    attachmentFilesDeleted,
+    errors,
+  };
+});

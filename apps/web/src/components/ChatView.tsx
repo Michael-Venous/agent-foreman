@@ -1,4 +1,5 @@
 import { m } from "../i18n/messages";
+import { ComposerUsageStatsControl } from "./foreman/ComposerUsageStatsControl";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -4274,6 +4275,28 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
+                                composerUsageStats={
+                                  <ComposerUsageStatsControl
+                                    environmentId={environmentId}
+                                    threadId={activeThread?.id ?? null}
+                                    isServerThread={isServerThread}
+                                    cwd={
+                                      activeWorktreePath ??
+                                      activeProject?.workspaceRoot ??
+                                      gitCwd
+                                    }
+                                    isWorktree={activeWorktreePath !== null}
+                                    usage={{
+                                      providerInstanceId: activeProviderInstanceId,
+                                      model: activeUsageModel,
+                                      providers: providerStatuses,
+                                      sources:
+                                        serverConfig?.usageLimitSources ??
+                                        EMPTY_USAGE_LIMIT_SOURCES,
+                                      contextWindow: activeContextWindow,
+                                    }}
+                                  />
+                                }
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={

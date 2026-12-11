@@ -66,6 +66,8 @@ import {
   type NodeGraphSnapshot,
   type NodeJunction,
   type NodeLegacyMeta,
+  type PrunePreviewResponse,
+  type PruneScope,
 } from "./nodeGraphApi";
 
 const CARD_W = NODE_SIZE.width;
@@ -490,7 +492,15 @@ export function NodeGraphPage() {
     readonly value: NodeAnnotation;
   } | null>(null);
   const [selectedLegacyNode, setSelectedLegacyNode] = useState<NodeLegacyMeta | null>(null);
+  const [pruneOpen, setPruneOpen] = useState(false);
+  const [pruneScope, setPruneScope] = useState<PruneScope>("off_graph_all");
+  const [prunePreview, setPrunePreview] = useState<PrunePreviewResponse | null>(null);
+  const [pruneLoading, setPruneLoading] = useState(false);
+  const [pruneBusy, setPruneBusy] = useState(false);
+  const [pruneSelectedIds, setPruneSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [pruneDeleteProviderHistory, setPruneDeleteProviderHistory] = useState(true);
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
+  const hoveredNodeIdRef = useRef<string | null>(null);
   const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
   const isPopout = isNodesPopoutWindow();
 
@@ -877,12 +887,78 @@ export function NodeGraphPage() {
     };
   }, []);
 
-  // Keyboard shortcuts: Escape closes modals/canvas, Ctrl+Z / Ctrl+Shift+Z undo/redo
+  const loadPrunePreview = useCallback(
+    async (scope: PruneScope, wsId?: string | null) => {
+      setPruneLoading(true);
+      try {
+        const preview = await nodeGraphApi.previewPruneSettled({
+          scope,
+          workspaceId: wsId ?? selectedWorkspaceId,
+        });
+        setPrunePreview(preview);
+        setPruneSelectedIds(new Set(preview.candidates.map((c) => c.threadId)));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setPruneLoading(false);
+      }
+    },
+    [selectedWorkspaceId],
+  );
+
+  const openPruneDialog = useCallback(() => {
+    setPruneOpen(true);
+    setAddPanelOpen(false);
+    setContextMenu(null);
+    setGridMenuOpen(false);
+    void loadPrunePreview(pruneScope, selectedWorkspaceId);
+  }, [loadPrunePreview, pruneScope, selectedWorkspaceId]);
+
+  const handleRunPrune = async () => {
+    const ids = [...pruneSelectedIds];
+    if (ids.length === 0) return;
+    setPruneBusy(true);
+    try {
+      const res = await nodeGraphApi.pruneSettled({
+        threadIds: ids,
+        deleteProviderHistory: pruneDeleteProviderHistory,
+        workspaceId: selectedWorkspaceId,
+      });
+      setSnapshot(res.snapshot);
+      const summaryParts = [
+        `Pruned ${res.deletedThreads.length} settled session${res.deletedThreads.length === 1 ? "" : "s"}`,
+      ];
+      if (pruneDeleteProviderHistory) {
+        summaryParts.push(
+          `cleaned ${res.providerFilesDeleted} provider file${res.providerFilesDeleted === 1 ? "" : "s"} & ${res.providerDbRowsDeleted} DB row${res.providerDbRowsDeleted === 1 ? "" : "s"}`,
+        );
+      }
+      if (res.skippedThreads.length > 0) {
+        summaryParts.push(`skipped ${res.skippedThreads.length}`);
+      }
+      setStatusNotice(summaryParts.join(" · "));
+      window.setTimeout(() => setStatusNotice(null), 6000);
+      if (res.errors.length > 0) {
+        setError(res.errors.slice(0, 3).join("; "));
+      }
+      await loadPrunePreview(pruneScope, selectedWorkspaceId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPruneBusy(false);
+    }
+  };
+
+  // Keyboard shortcuts: Delete removes selected/hovered node, Escape closes modals/canvas, Ctrl+Z / Ctrl+Shift+Z undo/redo
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const isInput = Boolean(
-        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable),
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable),
       );
       if (!isInput && (event.ctrlKey || event.metaKey)) {
         const k = event.key.toLowerCase();
@@ -893,7 +969,86 @@ export function NodeGraphPage() {
           return;
         }
       }
+      if (
+        !isInput &&
+        !editingAnnotation &&
+        !selectedLegacyNode &&
+        !pruneOpen &&
+        !addPanelOpen &&
+        (event.key === "Delete" || event.key === "Backspace")
+      ) {
+        const removeNodeIds =
+          selectedNodes.length > 0
+            ? [...selectedNodes]
+            : contextMenu?.nodeId
+              ? [contextMenu.nodeId]
+              : event.key === "Delete" && hoveredNodeIdRef.current
+                ? [hoveredNodeIdRef.current]
+                : [];
+        const removeJunctionIds = [...selectedJunctions];
+        const removeTextIds = [...selectedTexts];
+
+        if (
+          removeNodeIds.length > 0 ||
+          removeJunctionIds.length > 0 ||
+          removeTextIds.length > 0
+        ) {
+          event.preventDefault();
+          setContextMenu(null);
+          setSelectedNodes([]);
+          setSelectedJunctions([]);
+          setSelectedTexts([]);
+          if (hoveredNodeIdRef.current && removeNodeIds.includes(hoveredNodeIdRef.current)) {
+            hoveredNodeIdRef.current = null;
+          }
+          void (async () => {
+            try {
+              if (removeNodeIds.length > 0) {
+                const next = await nodeGraphApi.removeNodes(removeNodeIds, selectedWorkspaceId);
+                setSnapshot(next);
+              }
+              for (const jid of removeJunctionIds) {
+                const next = await nodeGraphApi.deleteJunction(jid, selectedWorkspaceId);
+                setSnapshot(next);
+              }
+              if (removeTextIds.length > 0) {
+                const before = captureVisualSnapshot();
+                const textSet = new Set(removeTextIds);
+                const without = before.annotations
+                  .filter((a) => !textSet.has(a.id))
+                  .map((a) =>
+                    a.kind === "frame" && a.members
+                      ? {
+                          ...a,
+                          members: a.members.filter(
+                            (m) => !m.startsWith("text:") || !textSet.has(m.slice(5)),
+                          ),
+                        }
+                      : a,
+                  );
+                const fitted = fitFrames(
+                  without,
+                  framePoints(before.positions, without, before.junctions),
+                );
+                await commitVisual(before, { annotations: fitted });
+              }
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            }
+          })();
+          return;
+        }
+        if (selectedAnnotation) {
+          event.preventDefault();
+          void handleDeleteAnnotation(selectedAnnotation);
+          return;
+        }
+      }
       if (event.key !== "Escape") return;
+      if (pruneOpen) {
+        setPruneOpen(false);
+        return;
+      }
       if (editingAnnotation) {
         setEditingAnnotation(null);
         return;
@@ -927,15 +1082,23 @@ export function NodeGraphPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     addPanelOpen,
+    captureVisualSnapshot,
     closeModal,
+    commitVisual,
+    contextMenu,
     editingAnnotation,
     gridMenuOpen,
     handleRedo,
     handleUndo,
-    contextMenu,
+    pruneOpen,
+    selectedAnnotation,
     selectedAnnotationId,
+    selectedJunctions,
     selectedLegacyNode,
-    selectedNodes.length,
+    selectedNodes,
+    selectedTexts,
+    selectedWorkspaceId,
+    setSnapshot,
   ]);
 
   // Port lookup helpers for wire dragging & input-end rewiring/detaching
@@ -2365,6 +2528,16 @@ export function NodeGraphPage() {
 
           <button
             type="button"
+            onClick={openPruneDialog}
+            title="Prune settled sessions not on the node graph (cleans Agent Foreman + provider chats)"
+            className="hidden h-8 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
+          >
+            <Trash2Icon className="size-3.5" />
+            <span className="hidden md:inline">Prune</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void loadSnapshot(selectedWorkspaceId)}
             title="Refresh graph"
             className="hidden h-8 items-center rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
@@ -2612,6 +2785,12 @@ export function NodeGraphPage() {
                   height: CARD_H,
                   zIndex: 2,
                   contain: "layout style",
+                }}
+                onPointerEnter={() => {
+                  hoveredNodeIdRef.current = node.nodeId;
+                }}
+                onPointerLeave={() => {
+                  if (hoveredNodeIdRef.current === node.nodeId) hoveredNodeIdRef.current = null;
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -3360,6 +3539,210 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
+        {/* Prune Settled Sessions Modal */}
+        {pruneOpen ? (
+          <div
+            data-graph-ui
+            onClick={() => {
+              if (!pruneBusy) setPruneOpen(false);
+            }}
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[min(85vh,640px)] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Prune Settled Sessions</h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Clean up finished sessions based on Node Graph membership. Active, queued, and
+                    pinned threads are always protected.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={pruneBusy}
+                  onClick={() => setPruneOpen(false)}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent"
+                >
+                  <XIcon className="size-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 border-b border-border/70 px-4 py-2.5 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      [
+                        "off_graph_all",
+                        `Off all graphs (${prunePreview?.counts.offGraphAll ?? "…"})`,
+                      ],
+                      [
+                        "off_graph_active",
+                        `Off this workspace (${prunePreview?.counts.offGraphActive ?? "…"})`,
+                      ],
+                      ["on_graph", `On graph (${prunePreview?.counts.onGraph ?? "…"})`],
+                    ] as const
+                  ).map(([scopeKey, label]) => (
+                    <button
+                      key={scopeKey}
+                      type="button"
+                      disabled={pruneBusy}
+                      onClick={() => {
+                        setPruneScope(scopeKey);
+                        void loadPrunePreview(scopeKey, selectedWorkspaceId);
+                      }}
+                      className={cn(
+                        "rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                        pruneScope === scopeKey
+                          ? "border-primary bg-primary/15 text-foreground"
+                          : "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2 text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={pruneDeleteProviderHistory}
+                    disabled={pruneBusy}
+                    onChange={(e) => setPruneDeleteProviderHistory(e.target.checked)}
+                  />
+                  <span>
+                    Also delete native provider chats (Antigravity, Codex, Claude, OpenCode)
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>
+                    {pruneSelectedIds.size} of {prunePreview?.candidates.length ?? 0} selected
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pruneBusy || !prunePreview?.candidates.length}
+                      onClick={() =>
+                        setPruneSelectedIds(
+                          new Set((prunePreview?.candidates ?? []).map((c) => c.threadId)),
+                        )
+                      }
+                      className="underline hover:text-foreground disabled:opacity-40"
+                    >
+                      Select all
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pruneBusy || pruneSelectedIds.size === 0}
+                      onClick={() => setPruneSelectedIds(new Set())}
+                      className="underline hover:text-foreground disabled:opacity-40"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                {pruneLoading ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    Scanning settled sessions…
+                  </div>
+                ) : !prunePreview || prunePreview.candidates.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    No settled sessions match this filter.
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {prunePreview.candidates.map((cand) => {
+                      const checked = pruneSelectedIds.has(cand.threadId);
+                      const badge = providerBadge(cand.providerInstanceId);
+                      const rel = formatCompactRelativeTime(cand.settledAt ?? cand.updatedAt);
+                      return (
+                        <label
+                          key={cand.threadId}
+                          className={cn(
+                            "flex cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs transition-colors",
+                            checked
+                              ? "border-red-500/40 bg-red-500/5"
+                              : "border-border/50 bg-muted/20 hover:bg-muted/40",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={pruneBusy}
+                            onChange={(e) => {
+                              setPruneSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(cand.threadId);
+                                else next.delete(cand.threadId);
+                                return next;
+                              });
+                            }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-foreground">{cand.title}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                              {rel ? <span>settled {rel} ago</span> : null}
+                              {cand.nativeSessions.length > 0 ? (
+                                <span>
+                                  · {cand.nativeSessions.length} provider chat
+                                  {cand.nativeSessions.length === 1 ? "" : "s"}
+                                </span>
+                              ) : null}
+                              {cand.workspaceNames.length > 0 ? (
+                                <span className="text-amber-400">
+                                  · on {cand.workspaceNames.join(", ")}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <span
+                            className={cn(
+                              "shrink-0 rounded border px-1.5 py-0.5 text-[10px]",
+                              badge.className,
+                            )}
+                          >
+                            {badge.label}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-3">
+                <button
+                  type="button"
+                  disabled={pruneBusy}
+                  onClick={() => setPruneOpen(false)}
+                  className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={pruneBusy || pruneSelectedIds.size === 0}
+                  onClick={() => void handleRunPrune()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-40"
+                >
+                  <Trash2Icon className="size-3.5" />
+                  <span>
+                    {pruneBusy
+                      ? "Pruning…"
+                      : `Prune ${pruneSelectedIds.size} settled session${pruneSelectedIds.size === 1 ? "" : "s"}`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {/* Mobile floating bottom toolbar */}
         <div
           data-graph-ui
@@ -3401,6 +3784,14 @@ export function NodeGraphPage() {
           </button>
           <button
             type="button"
+            onClick={openPruneDialog}
+            aria-label="Prune settled sessions"
+            className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <Trash2Icon className="size-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => void loadSnapshot(selectedWorkspaceId)}
             aria-label="Refresh graph"
             className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -3412,8 +3803,8 @@ export function NodeGraphPage() {
         {/* Bottom-left helper pill (desktop) */}
         <div className="pointer-events-none absolute bottom-3 left-3 hidden items-center gap-2 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur sm:flex">
           <span>
-            Drag empty space to select · Middle-drag to pan · Drag frame border to move group ·
-            Drag node onto frame to add · Drag input to empty space to unlink
+            Drag empty space to select · Middle-drag to pan · Delete removes selected/hovered node ·
+            Drag frame border to move group · Drag input to empty space to unlink
           </span>
         </div>
       </div>
