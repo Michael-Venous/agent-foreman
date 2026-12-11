@@ -326,6 +326,24 @@ interface VisualSnapshot {
   readonly junctions: readonly NodeJunction[];
 }
 
+type UndoEntry =
+  | {
+      readonly kind: "visual";
+      readonly snapshot: VisualSnapshot;
+    }
+  | {
+      readonly kind: "remove-nodes";
+      readonly workspaceId: string | undefined;
+      readonly nodes: ReadonlyArray<{
+        readonly nodeId: string;
+        readonly x: number | null;
+        readonly y: number | null;
+      }>;
+      readonly edges: ReadonlyArray<{ readonly owner: string; readonly child: string }>;
+      readonly beforeVisual: VisualSnapshot;
+      readonly afterVisual: VisualSnapshot;
+    };
+
 interface LinkPreview {
   readonly fixed: string;
   readonly direction: "child" | "owner";
@@ -519,8 +537,12 @@ export function NodeGraphPage() {
     [navigate],
   );
 
-  const [undoStack, setUndoStack] = useState<ReadonlyArray<VisualSnapshot>>([]);
-  const [redoStack, setRedoStack] = useState<ReadonlyArray<VisualSnapshot>>([]);
+  const [undoStack, setUndoStack] = useState<ReadonlyArray<UndoEntry>>([]);
+  const [redoStack, setRedoStack] = useState<ReadonlyArray<UndoEntry>>([]);
+  const undoStackRef = useRef<ReadonlyArray<UndoEntry>>(undoStack);
+  const redoStackRef = useRef<ReadonlyArray<UndoEntry>>(redoStack);
+  undoStackRef.current = undoStack;
+  redoStackRef.current = redoStack;
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
@@ -741,10 +763,17 @@ export function NodeGraphPage() {
     };
   }, [snapshot]);
 
-  const pushUndo = useCallback((before: VisualSnapshot) => {
-    setUndoStack((prev) => [...prev.slice(-29), before]);
+  const pushUndoEntry = useCallback((entry: UndoEntry) => {
+    setUndoStack((prev) => [...prev.slice(-29), entry]);
     setRedoStack([]);
   }, []);
+
+  const pushUndo = useCallback(
+    (before: VisualSnapshot) => {
+      pushUndoEntry({ kind: "visual", snapshot: before });
+    },
+    [pushUndoEntry],
+  );
 
   const commitVisual = useCallback(
     async (
@@ -769,14 +798,117 @@ export function NodeGraphPage() {
     [pushUndo, selectedWorkspaceId],
   );
 
+  const removeNodesWithUndo = useCallback(
+    async (
+      nodeIds: readonly string[],
+      options?: {
+        readonly junctionIds?: readonly string[];
+        readonly textIds?: readonly string[];
+      },
+    ) => {
+      const removeIds = [...new Set(nodeIds)];
+      const junctionIds = [...new Set(options?.junctionIds ?? [])];
+      const textIds = [...new Set(options?.textIds ?? [])];
+      if (removeIds.length === 0 && junctionIds.length === 0 && textIds.length === 0) return;
+
+      const beforeVisual = captureVisualSnapshot();
+      const wsId = selectedWorkspaceId;
+      const removeSet = new Set(removeIds);
+      const savedNodes = removeIds.map((id) => {
+        const pos = positionsRef.current[id];
+        const snapNode = snapshot?.nodes.find((n) => n.nodeId === id);
+        return {
+          nodeId: id,
+          x: pos?.x ?? snapNode?.x ?? null,
+          y: pos?.y ?? snapNode?.y ?? null,
+        };
+      });
+      const savedEdges = (snapshot?.edges ?? [])
+        .filter((e) => removeSet.has(e.owner) || removeSet.has(e.child))
+        .map((e) => ({ owner: e.owner, child: e.child }));
+
+      try {
+        let latest: NodeGraphSnapshot | null = null;
+        if (removeIds.length > 0) {
+          latest = await nodeGraphApi.removeNodes(removeIds, wsId);
+        }
+        for (const jid of junctionIds) {
+          latest = await nodeGraphApi.deleteJunction(jid, wsId);
+        }
+        const junctionSet = new Set(junctionIds);
+        const textSet = new Set(textIds);
+        const nextPositions: Record<string, GraphPoint> = {};
+        for (const [id, p] of Object.entries(beforeVisual.positions)) {
+          if (!removeSet.has(id)) nextPositions[id] = p;
+        }
+        const nextJunctions = beforeVisual.junctions.filter((j) => !junctionSet.has(j.id));
+        const strippedAnnotations = beforeVisual.annotations
+          .filter((a) => !textSet.has(a.id))
+          .map((a) =>
+            a.kind === "frame" && a.members
+              ? {
+                  ...a,
+                  members: a.members.filter((m) => {
+                    if (removeSet.has(m)) return false;
+                    if (m.startsWith("junction:") && junctionSet.has(m.slice(9))) return false;
+                    if (m.startsWith("text:") && textSet.has(m.slice(5))) return false;
+                    return true;
+                  }),
+                }
+              : a,
+          );
+        const fittedAnnotations = fitFrames(
+          strippedAnnotations,
+          framePoints(nextPositions, strippedAnnotations, nextJunctions),
+        );
+        const annotationsChanged =
+          textIds.length > 0 ||
+          JSON.stringify(fittedAnnotations) !== JSON.stringify(beforeVisual.annotations);
+        if (annotationsChanged) {
+          latest = await nodeGraphApi.applyVisualEdit({ annotations: fittedAnnotations }, wsId);
+        }
+        if (latest) {
+          setSnapshot(latest);
+          setPositionOverrides({});
+          setAnnotationDrafts({});
+          setJunctionDrafts({});
+          setError(null);
+        }
+        const afterVisual: VisualSnapshot = {
+          positions: nextPositions,
+          annotations: fittedAnnotations,
+          junctions: nextJunctions,
+        };
+        if (savedNodes.length > 0) {
+          pushUndoEntry({
+            kind: "remove-nodes",
+            workspaceId: wsId,
+            nodes: savedNodes,
+            edges: savedEdges,
+            beforeVisual,
+            afterVisual,
+          });
+        } else {
+          pushUndo(beforeVisual);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [captureVisualSnapshot, pushUndo, pushUndoEntry, selectedWorkspaceId, snapshot],
+  );
+
   const handleUndo = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const target = prev[prev.length - 1]!;
+    const prev = undoStackRef.current;
+    if (prev.length === 0) return;
+    const entry = prev[prev.length - 1]!;
+    setUndoStack(prev.slice(0, -1));
+
+    if (entry.kind === "visual") {
       const current = captureVisualSnapshot();
-      setRedoStack((r) => [...r.slice(-29), current]);
+      setRedoStack((r) => [...r.slice(-29), { kind: "visual", snapshot: current }]);
       void nodeGraphApi
-        .applyVisualEdit(target, selectedWorkspaceId)
+        .applyVisualEdit(entry.snapshot, selectedWorkspaceId)
         .then((next) => {
           setSnapshot(next);
           setPositionOverrides({});
@@ -784,18 +916,54 @@ export function NodeGraphPage() {
           setJunctionDrafts({});
         })
         .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-      return prev.slice(0, -1);
-    });
+      return;
+    }
+
+    // Restore removed session node(s), their positions, edges, and frame memberships.
+    setRedoStack((r) => [...r.slice(-29), entry]);
+    void (async () => {
+      try {
+        const wsId = entry.workspaceId ?? selectedWorkspaceId;
+        let latest: NodeGraphSnapshot | null = null;
+        for (const node of entry.nodes) {
+          latest = await nodeGraphApi.addNode(node.nodeId, {
+            workspaceId: wsId,
+            ...(node.x !== null ? { x: node.x } : {}),
+            ...(node.y !== null ? { y: node.y } : {}),
+          });
+        }
+        for (const edge of entry.edges) {
+          try {
+            latest = await nodeGraphApi.connectEdge(edge.owner, edge.child, wsId);
+          } catch {
+            // Skip edge if peer node is no longer present.
+          }
+        }
+        latest = await nodeGraphApi.applyVisualEdit(entry.beforeVisual, wsId);
+        if (latest) {
+          setSnapshot(latest);
+          setPositionOverrides({});
+          setAnnotationDrafts({});
+          setJunctionDrafts({});
+          setError(null);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
   }, [captureVisualSnapshot, selectedWorkspaceId]);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const target = prev[prev.length - 1]!;
+    const prev = redoStackRef.current;
+    if (prev.length === 0) return;
+    const entry = prev[prev.length - 1]!;
+    setRedoStack(prev.slice(0, -1));
+
+    if (entry.kind === "visual") {
       const current = captureVisualSnapshot();
-      setUndoStack((u) => [...u.slice(-29), current]);
+      setUndoStack((u) => [...u.slice(-29), { kind: "visual", snapshot: current }]);
       void nodeGraphApi
-        .applyVisualEdit(target, selectedWorkspaceId)
+        .applyVisualEdit(entry.snapshot, selectedWorkspaceId)
         .then((next) => {
           setSnapshot(next);
           setPositionOverrides({});
@@ -803,8 +971,25 @@ export function NodeGraphPage() {
           setJunctionDrafts({});
         })
         .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-      return prev.slice(0, -1);
-    });
+      return;
+    }
+
+    setUndoStack((u) => [...u.slice(-29), entry]);
+    void (async () => {
+      try {
+        const wsId = entry.workspaceId ?? selectedWorkspaceId;
+        const ids = entry.nodes.map((n) => n.nodeId);
+        let latest = await nodeGraphApi.removeNodes(ids, wsId);
+        latest = await nodeGraphApi.applyVisualEdit(entry.afterVisual, wsId);
+        setSnapshot(latest);
+        setPositionOverrides({});
+        setAnnotationDrafts({});
+        setJunctionDrafts({});
+        setError(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
   }, [captureVisualSnapshot, selectedWorkspaceId]);
 
   // Fit all content into viewport
@@ -1002,41 +1187,10 @@ export function NodeGraphPage() {
           if (hoveredNodeIdRef.current && removeNodeIds.includes(hoveredNodeIdRef.current)) {
             hoveredNodeIdRef.current = null;
           }
-          void (async () => {
-            try {
-              if (removeNodeIds.length > 0) {
-                const next = await nodeGraphApi.removeNodes(removeNodeIds, selectedWorkspaceId);
-                setSnapshot(next);
-              }
-              for (const jid of removeJunctionIds) {
-                const next = await nodeGraphApi.deleteJunction(jid, selectedWorkspaceId);
-                setSnapshot(next);
-              }
-              if (removeTextIds.length > 0) {
-                const before = captureVisualSnapshot();
-                const textSet = new Set(removeTextIds);
-                const without = before.annotations
-                  .filter((a) => !textSet.has(a.id))
-                  .map((a) =>
-                    a.kind === "frame" && a.members
-                      ? {
-                          ...a,
-                          members: a.members.filter(
-                            (m) => !m.startsWith("text:") || !textSet.has(m.slice(5)),
-                          ),
-                        }
-                      : a,
-                  );
-                const fitted = fitFrames(
-                  without,
-                  framePoints(before.positions, without, before.junctions),
-                );
-                await commitVisual(before, { annotations: fitted });
-              }
-            } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
-            }
-          })();
+          void removeNodesWithUndo(removeNodeIds, {
+            junctionIds: removeJunctionIds,
+            textIds: removeTextIds,
+          });
           return;
         }
         if (selectedAnnotation) {
@@ -1099,6 +1253,7 @@ export function NodeGraphPage() {
     selectedNodes,
     selectedTexts,
     selectedWorkspaceId,
+    removeNodesWithUndo,
     setSnapshot,
   ]);
 
@@ -2990,12 +3145,7 @@ export function NodeGraphPage() {
                             const ids = [...selectedNodes];
                             setContextMenu(null);
                             setSelectedNodes([]);
-                            void nodeGraphApi
-                              .removeNodes(ids, selectedWorkspaceId)
-                              .then((next) => setSnapshot(next))
-                              .catch((err) =>
-                                setError(err instanceof Error ? err.message : String(err)),
-                              );
+                            void removeNodesWithUndo(ids);
                           }}
                           className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-400 hover:bg-red-500/10"
                         >
@@ -3146,9 +3296,7 @@ export function NodeGraphPage() {
                         type="button"
                         onClick={() => {
                           setContextMenu(null);
-                          void nodeGraphApi
-                            .removeNodes([targetId], selectedWorkspaceId)
-                            .then((next) => setSnapshot(next));
+                          void removeNodesWithUndo([targetId]);
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-400 hover:bg-red-500/10"
                       >
