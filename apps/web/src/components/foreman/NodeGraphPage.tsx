@@ -13,6 +13,7 @@ import {
   MessageSquarePlusIcon,
   MinusIcon,
   NetworkIcon,
+  PencilIcon,
   PlusIcon,
   Redo2Icon,
   RefreshCwIcon,
@@ -36,11 +37,18 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 
 import { cn } from "~/lib/utils";
 import { useProjects, useThreadShells } from "~/state/entities";
+import { threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import {
   isNodesPopoutWindow,
@@ -515,6 +523,17 @@ export function NodeGraphPage() {
   const [newSessionPlacement, setNewSessionPlacement] = useState<{
     readonly point: GraphPoint;
   } | null>(null);
+  const [renamingSession, setRenamingSession] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly initialTitle: string;
+  } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const updateThreadMetadataCmd = useAtomCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
   const lastPointerTypeRef = useRef<string>("mouse");
   const [addPanelOpen, setAddPanelOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
@@ -1173,6 +1192,7 @@ export function NodeGraphPage() {
         !selectedLegacyNode &&
         !pruneOpen &&
         !newSessionPlacement &&
+        !renamingSession &&
         event.shiftKey &&
         !event.ctrlKey &&
         !event.metaKey &&
@@ -1201,6 +1221,33 @@ export function NodeGraphPage() {
         !selectedLegacyNode &&
         !pruneOpen &&
         !newSessionPlacement &&
+        !renamingSession &&
+        !addPanelOpen &&
+        !canvasAddMenu &&
+        event.key === "F2" &&
+        selectedNodes.length === 1
+      ) {
+        const targetId = selectedNodes[0]!;
+        const liveShell = shellById.get(targetId);
+        const legacy = snapshot?.legacyMeta[targetId];
+        const envId = liveShell?.environmentId ?? defaultEnvironmentId;
+        const tid = liveShell?.id ?? (legacy?.threadId as ThreadId | undefined);
+        if (envId && tid) {
+          event.preventDefault();
+          const currentTitle = liveShell?.title ?? legacy?.title ?? "";
+          setRenameDraft(currentTitle);
+          setRenameError(null);
+          setRenamingSession({ environmentId: envId, threadId: tid, initialTitle: currentTitle });
+          return;
+        }
+      }
+      if (
+        !isInput &&
+        !editingAnnotation &&
+        !selectedLegacyNode &&
+        !pruneOpen &&
+        !newSessionPlacement &&
+        !renamingSession &&
         !addPanelOpen &&
         !canvasAddMenu &&
         (event.key === "Delete" || event.key === "Backspace")
@@ -1242,6 +1289,10 @@ export function NodeGraphPage() {
         }
       }
       if (event.key !== "Escape") return;
+      if (renamingSession) {
+        if (!renameBusy) setRenamingSession(null);
+        return;
+      }
       if (newSessionPlacement) {
         setNewSessionPlacement(null);
         return;
@@ -1298,6 +1349,11 @@ export function NodeGraphPage() {
     handleUndo,
     newSessionPlacement,
     pruneOpen,
+    renameBusy,
+    renamingSession,
+    defaultEnvironmentId,
+    shellById,
+    snapshot,
     selectedAnnotation,
     selectedAnnotationId,
     selectedJunctions,
@@ -3373,6 +3429,29 @@ export function NodeGraphPage() {
                         </button>
                       ) : null}
 
+                      {liveShell || (legacy?.threadId && defaultEnvironmentId) ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            const envId = liveShell?.environmentId ?? defaultEnvironmentId!;
+                            const tid = liveShell?.id ?? (legacy!.threadId as ThreadId);
+                            const currentTitle = liveShell?.title ?? legacy?.title ?? "";
+                            setRenameDraft(currentTitle);
+                            setRenameError(null);
+                            setRenamingSession({
+                              environmentId: envId,
+                              threadId: tid,
+                              initialTitle: currentTitle,
+                            });
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                        >
+                          <PencilIcon className="size-3.5 text-muted-foreground" />
+                          <span>Rename</span>
+                        </button>
+                      ) : null}
+
                       <button
                         type="button"
                         onClick={() => {
@@ -3687,6 +3766,116 @@ export function NodeGraphPage() {
                 );
               })()}
             </div>
+          </div>
+        ) : null}
+
+        {/* Rename Session Dialog */}
+        {renamingSession ? (
+          <div
+            data-graph-ui
+            onClick={() => {
+              if (!renameBusy) setRenamingSession(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!renameBusy) setRenamingSession(null);
+              }
+            }}
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (renameBusy) return;
+                const trimmed = renameDraft.trim();
+                if (!trimmed) {
+                  setRenameError("Session name cannot be empty.");
+                  return;
+                }
+                if (trimmed === renamingSession.initialTitle) {
+                  setRenamingSession(null);
+                  return;
+                }
+                setRenameBusy(true);
+                setRenameError(null);
+                void updateThreadMetadataCmd({
+                  environmentId: renamingSession.environmentId,
+                  input: { threadId: renamingSession.threadId, title: trimmed },
+                })
+                  .then((res) => {
+                    if (res._tag === "Failure") {
+                      if (!isAtomCommandInterrupted(res)) {
+                        const cause = squashAtomCommandFailure(res);
+                        setRenameError(
+                          cause instanceof Error
+                            ? cause.message
+                            : String(cause ?? "Failed to rename session."),
+                        );
+                      }
+                      setRenameBusy(false);
+                      return;
+                    }
+                    setRenameBusy(false);
+                    setRenamingSession(null);
+                  })
+                  .catch((err) => {
+                    setRenameError(err instanceof Error ? err.message : String(err));
+                    setRenameBusy(false);
+                  });
+              }}
+              className="w-full max-w-sm space-y-3 rounded-xl border border-border bg-popover p-4 text-xs text-popover-foreground shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <PencilIcon className="size-3.5 text-primary" />
+                  <h3 className="text-sm font-semibold">Rename Session</h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={renameBusy}
+                  onClick={() => setRenamingSession(null)}
+                  aria-label="Close rename dialog"
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                >
+                  <XIcon className="size-4" />
+                </button>
+              </div>
+              <input
+                autoFocus
+                type="text"
+                maxLength={120}
+                value={renameDraft}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                placeholder="Session name"
+                className="w-full rounded-md border border-border bg-background px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none"
+              />
+              {renameError ? (
+                <p className="rounded-md border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-400">
+                  {renameError}
+                </p>
+              ) : null}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={renameBusy}
+                  onClick={() => setRenamingSession(null)}
+                  className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={renameBusy || renameDraft.trim().length === 0}
+                  className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                >
+                  {renameBusy ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </form>
           </div>
         ) : null}
 
