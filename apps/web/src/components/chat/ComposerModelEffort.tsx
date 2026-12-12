@@ -38,19 +38,24 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 type BooleanDescriptor = Extract<ProviderOptionDescriptor, { type: "boolean" }>;
 
-/** Service tiers, Claude's Fast mode, and Ultracode sit in the footer, not the column. */
+/** Service tiers, Claude's Fast mode, Ultracode, and Context Window sit in the footer as 1-tap toggles. */
 function splitSpeed(
   selects: ReadonlyArray<SelectDescriptor>,
   toggles: ReadonlyArray<BooleanDescriptor>,
 ) {
   const speedSelect = selects.find((descriptor) => descriptor.id === "serviceTier") ?? null;
+  const contextWindowSelect =
+    selects.find((descriptor) => descriptor.id === "contextWindow") ?? null;
   const fastToggle = toggles.find((descriptor) => descriptor.id === "fastMode") ?? null;
   const ultracodeToggle = toggles.find((descriptor) => descriptor.id === "ultracode") ?? null;
   return {
     speedSelect,
+    contextWindowSelect,
     fastToggle,
     ultracodeToggle,
-    columnSelects: selects.filter((descriptor) => descriptor !== speedSelect),
+    columnSelects: selects.filter(
+      (descriptor) => descriptor !== speedSelect && descriptor !== contextWindowSelect,
+    ),
     columnToggles: toggles.filter(
       (descriptor) => descriptor !== fastToggle && descriptor !== ultracodeToggle,
     ),
@@ -586,7 +591,7 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
       </div>
       {/* pt-2.5 puts the first level on the same line as the first model. */}
       <div
-        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pt-2.5 pb-1.5 max-sm:flex-none max-sm:px-2.5 max-sm:pt-2 max-sm:pb-2.5"
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pt-2.5 pb-1.5 max-sm:flex-initial max-sm:px-2.5 max-sm:pt-2 max-sm:pb-2.5"
         // Capture, so Up and Down on an option row move rows instead of opening its menu.
         onKeyDownCapture={moveBetweenRows}
       >
@@ -671,6 +676,32 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
               />
             ))
           : null}
+    </div>
+  );
+}
+
+function ContextWindowControl(props: { traits: TraitsSelectionInput }) {
+  const traits = useTraitsSelection(props.traits);
+  const { contextWindowSelect } = splitSpeed(traits.selectDescriptors, traits.booleanDescriptors);
+  if (traits.modelIsUnavailable || !contextWindowSelect) return null;
+  const choices = selectableProviderOptionChoices(contextWindowSelect);
+  if (choices.length < 2) return null;
+  const current = traits.selectValue(contextWindowSelect);
+  return (
+    <div
+      role="radiogroup"
+      aria-label={contextWindowSelect.label}
+      className="flex rounded-lg bg-input/40 p-0.5"
+    >
+      {choices.map((option) => (
+        <SpeedSegment
+          key={option.id}
+          checked={option.id === current}
+          label={option.label}
+          description={option.description}
+          onPick={() => traits.changeSelect(contextWindowSelect, option.id)}
+        />
+      ))}
     </div>
   );
 }
@@ -774,6 +805,7 @@ export function ComposerPickerFooter(props: {
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2 max-sm:py-1.5">
       {props.traits ? <SpeedControl traits={props.traits} /> : null}
+      {props.traits ? <ContextWindowControl traits={props.traits} /> : null}
       {props.traits ? <UltracodeControl traits={props.traits} /> : null}
       <PermissionsMenu
         runtimeMode={props.runtimeMode}

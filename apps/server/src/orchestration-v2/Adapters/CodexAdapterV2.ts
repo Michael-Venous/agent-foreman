@@ -8705,9 +8705,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               models,
               turnInput.modelSelection,
             );
-            const contextWindowChanged =
-              appliedContextWindowByThread.has(threadId) &&
-              appliedContextWindowByThread.get(threadId) !== desiredContextWindow;
+            const contextWindowChanged = appliedContextWindowByThread.has(threadId)
+              ? appliedContextWindowByThread.get(threadId) !== desiredContextWindow
+              : desiredContextWindow !== undefined;
             if (
               contextWindowChanged ||
               (stdioMcpServers !== undefined &&
