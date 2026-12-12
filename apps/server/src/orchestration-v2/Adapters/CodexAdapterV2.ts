@@ -1828,6 +1828,41 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
     .map(([name]) => name);
 }
 
+function parseCodexContextWindowTokenId(value: string): number | undefined {
+  const trimmed = value.trim();
+  const millionMatch = /^(\d+(?:\.\d+)?)m$/i.exec(trimmed);
+  if (millionMatch) {
+    const parsed = Math.round(Number(millionMatch[1]) * 1_000_000);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  const thousandMatch = /^(\d+(?:\.\d+)?)k$/i.exec(trimmed);
+  if (thousandMatch) {
+    const parsed = Math.round(Number(thousandMatch[1]) * 1_000);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+export function codexModelContextWindowOverride(
+  models: ReadonlyArray<ServerProviderModel>,
+  modelSelection: ModelSelection,
+): number | undefined {
+  const raw = getModelSelectionStringOptionValue(modelSelection, "contextWindow");
+  if (!raw) return undefined;
+  const descriptor = models
+    .find((candidate) => candidate.slug === modelSelection.model)
+    ?.capabilities?.optionDescriptors?.find((candidate) => candidate.id === "contextWindow");
+  if (descriptor?.type === "select") {
+    const matched = descriptor.options.find((option) => option.id === raw);
+    if (!matched || matched.isDefault === true) return undefined;
+  }
+  return parseCodexContextWindowTokenId(raw);
+}
+
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
@@ -1835,6 +1870,7 @@ function codexThreadRuntimeParams(input: {
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
+  readonly modelContextWindow?: number | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1881,6 +1917,9 @@ function codexThreadRuntimeParams(input: {
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
+      ...(input.modelContextWindow === undefined
+        ? {}
+        : { model_context_window: input.modelContextWindow }),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -2641,6 +2680,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // Codex keeps a loaded thread's config overrides across an in-place thread/resume, and
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const pinnedStdioMcpServers = new Map<string, ReadonlySet<string>>();
+        const appliedContextWindowByThread = new Map<string, number | undefined>();
         const pinStdioMcpServers = (nativeThreadId: string, names: ReadonlyArray<string>) => {
           pinnedStdioMcpServers.set(
             nativeThreadId,
@@ -6253,6 +6293,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const closing = threadClosings.get(payload.threadId);
             threadClosings.delete(payload.threadId);
             pinnedStdioMcpServers.delete(payload.threadId);
+            appliedContextWindowByThread.delete(payload.threadId);
             yield* endOrphanTurn(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
           }).pipe(
@@ -8625,6 +8666,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadClosings.delete(nativeThreadId);
               }
               pinnedStdioMcpServers.delete(nativeThreadId);
+              appliedContextWindowByThread.delete(nativeThreadId);
               yield* Deferred.succeed(closing, undefined);
             }
             return closing;
@@ -8659,13 +8701,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const stdioMcpServers =
               config === undefined ? undefined : codexStdioMcpServerNames(config.mcp_servers);
             const pinned = pinnedStdioMcpServers.get(threadId);
+            const desiredContextWindow = codexModelContextWindowOverride(
+              models,
+              turnInput.modelSelection,
+            );
+            const contextWindowChanged =
+              appliedContextWindowByThread.has(threadId) &&
+              appliedContextWindowByThread.get(threadId) !== desiredContextWindow;
             if (
-              stdioMcpServers !== undefined &&
-              pinned !== undefined &&
-              [...pinned].some((name) => !stdioMcpServers.includes(name))
+              contextWindowChanged ||
+              (stdioMcpServers !== undefined &&
+                pinned !== undefined &&
+                [...pinned].some((name) => !stdioMcpServers.includes(name)))
             ) {
-              // Only a fresh load drops the removed server's override. Like withLoadedThread,
-              // resume with the thread's saved model and cwd.
+              // Only a fresh load drops a removed MCP server override or updates model_context_window.
+              // Like withLoadedThread, resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               pinnedStdioMcpServers.delete(threadId);
               yield* resumeNativeThread(threadId, stdioMcpServers, {
@@ -8675,8 +8725,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   mcpSession,
                   stdioMcpServers,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+                  modelContextWindow: desiredContextWindow,
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
+              appliedContextWindowByThread.set(threadId, desiredContextWindow);
+            } else if (!appliedContextWindowByThread.has(threadId)) {
+              appliedContextWindowByThread.set(threadId, desiredContextWindow);
             }
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
@@ -9260,8 +9314,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   adapterOptions.models ?? Effect.succeed([]),
                 ]),
               ),
-              Effect.flatMap(([mcpSession, stdioMcpServers, models]) =>
-                client
+              Effect.flatMap(([mcpSession, stdioMcpServers, models]) => {
+                const modelContextWindow = codexModelContextWindowOverride(
+                  models,
+                  threadInput.modelSelection,
+                );
+                return client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
                       threadId: threadInput.threadId,
@@ -9270,6 +9328,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       modelSelection: threadInput.modelSelection,
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                      modelContextWindow,
                     }),
                     threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                       ? "subagent"
@@ -9277,10 +9336,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   })
                   .pipe(
                     Effect.tap((response) =>
-                      Effect.sync(() => pinStdioMcpServers(response.thread.id, stdioMcpServers)),
+                      Effect.sync(() => {
+                        pinStdioMcpServers(response.thread.id, stdioMcpServers);
+                        appliedContextWindowByThread.set(response.thread.id, modelContextWindow);
+                      }),
                     ),
-                  ),
-              ),
+                  );
+              }),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase();
@@ -9312,6 +9374,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
+              const resumeModels =
+                threadInput.modelSelection === undefined || adapterOptions.models === undefined
+                  ? []
+                  : yield* adapterOptions.models;
+              const resumeContextWindow =
+                threadInput.modelSelection === undefined
+                  ? undefined
+                  : codexModelContextWindowOverride(resumeModels, threadInput.modelSelection);
               const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
@@ -9324,9 +9394,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         modelSelection: threadInput.modelSelection,
                         // A loaded thread runs at its load effort; a higher turn/start effort is ignored.
                         reasoningEffort: codexReasoningEffort(
-                          adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
+                          resumeModels,
                           threadInput.modelSelection,
                         ),
+                        modelContextWindow: resumeContextWindow,
                       }),
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
@@ -9336,7 +9407,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadInput.runtimePolicy === undefined
                   ? {}
                   : yield* codexLoadPermissions(threadInput.runtimePolicy)),
-              });
+              }).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    appliedContextWindowByThread.set(nativeThreadId, resumeContextWindow);
+                  }),
+                ),
+              );
               // Codex resumes an active goal's turns right after the response; own them before it.
               const previousRoot = rootProviderThreads.get(nativeThreadId);
               rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
@@ -9667,6 +9744,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (unloadInput.archive === true) {
                 yield* client.request("thread/archive", { threadId: nativeThreadId });
                 pinnedStdioMcpServers.delete(nativeThreadId);
+                appliedContextWindowByThread.delete(nativeThreadId);
               } else {
                 const closing = yield* unsubscribeNativeThread(nativeThreadId);
                 if (unloadInput.awaitClosed === true) yield* Deferred.await(closing);
@@ -10592,6 +10670,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
+              const forkModels =
+                threadInput.modelSelection === undefined || adapterOptions.models === undefined
+                  ? []
+                  : yield* adapterOptions.models;
+              const forkContextWindow =
+                threadInput.modelSelection === undefined
+                  ? undefined
+                  : codexModelContextWindowOverride(forkModels, threadInput.modelSelection);
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
@@ -10605,15 +10691,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     : {
                         modelSelection: threadInput.modelSelection,
                         reasoningEffort: codexReasoningEffort(
-                          adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
+                          forkModels,
                           threadInput.modelSelection,
                         ),
+                        modelContextWindow: forkContextWindow,
                       }),
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
                 }),
-              });
+              }).pipe(
+                Effect.tap((response) =>
+                  Effect.sync(() => {
+                    appliedContextWindowByThread.set(response.thread.id, forkContextWindow);
+                  }),
+                ),
+              );
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(
                   fork.pipe(

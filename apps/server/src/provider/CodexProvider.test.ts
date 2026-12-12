@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { CodexSettings } from "@t3tools/contracts";
+import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -15,6 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
+  applyCodexContextWindowOptions,
   applyPreferredCodexDefaultModel,
   checkCodexProviderStatus,
   codexCustomEndpoint,
@@ -22,6 +23,7 @@ import {
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
+import { codexModelContextWindowOverride } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
@@ -378,4 +380,68 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   );
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
+});
+
+it("adds extended contextWindow options from Codex models cache and resolves token overrides", () => {
+  const models = applyCodexContextWindowOptions(
+    [
+      { slug: "gpt-6.3-astra", name: "GPT-6.3-Astra", isCustom: false },
+      { slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", isCustom: false },
+      { slug: "gpt-fixed", name: "GPT-Fixed", isCustom: false },
+    ],
+    new Map([
+      ["gpt-6.3-astra", { contextWindow: 272_000, maxContextWindow: 872_000 }],
+      ["gpt-6.2-sol", { contextWindow: 500_000, maxContextWindow: 872_000 }],
+      ["gpt-fixed", { contextWindow: 272_000, maxContextWindow: 272_000 }],
+    ]),
+    undefined,
+  );
+  const astraCtx = models[0]?.capabilities?.optionDescriptors?.find(
+    (descriptor) => descriptor.id === "contextWindow",
+  );
+  assert.deepStrictEqual(astraCtx, {
+    id: "contextWindow",
+    label: "Context Window",
+    type: "select",
+    options: [
+      { id: "272k", label: "272k", isDefault: true },
+      {
+        id: "872k",
+        label: "872k",
+        description: "Extended context window (872k input)",
+      },
+    ],
+    currentValue: "272k",
+  });
+  const solCtx = models[1]?.capabilities?.optionDescriptors?.find(
+    (descriptor) => descriptor.id === "contextWindow",
+  );
+  assert.strictEqual(solCtx?.type, "select");
+  assert.deepStrictEqual(
+    solCtx?.type === "select" ? solCtx.options.map((option) => option.id) : [],
+    ["500k", "872k"],
+  );
+  assert.isUndefined(
+    models[2]?.capabilities?.optionDescriptors?.find(
+      (descriptor) => descriptor.id === "contextWindow",
+    ),
+  );
+
+  const instanceId = ProviderInstanceId.make("codex");
+  assert.strictEqual(
+    codexModelContextWindowOverride(models, {
+      instanceId,
+      model: "gpt-6.3-astra",
+      options: [{ id: "contextWindow", value: "272k" }],
+    }),
+    undefined,
+  );
+  assert.strictEqual(
+    codexModelContextWindowOverride(models, {
+      instanceId,
+      model: "gpt-6.3-astra",
+      options: [{ id: "contextWindow", value: "872k" }],
+    }),
+    872_000,
+  );
 });

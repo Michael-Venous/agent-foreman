@@ -161,6 +161,10 @@ export interface CodexAppServerProviderSnapshot {
   readonly rateLimits?: CodexRateLimitsProbe;
   readonly version: string | undefined;
   readonly models: ReadonlyArray<ServerProviderModel> | undefined;
+  readonly modelContextWindows?:
+    | ReadonlyMap<string, CodexModelContextWindowBounds>
+    | undefined;
+  readonly configuredContextWindow?: number | undefined;
   readonly serviceTier?: string | undefined;
   /** Undefined when `config/read` failed, so T4 cannot know Codex's default program. */
   readonly daybreakEnabled?: boolean | undefined;
@@ -177,7 +181,70 @@ const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
+
+export interface CodexModelContextWindowBounds {
+  readonly contextWindow: number;
+  readonly maxContextWindow: number;
+}
+
+function formatCodexContextWindowOption(tokens: number): {
+  readonly id: string;
+  readonly label: string;
+} {
+  if (tokens >= 1_000_000) {
+    const millions = (tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "");
+    return { id: `${millions}m`, label: `${millions}M` };
+  }
+  const thousands = Math.round(tokens / 1_000);
+  return { id: `${thousands}k`, label: `${thousands}k` };
+}
+
+export function applyCodexContextWindowOptions(
+  models: ReadonlyArray<ServerProviderModel>,
+  contextWindows: ReadonlyMap<string, CodexModelContextWindowBounds> | undefined,
+  configuredContextWindow: number | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  if (!contextWindows || contextWindows.size === 0) return models;
+  return models.map((model) => {
+    const bounds = contextWindows.get(model.slug);
+    if (!bounds || bounds.maxContextWindow <= bounds.contextWindow) return model;
+    const existing = model.capabilities?.optionDescriptors ?? [];
+    if (existing.some((descriptor) => descriptor.id === "contextWindow")) return model;
+    const standard = formatCodexContextWindowOption(bounds.contextWindow);
+    const extended = formatCodexContextWindowOption(bounds.maxContextWindow);
+    if (standard.id === extended.id) return model;
+    const defaultIsExtended =
+      configuredContextWindow !== undefined &&
+      configuredContextWindow >= bounds.maxContextWindow;
+    const descriptor: ProviderOptionDescriptor = {
+      id: "contextWindow",
+      label: "Context Window",
+      type: "select",
+      options: [
+        {
+          id: standard.id,
+          label: standard.label,
+          ...(!defaultIsExtended ? { isDefault: true } : {}),
+        },
+        {
+          id: extended.id,
+          label: extended.label,
+          description: `Extended context window (${extended.label} input)`,
+          ...(defaultIsExtended ? { isDefault: true } : {}),
+        },
+      ],
+      currentValue: defaultIsExtended ? extended.id : standard.id,
+    };
+    return {
+      ...model,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [...existing, descriptor],
+      }),
+    };
+  });
+}
 
 const DEFAULT_SERVICE_TIER_ID = "default";
 
@@ -538,6 +605,52 @@ const decodeCodexModelsCacheStamp = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ fetched_at: Schema.String })),
 );
 
+const decodeCodexModelsCacheEntries = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      models: Schema.Array(
+        Schema.Struct({
+          slug: Schema.String,
+          context_window: Schema.optional(Schema.NullOr(Schema.Number)),
+          max_context_window: Schema.optional(Schema.NullOr(Schema.Number)),
+        }),
+      ),
+    }),
+  ),
+);
+
+const readCodexModelsCacheContextWindows = Effect.fn("readCodexModelsCacheContextWindows")(
+  function* (codexHome: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const text = yield* fileSystem
+      .readFileString(path.join(codexHome, "models_cache.json"))
+      .pipe(Effect.option);
+    const decoded = Option.flatMap(text, decodeCodexModelsCacheEntries);
+    const windows = new Map<string, CodexModelContextWindowBounds>();
+    if (Option.isSome(decoded)) {
+      for (const entry of decoded.value.models) {
+        const ctx = entry.context_window;
+        const maxCtx = entry.max_context_window;
+        if (
+          typeof ctx === "number" &&
+          Number.isFinite(ctx) &&
+          ctx > 0 &&
+          typeof maxCtx === "number" &&
+          Number.isFinite(maxCtx) &&
+          maxCtx > ctx
+        ) {
+          windows.set(entry.slug, {
+            contextWindow: Math.round(ctx),
+            maxContextWindow: Math.round(maxCtx),
+          });
+        }
+      }
+    }
+    return windows as ReadonlyMap<string, CodexModelContextWindowBounds>;
+  },
+);
+
 const readCodexModelsCacheFetchedAt = Effect.fn("readCodexModelsCacheFetchedAt")(function* (
   codexHome: string,
 ) {
@@ -814,6 +927,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     { concurrency: "unbounded" },
   );
 
+  const modelContextWindows = yield* readCodexModelsCacheContextWindows(initialize.codexHome);
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
   return {
     account: accountResponse,
@@ -822,6 +936,12 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     ...(rateLimits ? { rateLimits } : {}),
     version,
     models,
+    ...(modelContextWindows.size > 0 ? { modelContextWindows } : {}),
+    ...(typeof config?.model_context_window === "number" &&
+    Number.isFinite(config.model_context_window) &&
+    config.model_context_window > 0
+      ? { configuredContextWindow: Math.round(config.model_context_window) }
+      : {}),
     serviceTier: config?.service_tier ?? undefined,
     daybreakEnabled: config === undefined ? undefined : cyberAccess?.daybreak === true,
     // An unread config cannot rule out an API key with the programs turned off.
@@ -1330,6 +1450,12 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       applyPreferredCodexDefaultModel,
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),
+      (models) =>
+        applyCodexContextWindowOptions(
+          models,
+          snapshot.modelContextWindows,
+          snapshot.configuredContextWindow,
+        ),
     ),
     skills: snapshot.skills,
     slashCommands: CODEX_SLASH_COMMANDS,
