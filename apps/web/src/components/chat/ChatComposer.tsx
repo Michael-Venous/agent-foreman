@@ -1292,6 +1292,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
   const isMobileViewport = useMediaQuery("max-sm");
+  const isTouchDevice = useMediaQuery({ pointer: "coarse" });
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [composerSubmissionError, setComposerSubmissionError] = useState<string | null>(null);
@@ -2773,6 +2774,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         keybindings,
         context: getShortcutContext(event.target),
         isSoftwareKeyboardOpen,
+        isTouchDevice,
         isDraftThread: routeKind === "draft",
         isRunning: phase === "running" || phase === "connecting",
         sendShortcut: settings.sendShortcut,
@@ -2937,6 +2939,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       canSteer,
       followUpBehavior,
       isSoftwareKeyboardOpen,
+      isTouchDevice,
       isLiteralPendingAnswer,
       readPromptHistory,
       canRecallPromptHistory,

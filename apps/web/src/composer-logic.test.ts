@@ -170,12 +170,23 @@ describe("composerSubmissionIntentForKey", () => {
 
   it.each([
     { isSoftwareKeyboardOpen: true },
+    { isTouchDevice: true },
     { event: { ...enter, code: "" } },
     { event: { ...enter, isComposing: true } },
     { event: { ...enter, keyCode: 229 } },
     { event: { ...enter, repeat: true } },
   ])("does not submit with %j", (override) => {
     expect(composerSubmissionIntentForKey({ ...input, event: enter, ...override })).toBeNull();
+  });
+
+  it("still allows Ctrl+Enter on touch devices when a hardware keyboard is used", () => {
+    expect(
+      composerSubmissionIntentForKey({
+        ...input,
+        isTouchDevice: true,
+        event: { ...enter, ctrlKey: true },
+      }),
+    ).toBe("next");
   });
 
   it("falls through Ctrl+Enter to foreground submit when no queued message intercepted it", () => {

@@ -72,6 +72,7 @@ export function composerSubmissionIntentForKey(input: {
   context: Partial<ShortcutMatchContext> | (() => Partial<ShortcutMatchContext>);
   platform?: string;
   isSoftwareKeyboardOpen: boolean;
+  isTouchDevice?: boolean;
   isDraftThread: boolean;
   isRunning?: boolean;
   sendShortcut?: ClientSettings["sendShortcut"];
@@ -80,8 +81,11 @@ export function composerSubmissionIntentForKey(input: {
   const { event } = input;
   if (event.isComposing || event.keyCode === 229 || event.repeat) return null;
   // A software keyboard's Enter has no physical key behind it, so its `code` is empty. Android
-  // resizes both viewports for the keyboard, which the viewport check reads as a window resize.
-  const isSoftwareKeyboardEnter = input.isSoftwareKeyboardOpen || event.code === "";
+  // resizes both viewports for the keyboard (which the viewport check reads as a window resize),
+  // and some Android IMEs (e.g. Samsung Keyboard in Brave/Chromium) still report `code: "Enter"`.
+  // On coarse-pointer touch devices, unmodified Enter always inserts a newline instead of sending.
+  const isSoftwareKeyboardEnter =
+    input.isSoftwareKeyboardOpen || input.isTouchDevice === true || event.code === "";
   if (isSoftwareKeyboardEnter && event.key === "Enter" && !event.metaKey && !event.ctrlKey)
     return null;
   const command = resolveShortcutCommand(event, input.keybindings, {

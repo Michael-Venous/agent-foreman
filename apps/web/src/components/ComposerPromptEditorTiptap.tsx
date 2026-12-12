@@ -1415,6 +1415,7 @@ function ComposerPromptEditorTiptapInner(
     "data-composer-rich-text": richText ? "true" : "false",
     role: "textbox",
     "aria-multiline": "true",
+    enterkeyhint: "enter",
     ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
     ...(disabled ? { "aria-readonly": "true" } : {}),
     ...(workspaceUnavailable ? { "data-workspace-unavailable": "true" } : {}),
@@ -1565,7 +1566,7 @@ function ComposerPromptEditorTiptapInner(
           // Composer commands keep precedence; otherwise true skips the editor's keymaps without
           // preventDefault, so a bound app command still runs.
           keydown: (_view, event) => {
-            lastKeydownCodeRef.current = event.code;
+            lastKeydownCodeRef.current = event.key === "Enter" ? event.code : "";
             if (!isRichTextFormattingShortcut(event)) return false;
             if (readCallbacks().onCommandKeyDown?.(event.key, event)) {
               event.preventDefault();
