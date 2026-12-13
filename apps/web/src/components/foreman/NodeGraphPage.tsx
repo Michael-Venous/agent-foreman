@@ -8,6 +8,7 @@ import {
   GridIcon,
   InfoIcon,
   LayoutGridIcon,
+  ListChecksIcon,
   Link2OffIcon,
   Maximize2Icon,
   MessageSquarePlusIcon,
@@ -43,7 +44,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { activity } from "./sessionActivity";
+import { SessionOverview, useResources, devicesOf } from "./SessionOverview";
 
 import { cn } from "~/lib/utils";
 import { useProjects, useThreadShells } from "~/state/entities";
@@ -201,7 +203,7 @@ function providerBadge(flavorOrInstance: string | null | undefined): {
   };
 }
 
-type NodeStatusKind = "frozen" | "needs_input" | "working" | "failed" | "idle" | "saved";
+type NodeStatusKind = "frozen" | "needs_input" | "waiting" | "working" | "failed" | "idle" | "saved";
 
 function formatCompactRelativeTime(iso: string | null | undefined): string | null {
   if (!iso) return null;
@@ -249,53 +251,34 @@ function getShellStatus(
       cardClass: "border-slate-700/70 bg-[#10141c]/92 hover:border-slate-500/90",
     };
   }
-  if (
-    shell.hasPendingApprovals ||
-    shell.hasPendingUserInput ||
-    shell.pendingSubagentRequest != null
-  ) {
+  const state=activity(shell);
+  if (state.group==="Needs you") {
     return {
       kind: "needs_input",
-      label: "Needs input",
+      label: state.label,
       dotClass: "bg-amber-400",
       pingClass: "bg-amber-400/75",
       textClass: "text-amber-300",
       cardClass: "border-amber-400/75 bg-[#1b170e]/95 shadow-amber-500/10",
     };
   }
-  const runStatus = shell.latestRun?.status;
-  const runtimeStatus = shell.runtime?.status;
-  const subagents = shell.runningSubagentCount ?? 0;
-  const bgTasks = shell.pendingBackgroundTasks?.length ?? 0;
-  if (
-    isThreadWorking(shell) ||
-    runStatus === "running" ||
-    runStatus === "starting" ||
-    runStatus === "preparing" ||
-    runStatus === "queued" ||
-    runStatus === "waiting" ||
-    runtimeStatus === "running" ||
-    runtimeStatus === "starting" ||
-    runtimeStatus === "preparing" ||
-    runtimeStatus === "queued" ||
-    runtimeStatus === "waiting" ||
-    subagents > 0 ||
-    bgTasks > 0 ||
-    shell.remoteWorking
-  ) {
+  if(state.group==="Waiting") return {
+    kind:"waiting", label:state.label, dotClass:"bg-orange-400", pingClass:null, textClass:"text-orange-300", cardClass:"border-orange-400/55 bg-[#211a12]/95"
+  };
+  if(state.group==="Working"){
     return {
       kind: "working",
-      label: subagents > 0 ? `Working · ${subagents} sub` : "Working",
+      label: state.label,
       dotClass: "bg-violet-400",
       pingClass: "bg-violet-400/75",
       textClass: "text-violet-300",
       cardClass: "border-violet-400/75 bg-[#161326]/95 shadow-violet-500/15",
     };
   }
-  if (runStatus === "failed") {
+  if (state.label === "Failed" || state.label==="Usage limit") {
     return {
       kind: "failed",
-      label: "Failed",
+      label: state.label,
       dotClass: "bg-rose-500",
       pingClass: null,
       textClass: "text-rose-400",
@@ -455,6 +438,14 @@ export function NodeGraphPage() {
     else returnToChat();
   }, [returnToChat]);
   const shells = useThreadShells();
+
+  const [overview,setOverview]=useState<string|null>(null);
+  const resources=useResources();
+  const deviceMap=new Map<string,string>();
+  for(const device of devicesOf(resources)) {
+    const id=device.holder?.contact;
+    if(id)deviceMap.set(shells.find(s=>s.id===id)?.lineage.rootThreadId??id,device.id);
+  }
   const projects = useProjects();
 
   const [snapshot, setSnapshotState] = useState<NodeGraphSnapshot | null>(() => cachedGraphSnapshot);
@@ -1169,6 +1160,7 @@ export function NodeGraphPage() {
   // Keyboard shortcuts: Delete removes selected/hovered node, Escape closes modals/canvas, Ctrl+Z / Ctrl+Shift+Z undo/redo
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if(document.querySelector("dialog[data-graph-ui][open]"))return;
       const target = event.target as HTMLElement | null;
       const isInput = Boolean(
         target &&
@@ -2632,6 +2624,7 @@ export function NodeGraphPage() {
           !isPopout && "max-w-[1440px] rounded-2xl border border-border/90 shadow-2xl",
         )}
       >
+      {overview!==null&&<SessionOverview initial={overview||undefined} onClose={()=>setOverview(null)} onOpen={openThreadTarget} resources={resources}/>}
       {/* Interactive Infinite Canvas (edge-to-edge, HAPI-style floating controls overlaid) */}
       <div
         ref={canvasRef}
@@ -2710,7 +2703,7 @@ export function NodeGraphPage() {
                       })
                       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                   }}
-                  className="h-8 max-w-[148px] cursor-pointer appearance-none truncate rounded-lg bg-transparent py-0 pr-7 pl-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/70 focus:outline-none sm:max-w-[200px]"
+                  className="h-8 max-w-[min(148px,calc(100vw-232px))] cursor-pointer appearance-none truncate rounded-lg bg-transparent py-0 pr-7 pl-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/70 focus:outline-none sm:max-w-[200px]"
                 >
                   {snapshot.workspaces.map((ws) => (
                     <option key={ws.id} value={ws.id} className="bg-popover text-popover-foreground">
@@ -2772,7 +2765,7 @@ export function NodeGraphPage() {
                 openNodeContextMenu(null, rect.left, rect.bottom + 6);
               }}
               title="Open actions for selected nodes"
-              className="pointer-events-auto flex h-9 items-center rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 shadow-lg backdrop-blur-md hover:bg-amber-500/25"
+              className="pointer-events-auto flex h-9 items-center max-sm:absolute max-sm:top-12 max-sm:left-0 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 shadow-lg backdrop-blur-md hover:bg-amber-500/25"
             >
               {selectedNodes.length} sel
             </button>
@@ -2785,6 +2778,7 @@ export function NodeGraphPage() {
           className="pointer-events-none absolute top-2.5 right-2.5 z-30 flex items-center gap-1.5 sm:top-3 sm:right-3"
         >
           <div className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border/80 bg-popover/90 p-1 shadow-lg backdrop-blur-md">
+            <button type="button" aria-label="Session overview" title="Session overview" onClick={()=>setOverview("")} className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium hover:bg-accent"><ListChecksIcon className="size-4"/><span className="hidden md:inline">Overview</span></button>
             <button
               type="button"
               onClick={() => setAddPanelOpen((v) => !v)}
@@ -3106,8 +3100,8 @@ export function NodeGraphPage() {
             const status = getShellStatus(liveShell, isFrozen);
             const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
             const title = liveShell?.title ?? legacy?.title ?? node.nodeId.slice(0, 8);
-            const recency = formatCompactRelativeTime(
-              liveShell?.latestUserMessageAt ?? liveShell?.createdAt,
+            const recency = (liveShell && deviceMap.get(liveShell.id)) || formatCompactRelativeTime(
+              liveShell?.updatedAt ?? liveShell?.createdAt,
             );
             const hasOwner = ownerByChild.has(node.nodeId);
 
@@ -3182,7 +3176,8 @@ export function NodeGraphPage() {
 
                 {/* Simplified Footer: Status dot/icon + label + recency | Provider pill */}
                 <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-none">
+                  <button type="button" data-graph-ui disabled={!liveShell} aria-label={`Preview ${title}`} title={liveShell?.goal?.objective || "View session brief"}
+ onClick={(e)=>{e.stopPropagation();if(liveShell){setOverview(liveShell.id)}}} className="-my-1 flex min-w-0 items-center gap-1.5 py-1 text-[11px] leading-none enabled:hover:underline">
                     {status.kind === "frozen" ? (
                       <SnowflakeIcon
                         className="size-3 shrink-0 text-slate-100"
@@ -3220,7 +3215,7 @@ export function NodeGraphPage() {
                         </span>
                       </>
                     ) : null}
-                  </div>
+                  </button>
                   <span
                     className={cn(
                       "shrink-0 rounded border px-1.5 py-[2px] text-[9.5px] font-medium leading-none",

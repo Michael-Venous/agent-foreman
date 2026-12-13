@@ -428,7 +428,42 @@ const ForemanNodeGraphTool = Tool.make("foreman_node_graph", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const BriefTool = Tool.make("update_brief", {
+  description:
+    "Optional. Save a short objective or milestone on your own session card. Only on meaningful changes. No transcript, secrets or routine check-ins.",
+  parameters: Schema.Struct({
+    objective: Schema.optional(TrimmedNonEmptyString),
+    milestone: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({ updated: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Update session brief")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ResourcesTool = Tool.make("t4_resources", {
+  description:
+    "Read shared GPU, Mac and laptop reservations. Returns the lock command prefix to use with your shell. Jobs release on exit.",
+  parameters: Schema.Struct({
+    target: Schema.optional(Schema.Literals(["any","3090","4060","mac","laptop"])),
+    task: Schema.optional(TrimmedNonEmptyString),
+    eta: Schema.optional(Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,5}[smhd]$/))),
+  }),
+  success: Schema.Struct({ status: Schema.String, run: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Check shared hardware")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const OrchestratorToolkit = Toolkit.make(
+  BriefTool,
+  ResourcesTool,
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
   TaskStatusTool,

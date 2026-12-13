@@ -9,6 +9,7 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { updateBrief, resourceReport, resourceCommand } from "../../../foreman/SessionBrief.ts";
 import { getPrimaryNodeGraphStore } from "../../../foreman/NodeGraphStore.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -22,6 +23,31 @@ const groupsHidden = Effect.map(
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
 
 const handlers = {
+  update_brief: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const caller = yield* McpInvocationContext.requireThreadScope(scope, "update_brief");
+      const store = getPrimaryNodeGraphStore();
+      if (!store || (!input.objective && !input.milestone))
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Supply an objective or milestone for this session.",
+        });
+      return updateBrief(store, caller.thread.threadId, input.objective, input.milestone);
+    }),
+  ),
+  t4_resources: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const caller = yield* McpInvocationContext.requireThreadScope(scope, "t4_resources");
+      const id = caller.thread.threadId;
+      return {
+        status: yield* Effect.promise(resourceReport),
+        run: resourceCommand(id,input.target,input.task,input.eta),
+      };
+    }),
+  ),
+
   orchestrator_capabilities: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

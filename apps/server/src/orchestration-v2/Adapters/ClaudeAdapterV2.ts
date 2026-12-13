@@ -2890,7 +2890,7 @@ export function makeClaudeQueryOptions(input: {
       type: "preset" as const,
       preset: "claude_code" as const,
       append: [
-        buildRuntimeInstructions({
+        input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined ? "" : buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },

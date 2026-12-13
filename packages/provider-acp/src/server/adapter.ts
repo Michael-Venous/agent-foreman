@@ -11349,6 +11349,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           sessionId: string,
         ) {
+          if (turnInput.runtimePolicy.contextMode === "bare") {
+            if (turnInput.message.attachments.length || turnInput.message.createdBy !== "user") {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({driver, detail:"Bare Qwen accepts user text only."});
+            }
+            const text = turnInput.message.text.slice(turnInput.inlineContextLength ?? 0);
+            if (!text.trim()) return yield* new ProviderAdapter.ProviderAdapterProtocolError({driver,detail:"Enter a message for Qwen."});
+            return {
+              prompt:[{type:"text" as const,text:JSON.stringify({kind:"t4-bare-user",text})}], instructionState:undefined,
+              runtimeInstructions:undefined, appContextEntries:[], compactionMarker:undefined,
+            };
+          }
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
@@ -11409,7 +11420,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
-            !isNativeSlashCommand &&
+            !turnInput.runtimePolicy.contextMode && !isNativeSlashCommand &&
             (compactionMarker !== undefined ||
               (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== runtimeInstructions);
           const promptText = flavor.buildAttachmentPrompt ? trimMessageText(text) : text;

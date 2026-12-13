@@ -1183,6 +1183,15 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      const bare = resolvedRuntimePolicy.contextMode === "bare";
+      if ((bare && projection.thread.lineage.parentThreadId) || projection.runs.some(other =>
+        other.ordinal < run.ordinal && (other.modelSelection.instanceId === "qwen-bare") !== bare &&
+        (other.status === "completed" || other.status === "interrupted")
+      )) {
+        const message="Use a new session when switching into or out of Bare Qwen.";
+        yield* settleStartFailure({signal:"bare-context",title:message,error:new Error(message),message});
+        return;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

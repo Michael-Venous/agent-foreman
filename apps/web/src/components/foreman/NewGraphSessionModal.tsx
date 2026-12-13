@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { FolderPlusIcon, MessageSquarePlusIcon, XIcon } from "lucide-react";
 
+import { saveBrief } from "./SessionOverview";
 import { cn, newProjectId, newThreadId } from "~/lib/utils";
 import { useProjects } from "~/state/entities";
 import { useEnvironmentProviders, usePrimaryEnvironmentId } from "~/state/environments";
@@ -108,6 +109,7 @@ export function NewGraphSessionModal({
   const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectId);
   const [customPath, setCustomPath] = useState("");
   const [openInChat, setOpenInChat] = useState<boolean>(saved.openInChat ?? true);
+  const [mode,setMode]=useState<"personal"|"lean"|null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -307,6 +309,13 @@ export function NewGraphSessionModal({
         return;
       }
 
+      if (mode && activeProvider.instanceId!=="qwen-bare" && targetEnvironmentId===primaryEnvironmentId) {
+        try {await saveBrief(threadId,{mode});} catch {
+          window.alert("Session created. The context choice could not be saved. Check its brief before messaging.");
+          onCreated({environmentId:targetEnvironmentId,threadId,openInChat:false});
+          return;
+        }
+      }
       writeSavedPrefs({
         projectId,
         providerInstanceId: activeProvider.instanceId,
@@ -334,7 +343,7 @@ export function NewGraphSessionModal({
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => void handleSubmit(e)}
-        className="w-full max-w-md space-y-3.5 rounded-xl border border-border bg-popover p-4 text-xs text-popover-foreground shadow-2xl"
+        className="max-h-full w-full max-w-md space-y-3.5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-4 text-xs text-popover-foreground shadow-2xl"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -447,6 +456,12 @@ export function NewGraphSessionModal({
         ) : null}
 
         {/* Open in chat option */}
+        {activeProvider?.instanceId==="qwen-bare" ? <p className="text-xs text-muted-foreground">Bare · Local text chat only. No tools, project files or hub.</p> :
+          targetEnvironmentId===primaryEnvironmentId && <label className="flex items-center justify-between gap-2 text-xs">
+            <span>Context</span>
+            <select aria-label="Context" value={mode??(activeProvider?.instanceId==="opencode"?"lean":"personal")} onChange={e=>setMode(e.target.value==="lean"?"lean":"personal")} className="rounded-lg border border-border bg-background px-2 py-2">
+              <option value="personal">Personal · T4 tools</option><option value="lean">Lean · Provider only</option>
+            </select></label>}
         <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-muted-foreground">
           <input
             type="checkbox"

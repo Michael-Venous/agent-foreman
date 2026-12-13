@@ -1,24 +1,21 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { activity, listedSessions } from "./sessionActivity";
 import { NetworkIcon } from "lucide-react";
 import { memo, useMemo } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
-import { useDelegatedUnderParent, useThreadShells } from "~/state/entities";
+import { useDelegatedUnderParent, useVisibleThreadShells } from "~/state/entities";
 
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { NODES_POPOUT_NAME, openNodesPopoutUrl } from "./nodesPopoutBridge";
 
-export const TopNodesButton = memo(function TopNodesButton(props: {
-  readonly className?: string;
-}) {
+export const TopNodesButton = memo(function TopNodesButton(props: { readonly className?: string }) {
   const navigate = useNavigate();
   const closeModal = useCloseAppModal();
   const pathname = useLocation({ select: (location) => location.pathname });
   const isGraphOpen = pathname === "/graph";
-  const shells = useThreadShells();
+  const shells = useVisibleThreadShells();
   const delegatedUnderParent = useDelegatedUnderParent();
   const isMobileViewport = useMediaQuery("max-md");
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
@@ -27,42 +24,10 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
   const { activeCount, attentionCount } = useMemo(() => {
     let active = 0;
     let attention = 0;
-    for (const shell of shells) {
-      if (shell.archivedAt !== null) continue;
-      // Subagents, side chats, workflow steps and delegated tasks roll up into their
-      // parent's card ("Working · N sub"), so counting them too inflates the badge.
-      if (
-        isShownUnderParent(
-          { environmentId: shell.environmentId, threadId: shell.id },
-          shell.lineage,
-          delegatedUnderParent,
-        )
-      ) {
-        continue;
-      }
-      if (
-        shell.hasPendingApprovals ||
-        shell.hasPendingUserInput ||
-        shell.pendingSubagentRequest != null
-      ) {
-        attention += 1;
-      } else if (
-        isThreadWorking(shell) ||
-        shell.latestRun?.status === "running" ||
-        shell.latestRun?.status === "starting" ||
-        shell.latestRun?.status === "preparing" ||
-        shell.latestRun?.status === "queued" ||
-        shell.latestRun?.status === "waiting" ||
-        shell.runtime?.status === "running" ||
-        shell.runtime?.status === "starting" ||
-        shell.runtime?.status === "preparing" ||
-        shell.runtime?.status === "queued" ||
-        shell.runtime?.status === "waiting" ||
-        (shell.runningSubagentCount ?? 0) > 0 ||
-        (shell.pendingBackgroundTasks?.length ?? 0) > 0
-      ) {
-        active += 1;
-      }
+    for (const shell of listedSessions(shells, delegatedUnderParent)) {
+      const { group } = activity(shell);
+      if (group === "Needs you") attention++;
+      if (group === "Working") active++;
     }
     return { activeCount: active, attentionCount: attention };
   }, [shells, delegatedUnderParent]);
@@ -90,7 +55,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
       type="button"
       onClick={handleClick}
       aria-pressed={isGraphOpen}
-      aria-label="Open Node Graph"
+      aria-label={`Open Node Graph, ${activeCount} working, ${attentionCount} need you`}
       title={openInPageWindow ? "Node Graph" : "Node Graph (opens in window)"}
       className={cn(
         "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-xs [-webkit-app-region:no-drag]",

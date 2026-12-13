@@ -191,7 +191,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            ...(input.runtimePolicy.contextMode ? {} : {sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS}),
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));

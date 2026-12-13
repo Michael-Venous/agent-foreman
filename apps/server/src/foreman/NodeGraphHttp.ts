@@ -1,7 +1,10 @@
+import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { resourceStatus, sessionBriefs } from "./SessionBrief.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
@@ -17,6 +20,10 @@ import {
   pruneSettledThreads,
   type PruneScope,
 } from "./SessionPruneService.ts";
+
+class BriefReadError extends Schema.TaggedError<BriefReadError>()("BriefReadError", {
+  message: Schema.String,
+}) {}
 
 const requireAuthenticatedSession = Effect.fn("foreman.nodeGraph.auth")(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -67,6 +74,69 @@ function handleRoute<A>(
 }
 
 export const layerForemanNodeGraphRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/briefs",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationReadScope))
+        return jsonOk({ error: "Read access required" }, 403);
+      const config = yield* ServerConfig;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const body = yield* readJsonBody();
+      const ids = Array.isArray(body.ids)
+        ? body.ids.filter((v): v is string => typeof v === "string" && v.length < 1024)
+        : [];
+      if (ids.length > 100) return jsonOk({ error: "Too many sessions" }, 400);
+      const rows = yield* Effect.try({
+        try: () => sessionBriefs(config.stateDir, store, ids),
+        catch: () => new BriefReadError({ message: "Could not load session briefs" }),
+      });
+      return jsonOk({ rows });
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/resources",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationReadScope))
+        return jsonOk({ error: "Read access required" }, 403);
+      return jsonOk(yield* Effect.promise(resourceStatus));
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/brief",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationOperateScope))
+        return jsonOk({ error: "Write access required" }, 403);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (!request.headers["content-type"]?.startsWith("application/json"))
+        return jsonOk({ error: "Expected JSON" }, 400);
+      const config = yield* ServerConfig;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const { id, objective, mode, home } = yield* readJsonBody();
+      if (typeof id !== "string" || !id || id.length > 1024)
+        return jsonOk({ error: "Missing session" }, 400);
+      const [row] = yield* Effect.try({
+        try: () => sessionBriefs(config.stateDir, store, [id]),
+        catch: () => new BriefReadError({ message: "Could not load session" }),
+      });
+      if (!row) return jsonOk({ error: "Session unavailable" }, 404);
+      if (mode !== undefined) {
+        if (row.started || row.mode === "bare" || (mode !== "lean" && mode !== "personal"))
+          return jsonOk({ error: "Choose context before the first message." }, 409);
+        store.setMeta("context:" + id, mode);
+      }
+      if (typeof objective === "string")
+        store.setMeta("objective:" + id, objective.trim().slice(0, 200));
+      if (typeof home === "string" && ["", "3090", "4060", "mac", "laptop"].includes(home))
+        store.setMeta("home:" + id, home);
+      return jsonOk({ ok: true });
+    }).pipe(Effect.catch(handleError)),
+  ),
   HttpRouter.add(
     "GET",
     "/api/foreman/node-graph",
@@ -323,9 +393,7 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
       const url = new URL(request.url, "http://127.0.0.1");
       const rawScope = url.searchParams.get("scope");
       const scope: PruneScope =
-        rawScope === "off_graph_active" || rawScope === "on_graph"
-          ? rawScope
-          : "off_graph_all";
+        rawScope === "off_graph_active" || rawScope === "on_graph" ? rawScope : "off_graph_all";
       const workspaceId = url.searchParams.get("workspaceId");
       const store = getNodeGraphStoreForStateDir(config.stateDir);
       return jsonOk(previewPruneSettled(config.stateDir, store, { scope, workspaceId }));

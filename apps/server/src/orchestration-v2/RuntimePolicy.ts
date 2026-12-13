@@ -1,3 +1,5 @@
+import { getPrimaryNodeGraphStore } from "../foreman/NodeGraphStore.ts";
+import { sessionMode } from "../foreman/SessionBrief.ts";
 import {
   isRuntimeModeAbove,
   managedRuntimeModeCeilingMessage,
@@ -190,7 +192,9 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        const contextMode=sessionMode(getPrimaryNodeGraphStore(),input.thread.id,input.modelSelection.instanceId);
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          ...(contextMode === "personal" ? {} : {contextMode}),
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,

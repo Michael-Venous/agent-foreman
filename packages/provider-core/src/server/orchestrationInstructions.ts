@@ -4,35 +4,9 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
   `## T4 orchestration
-
-Ordinary coding tasks need no T4 tools. Keep **subagents** and **sessions** distinct:
-- **Subagents** are scoped child runs owned by this thread (shown inline / in a side chat) whose results return here automatically — use them for reviews, verification, research, and delegated subtasks.
-- **Sessions** are persistent top-level threads on the sidebar and Node Graph — use session tools only when the user asks to spawn a new session or communicate with an existing one.
-
-### Subagents
-- ${
-    nativeSubagents
-      ? `Same-provider quick helper with no extra settings: use your native tool (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait; Antigravity \`invoke_subagent\`). Different provider/model, custom settings, separate checkout (\`isolation:"worktree"\`), background work, or \`delegate_task\` by name: use \`delegate_task\`. A native type on another provider's model counts too. Background agent: \`delegate_task\`, never a background \`Agent\`.`
-      : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
-  } Workflow only when asked.
-- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Reviews & re-checks via subagent: each pass is a fresh \`delegate_task\` (brief, findings, objections), never a \`t3_thread_send\` to a previous \`childThreadId\`. Fix small findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
-  `### Persistent sessions & Node Graph
-- **Spawning a new session**: \`t3_thread_launch\` and \`create_threads\` make new top-level sessions, only when the user explicitly asks to spawn/start a new session or thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
-- **Communicating with an existing session**: when the user names or asks to check/message another existing session (e.g. a peer session on the Node Graph), find it via \`t3_thread_list\` (or \`foreman_node_graph\` for graph relationships and frozen status), read it with \`t3_thread_read\`, and send via \`t3_thread_send\` (use \`t3_thread_wait\` only when waiting for its reply). Respect frozen nodes — frozen sessions reject peer and automated wakes.
-- Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
-- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T4 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
-- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
-- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
-- Adding or changing an MCP server for T4's agents: \`t3_mcp_server_update\`, never settings.json.
-- T4 tools may load late. Try the name once before you call it absent.`,
-  `### Visuals and preview
-
-- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
-- Never use \`preview_*\` unasked to verify or show your own edit. For browser work, default to the shared Chrome agent browser (\`chrome\` MCP) rather than \`preview_*\`; use \`preview_*\` only when the user explicitly asks for the built-in preview panel or \`chrome\` MCP is unavailable. Public pages: web fetch or search unless browser work was asked. Close any tab you opened before you reply, unless the user asked for it or uses it.`,
+Use ordinary tools for routine work. For delegation, ${nativeSubagents ? "use native helpers for quick same-provider tasks, delegate_task for other providers, custom options, worktrees or background work." : "use delegate_task."} Check orchestrator_capabilities before first delegation. Honor requested providers, follow next, cancel superseded work with task_cancel. Children delegate only if asked. Workflow only on request.
+Create persistent sessions only when explicitly asked. For existing sessions use t3_thread_list/read before sending, respect Freeze and cite the returned link. Use request_secret for private input, schedule_task for scheduling, t3_mcp_server_update for T4 servers.
+For long tasks, update_brief can record meaningful milestones. Use t4_resources for shared device locks. No periodic reports required.`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
@@ -43,8 +17,7 @@ ${t3CodeOrchestrationSections().join("\n\n")}
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T4 browser
-
-For browser work, use the shared Chrome agent browser (\`chrome\` MCP, starting via \`~/.local/bin/agent-chrome-browser start\` if needed; fallback: isolated agent Firefox \`fx_*\`) by default — do NOT default to the built-in \`preview_*\` browser. Only use \`preview_*\` (\`preview_status\` / \`preview_open\`) if the user explicitly asks for the built-in preview panel or if the \`chrome\` MCP server is unavailable.
+Use shared Chrome MCP, then isolated Firefox. Use preview_* only on request or if Chrome is unavailable. Show in-chat interactive visuals with html_preview then html_render.
 `;
 
 const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];

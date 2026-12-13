@@ -1,3 +1,5 @@
+import { getPrimaryNodeGraphStore } from "../foreman/NodeGraphStore.ts";
+import { sessionMode } from "../foreman/SessionBrief.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -743,7 +745,7 @@ export const layerWithOptions = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
       ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
+        options.configureMcp === false || sessionMode(getPrimaryNodeGraphStore(),threadId,providerInstanceId)!=="personal"
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
