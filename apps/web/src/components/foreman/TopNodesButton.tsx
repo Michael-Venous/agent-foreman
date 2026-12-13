@@ -1,11 +1,12 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { NetworkIcon } from "lucide-react";
 import { memo, useMemo } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
-import { useThreadShells } from "~/state/entities";
+import { useDelegatedUnderParent, useThreadShells } from "~/state/entities";
 
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { NODES_POPOUT_NAME, openNodesPopoutUrl } from "./nodesPopoutBridge";
@@ -18,6 +19,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
   const pathname = useLocation({ select: (location) => location.pathname });
   const isGraphOpen = pathname === "/graph";
   const shells = useThreadShells();
+  const delegatedUnderParent = useDelegatedUnderParent();
   const isMobileViewport = useMediaQuery("max-md");
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const openInPageWindow = isMobileViewport || isCoarsePointer;
@@ -27,6 +29,17 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
     let attention = 0;
     for (const shell of shells) {
       if (shell.archivedAt !== null) continue;
+      // Subagents, side chats, workflow steps and delegated tasks roll up into their
+      // parent's card ("Working · N sub"), so counting them too inflates the badge.
+      if (
+        isShownUnderParent(
+          { environmentId: shell.environmentId, threadId: shell.id },
+          shell.lineage,
+          delegatedUnderParent,
+        )
+      ) {
+        continue;
+      }
       if (
         shell.hasPendingApprovals ||
         shell.hasPendingUserInput ||
@@ -52,7 +65,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: {
       }
     }
     return { activeCount: active, attentionCount: attention };
-  }, [shells]);
+  }, [shells, delegatedUnderParent]);
 
   const handleClick = () => {
     if (isGraphOpen) {
