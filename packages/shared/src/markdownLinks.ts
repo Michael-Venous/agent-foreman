@@ -1,4 +1,4 @@
-import type { mediaKindFromPath } from "./mediaPreview.ts";
+import { mediaKindFromPath } from "./mediaPreview.ts";
 import {
   isHostPath,
   isNetworkPath,
@@ -986,7 +986,8 @@ function linkScanSource(text: string) {
 // (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line ends the paragraph and its labels.
 function visitLinkTails(
   text: string,
-  visit: (href: string, from: number, to: number, start: number, image: boolean) => void,
+  visit: ((href: string, from: number, to: number, start: number, image: boolean) => void) | null,
+  recoverImage?: (start: number) => number | null,
 ) {
   const { markdown, boundaries } = linkScanSource(text);
   const scanDestination = markdownLinkDestinationScanner(markdown);
@@ -1031,14 +1032,58 @@ function visitLinkTails(
       const image = opener.generation === undefined;
       if (!image && opener.generation !== generation) continue;
       const destination = scanDestination(match.index + 1);
-      if (!destination || destination.end > nextBoundary) continue;
+      if (!destination) {
+        if (image && recoverImage) {
+          bracket.lastIndex = recoverImage(bracket.lastIndex) ?? bracket.lastIndex;
+        }
+        continue;
+      }
+      if (destination.end > nextBoundary) continue;
       // Deactivate older links without dropping enclosing image labels.
       if (!image) generation++;
       bracket.lastIndex = destination.end;
-      const href = markdown.slice(destination.hrefStart, destination.hrefEnd);
-      visit(href, match.index + 1, destination.end, opener.start, image);
+      if (visit) {
+        const href = markdown.slice(destination.hrefStart, destination.hrefEnd);
+        visit(href, match.index + 1, destination.end, opener.start, image);
+      }
     }
   }
+}
+
+// Agents sometimes paste absolute media paths verbatim. Only repair failed image
+// destinations, so the Markdown scanner still owns escapes, titles and code blocks.
+export function repairLocalMediaMarkdown(text: string): string {
+  if (!text.includes("![") || !text.includes("](") || !text.includes(" ")) return text;
+  let copied = 0;
+  let result = "";
+  visitLinkTails(text, null, (start) => {
+    if (text[start] !== "(") return null;
+    const from = start + 1;
+    const prefix = text.slice(from, from + 4);
+    if (!/^(?:\/(?![\/\\])|[A-Za-z]:[\\/])/.test(prefix)) return null;
+
+    let depth = 0;
+    for (let i = from; i < text.length; i++) {
+      const char = text[i]!;
+      if (char === "\n" || char === "\r" || char === "<" || char === ">") return null;
+      if (char === "(") {
+        depth++;
+        if (depth > MAX_BARE_DESTINATION_PAREN_DEPTH) return null;
+      }
+      if (char !== ")") continue;
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      const path = text.slice(from, i);
+      if (!path.includes(" ") || !mediaKindFromPath(path)) return null;
+      result += text.slice(copied, from) + "<" + path + ">";
+      copied = i;
+      return i + 1;
+    }
+    return null;
+  });
+  return copied ? result + text.slice(copied) : text;
 }
 
 export function extractMarkdownLinkHrefs(text: string): string[] {

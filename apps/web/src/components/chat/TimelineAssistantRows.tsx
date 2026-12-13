@@ -5,6 +5,7 @@ import {
   jumpReadAloudOnClick,
   readAloudHighlightRoot,
 } from "../../speech/readAloudHighlight";
+import { repairLocalMediaMarkdown } from "@t3tools/shared/markdownLinks";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
@@ -70,7 +71,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             listRef={ctx.listRef}
           >
             <ChatMarkdown
-              text={messageText}
+              text={repairLocalMediaMarkdown(messageText)}
               renderInsights
               previewMarkdownFences
               cwd={ctx.markdownCwd}
@@ -130,7 +131,7 @@ export function SentMessageTimelineRow({
         listRef={ctx.listRef}
       >
         <ChatMarkdown
-          text={row.text}
+          text={repairLocalMediaMarkdown(row.text)}
           previewMarkdownFences
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}

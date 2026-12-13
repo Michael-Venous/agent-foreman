@@ -7,6 +7,7 @@ import {
   wordsHast,
   type WordsHastOptions,
 } from "./wordsHast";
+import { repairLocalMediaMarkdown } from "@t3tools/shared/markdownLinks";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 
 const ASSISTANT: WordsHastOptions = {
@@ -99,6 +100,38 @@ const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [
 ];
 
 describe("wordsHast", () => {
+  it("renders unquoted local stills like valid Markdown, including multiple images", () => {
+    const names = ["Crest", "Break", "Tide", "Rocks", "Aerial", "Aerial Rocks"];
+    const gallery = (wrap: boolean) =>
+      names
+        .map((name) => {
+          const path = `/home/me/random sims/Shoreline — Photoreal/stills/Swash — ${name}.png`;
+          return `**${name}**\n\n![${name}](${wrap ? `<${path}>` : path})`;
+        })
+        .join("\n\n");
+    const html = wordsHtml(repairLocalMediaMarkdown(gallery(false)));
+    expect(html.match(/<img /g)).toHaveLength(6);
+    expect(html).toBe(wordsHtml(gallery(true)));
+  });
+
+  it("preserves intentional Markdown and only fixes complete local media", () => {
+    const example = "![still](/tmp/a b.png)";
+    const untouched = [
+      "`" + example + "`",
+      "~~~\n" + example + "\n~~~",
+      "\\" + example,
+      '![title](/tmp/a.png "my title")',
+      "![ok](</tmp/a b.png>)",
+      "![external](//example.org/a b.png)",
+      "![other](/tmp/a b.txt)",
+      "![open](/tmp/a b.png",
+    ].join("\n\n");
+    expect(repairLocalMediaMarkdown(untouched)).toBe(untouched);
+    expect(repairLocalMediaMarkdown("![clip](/tmp/test (2)/a b.mp4)")).toBe(
+      "![clip](</tmp/test (2)/a b.mp4>)",
+    );
+  });
+
   it.each(CASES)("renders %j as the remark pipeline did", (markdown, html) => {
     expect(wordsHtml(markdown)).toBe(html);
   });
