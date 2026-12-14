@@ -275,6 +275,13 @@ export function projectedSubagentsToRuntime(
   });
 }
 
+/** Members of a workflow still working, across phases and unphased members. */
+export function workflowActiveMemberCount(group: SubagentWorkflowGroup): number {
+  return [...group.phases.flatMap((phase) => phase.members), ...group.unphasedMembers].filter(
+    (member) => isActiveSubagentStatus(member.status),
+  ).length;
+}
+
 export function deriveWorkflowGroups(
   agents: ReadonlyArray<RuntimeSubagent>,
   resolve: M = mFallback,

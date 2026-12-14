@@ -10,6 +10,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
+  workflowActiveMemberCount,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
@@ -58,7 +59,7 @@ import {
   SquareIcon,
   UnplugIcon,
 } from "lucide-react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { MessageResolver } from "~/i18n/messages";
 
@@ -728,7 +729,11 @@ export function ThreadRelationshipsPanel(props: {
       (agent) => agent.childThreadId === null && agent.status === "running",
     ).length ?? 0) +
     active.filter(({ edge }) => edge.status === "running").length +
-    reopened.size;
+    reopened.size +
+    // A running workflow is one row but many agents: count its working members instead.
+    [...workflowGroupsById.values()]
+      .filter((group) => group.workflow.status === "running")
+      .reduce((extra, group) => extra + Math.max(0, workflowActiveMemberCount(group) - 1), 0);
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
@@ -890,6 +895,7 @@ export function ThreadRelationshipsPanel(props: {
     const agent = workflowGroup
       ? projectedAgent
       : (reconcileProjectedSubagent(projectedAgent, childThread) ?? undefined);
+    const workflowActiveAgents = workflowGroup ? workflowActiveMemberCount(workflowGroup) : 0;
     const failed = rowStatus === "failed" || rowStatus === "error";
     const canStop =
       agent &&
@@ -971,6 +977,17 @@ export function ThreadRelationshipsPanel(props: {
             {threadTitle}
           </span>
         </span>
+        {workflowActiveAgents > 0 ? (
+          <span className="shrink-0 text-2xs font-normal tabular-nums text-muted-foreground">
+            {gt`${plural(
+              { count: workflowActiveAgents },
+              {
+                one: part`${{ count: workflowActiveAgents }} agent`,
+                other: part`${{ count: workflowActiveAgents }} agents`,
+              },
+            )}`}
+          </span>
+        ) : null}
         {agent ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
