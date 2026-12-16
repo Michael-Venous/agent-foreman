@@ -674,23 +674,42 @@ export function NodeGraphPage() {
   const positions = useMemo(() => {
     const out: Record<string, GraphPoint> = {};
     if (!snapshot) return out;
-    let fallbackIndex = 0;
+    const placedPoints: GraphPoint[] = [];
+    const unplaced: string[] = [];
     for (const node of snapshot.nodes) {
       const override = positionOverrides[node.nodeId];
       if (override) {
         out[node.nodeId] = override;
+        placedPoints.push(override);
         continue;
       }
       if (typeof node.x === "number" && typeof node.y === "number") {
-        out[node.nodeId] = { x: node.x, y: node.y };
+        const pt = { x: node.x, y: node.y };
+        out[node.nodeId] = pt;
+        placedPoints.push(pt);
       } else {
-        const col = fallbackIndex % 4;
-        const row = Math.floor(fallbackIndex / 4);
-        out[node.nodeId] = {
-          x: col * (CARD_W + DEFAULT_NODE_GRID_SIZE * 2),
-          y: row * (CARD_H + DEFAULT_NODE_GRID_SIZE * 2),
-        };
-        fallbackIndex += 1;
+        unplaced.push(node.nodeId);
+      }
+    }
+    if (unplaced.length > 0) {
+      const stepX = CARD_W + DEFAULT_NODE_GRID_SIZE * 2;
+      const stepY = CARD_H + DEFAULT_NODE_GRID_SIZE * 2;
+      let slot = 0;
+      for (const nodeId of unplaced) {
+        while (true) {
+          const x = (slot % 4) * stepX;
+          const y = Math.floor(slot / 4) * stepY;
+          slot += 1;
+          const overlaps = placedPoints.some(
+            (p) => Math.abs(x - p.x) < CARD_W && Math.abs(y - p.y) < CARD_H,
+          );
+          if (!overlaps) {
+            const pt = { x, y };
+            out[nodeId] = pt;
+            placedPoints.push(pt);
+            break;
+          }
+        }
       }
     }
     return out;

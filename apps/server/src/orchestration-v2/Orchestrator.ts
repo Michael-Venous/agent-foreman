@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
+import { getPrimaryNodeGraphStore } from "../foreman/NodeGraphStore.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -18501,6 +18502,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             event.threadId,
             endRestartLoad(event.threadId, event.payload.runId),
           );
+        }
+      }
+    }
+    if (
+      command.type === "thread.create" ||
+      (command.type === "thread.fork" && command.sideChat !== true)
+    ) {
+      const graphStore = getPrimaryNodeGraphStore();
+      if (graphStore !== null) {
+        for (const { event } of committed.storedEvents) {
+          if (
+            event.type === "thread.created" &&
+            event.payload.lineage.relationshipToParent !== "side_chat" &&
+            event.payload.lineage.workflowStep !== true
+          ) {
+            graphStore.addNode(event.payload.id);
+          }
         }
       }
     }

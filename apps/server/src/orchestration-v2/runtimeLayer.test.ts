@@ -10752,6 +10752,47 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
       }),
   );
+
+  it.effect("adds newly created top-level sessions to the node graph by default", () =>
+    Effect.gen(function* () {
+      const { mkdtempSync, rmSync } = yield* Effect.promise(() => import("node:fs"));
+      const { tmpdir } = yield* Effect.promise(() => import("node:os"));
+      const { join } = yield* Effect.promise(() => import("node:path"));
+      const { getNodeGraphStoreForStateDir } = yield* Effect.promise(
+        () => import("../foreman/NodeGraphStore.ts"),
+      );
+      const stateDir = mkdtempSync(join(tmpdir(), "t4-autograph-"));
+      try {
+        const store = getNodeGraphStoreForStateDir(stateDir);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projectId = ProjectId.make("runtime-layer-autograph-project");
+        const threadId = ThreadId.make("runtime-layer-autograph-thread");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("autograph-thread-create"),
+          threadId,
+          projectId,
+          title: "Auto Graph Session",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: "/tmp/runtime-layer-autograph",
+        });
+
+        const snapshot = store.getSnapshot();
+        assert.isTrue(
+          snapshot.nodes.some((node) => node.nodeId === threadId),
+          "newly created top-level session should be added to the node graph",
+        );
+      } finally {
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    }),
+  );
 });
 
 const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
