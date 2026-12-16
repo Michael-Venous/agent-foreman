@@ -243,6 +243,9 @@ export function useQueuedRunEdit(input: {
     composerRef,
   } = input;
   const editQueuedRunCommand = useEditQueuedRunCommand();
+  const setQueuedRunEditHold = useAtomCommand(threadEnvironment.setQueuedRunEditHold, {
+    reportFailure: false,
+  });
   const promoteQueuedRun = useAtomCommand(threadEnvironment.promoteQueuedRun);
   const cancelQueuedRun = useAtomCommand(threadEnvironment.cancelQueuedRun);
   const editKey = scopedThreadKey(routeThreadRef);
@@ -351,6 +354,16 @@ export function useQueuedRunEdit(input: {
     );
     if (reply) store.setReplyTo(target, reply);
     const threadRef = { environmentId, threadId: activeThreadId };
+    if (editing !== null && editing.runId !== request.runId) {
+      void setQueuedRunEditHold({
+        environmentId,
+        input: { threadId: editing.threadId, runId: editing.runId, held: false },
+      });
+    }
+    void setQueuedRunEditHold({
+      environmentId,
+      input: { threadId: activeThreadId, runId: request.runId, held: true },
+    });
     queuedRunEdits.begin(
       editKey,
       {
@@ -421,8 +434,13 @@ export function useQueuedRunEdit(input: {
   });
   const cancelEdit = useStableCallback(() => {
     if (editing === null) return;
-    clearEditDraft(editing.runId);
+    const { threadId, runId } = editing;
+    clearEditDraft(runId);
     queuedRunEdits.end(editKey);
+    void setQueuedRunEditHold({
+      environmentId,
+      input: { threadId, runId, held: false },
+    });
     focusComposerSoon();
   });
   /** Cancels the queued run of an edit already written to the stash. */

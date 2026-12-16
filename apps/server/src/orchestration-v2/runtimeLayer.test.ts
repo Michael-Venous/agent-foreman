@@ -10632,6 +10632,126 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.equal(cancelAgainError._tag, "OrchestratorDispatchError");
     }),
   );
+
+  it.effect(
+    "holds a queued run while being edited when the active turn completes, then starts it on save",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const projectId = ProjectId.make("runtime-layer-edit-hold-project");
+        const threadId = ThreadId.make("runtime-layer-edit-hold-thread");
+        const now = yield* DateTime.now;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("edit-hold-thread-create"),
+          threadId,
+          projectId,
+          title: "Edit Hold Thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: "/tmp/runtime-layer-edit-hold",
+        });
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("edit-hold-active-msg"),
+          threadId,
+          messageId: MessageId.make("edit-hold-active-msg"),
+          text: "Active turn.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("edit-hold-queued-1"),
+          threadId,
+          messageId: MessageId.make("edit-hold-queued-1"),
+          text: "Queued one.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("edit-hold-queued-2"),
+          threadId,
+          messageId: MessageId.make("edit-hold-queued-2"),
+          text: "Queued two.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+
+        const initial = yield* orchestrator.getThreadProjection(threadId);
+        const activeRun = initial.runs[0]!;
+        const queued1 = initial.runs[1]!;
+        const queued2 = initial.runs[2]!;
+        assert.equal(queued1.status, "queued");
+        assert.equal(queued2.status, "queued");
+
+        yield* orchestrator.dispatch({
+          type: "queued-run.edit-hold",
+          commandId: CommandId.make("edit-hold-enable"),
+          threadId,
+          runId: queued1.id,
+          held: true,
+        });
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:edit-hold-active-done"),
+              type: "run.updated",
+              threadId,
+              runId: activeRun.id,
+              providerInstanceId: activeRun.providerInstanceId,
+              occurredAt: now,
+              payload: { ...activeRun, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+
+        const whileEditing = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(whileEditing.runs.find((r) => r.id === activeRun.id)?.status, "completed");
+        assert.equal(whileEditing.runs.find((r) => r.id === queued1.id)?.status, "queued");
+        assert.equal(whileEditing.runs.find((r) => r.id === queued1.id)?.editHeld, true);
+        assert.equal(
+          whileEditing.runs.find((r) => r.id === queued2.id)?.status,
+          "queued",
+          "later queued message must not jump ahead of the message being edited",
+        );
+
+        yield* orchestrator.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("edit-hold-save"),
+          threadId,
+          runId: queued1.id,
+          text: "Queued one edited.",
+        });
+
+        const afterSave = yield* orchestrator.getThreadProjection(threadId);
+        const startedQueued1 = afterSave.runs.find((r) => r.id === queued1.id);
+        assert.notEqual(startedQueued1?.status, "queued");
+        assert.equal(startedQueued1?.editHeld, false);
+        assert.equal(
+          afterSave.messages.find((m) => m.id === queued1.userMessageId)?.text,
+          "Queued one edited.",
+        );
+      }),
+  );
 });
 
 const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(

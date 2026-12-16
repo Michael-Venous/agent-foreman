@@ -1335,6 +1335,23 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
   });
 });
 
+export type SetQueuedRunEditHoldInput = Omit<
+  Extract<OrchestrationV2Command, { type: "queued-run.edit-hold" }>,
+  "type" | "commandId"
+> &
+  CommandMetadata;
+export const setQueuedRunEditHold = Effect.fn("EnvironmentCommands.setQueuedRunEditHold")(
+  function* (input: SetQueuedRunEditHoldInput) {
+    return yield* dispatch({
+      type: "queued-run.edit-hold",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      runId: input.runId,
+      held: input.held,
+    });
+  },
+);
+
 export type LinkThreadPullRequestInput = Omit<
   Extract<OrchestrationV2Command, { type: "thread.pull-request.link" }>,
   "type" | "commandId"

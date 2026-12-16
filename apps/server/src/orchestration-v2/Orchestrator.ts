@@ -775,6 +775,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.reorder":
     case "queued-run.cancel":
     case "queued-run.edit":
+    case "queued-run.edit-hold":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
     case "thread.user-input.dismiss":
@@ -1159,7 +1160,15 @@ function worktreeSetupPending(
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
 ): OrchestrationV2Run | undefined {
-  return queuedRunsInDeliveryOrder(projection).find((run) => run.queueHeld !== true);
+  for (const run of queuedRunsInDeliveryOrder(projection)) {
+    if (run.editHeld === true) {
+      // Keep later user messages behind a message being edited so they don't jump ahead.
+      if (!isAutomaticCompletionRun(projection, run)) return undefined;
+      continue;
+    }
+    if (run.queueHeld !== true) return run;
+  }
+  return undefined;
 }
 
 // Delegated completions, monitor notifications and queued messages that name no model never choose a
@@ -13794,6 +13803,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.modelSelection === undefined
         ? queuedRun
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
+    if (updatedRun.editHeld === true) {
+      updatedRun = { ...updatedRun, editHeld: false };
+    }
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
       (isSlashCommand({
@@ -13873,6 +13885,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
+  });
+
+  const dispatchQueuedRunEditHold = Effect.fn("Orchestrator.dispatchQueuedRunEditHold")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "queued-run.edit-hold" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const projection = yield* loadProjectionForCommand(command, ["runs"], {
+      runStatuses: ["queued"],
+    });
+    const queuedRun = projection.runs.find((candidate) => candidate.id === command.runId);
+    if (queuedRun === undefined || queuedRun.status !== "queued") {
+      return;
+    }
+    if ((queuedRun.editHeld === true) === command.held) {
+      return;
+    }
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "run.updated",
+      threadId: command.threadId,
+      runId: queuedRun.id,
+      ...(queuedRun.rootNodeId === null ? {} : { nodeId: queuedRun.rootNodeId }),
+      providerInstanceId: queuedRun.providerInstanceId,
+      occurredAt: now,
+      payload: { ...queuedRun, editHeld: command.held },
+    });
   });
 
   const subagentCount = (threadId: ThreadId) =>
@@ -18035,6 +18076,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...run,
               queueHeld: false,
+              ...(run.editHeld === true ? { editHeld: false } : {}),
               ...(position === -1 ? {} : { queuePosition: position + 1 }),
             },
           });
@@ -18060,6 +18102,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "queued-run.edit":
         yield* dispatchQueuedRunEdit(command, events, effects);
+        break;
+      case "queued-run.edit-hold":
+        yield* dispatchQueuedRunEditHold(command, events);
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
@@ -18459,14 +18504,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    const releasedEditHold =
+      (command.type === "queued-run.edit" ||
+        (command.type === "queued-run.edit-hold" && !command.held)) &&
+      committed.storedEvents.some(
+        ({ event }) => event.type === "run.updated" && event.payload.editHeld === false,
+      );
     if (
       command.type === "queue.resume" ||
       command.type === "queued-run.start" ||
+      releasedEditHold ||
       (command.type === "thread.runtime-mode.set" && runtimeModeCeiling !== undefined)
     ) {
       yield* mapDispatchError(command)(
         startNextQueuedRun(command.threadId, {
-          userStarted: command.type !== "thread.runtime-mode.set",
+          userStarted:
+            command.type !== "thread.runtime-mode.set" && !releasedEditHold,
           ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
         }),
       );
