@@ -51,9 +51,10 @@ type Resources = { devices: Device[] | null; remote: Device | null };
 const names: Record<string, string> = {
   "3090": "3090 Ti",
   "4060": "4060 Ti",
+  "3080": "3080 Ti",
+  "7600": "RX 7600",
   mac: "Mac mini",
   laptop: "Laptop",
-  "3080": "3080 Ti",
 };
 const colors: Record<Group, string> = {
   "Needs you": "text-amber-400",
@@ -116,7 +117,12 @@ export function useResources(enabled = true) {
   return data;
 }
 export function devicesOf(data?: Resources) {
-  return [...(data?.devices ?? []), ...(data?.remote ? [data.remote] : [])];
+  const devices = data?.devices ?? [];
+  const includeRemote =
+    data?.remote !== null &&
+    data?.remote !== undefined &&
+    !devices.some((d) => d.id === data.remote!.id);
+  return includeRemote ? [...devices, data.remote!] : devices;
 }
 
 function Hardware({
@@ -468,7 +474,7 @@ export function SessionOverview({
                       onChange={(e) => void save(s.id, { home: e.target.value })}
                     >
                       <option value="">Automatic</option>
-                      {["3090", "4060", "mac", "laptop"].map((n) => (
+                      {["3090", "4060", "3080", "7600", "mac", "laptop"].map((n) => (
                         <option key={n} value={n}>
                           {names[n]}
                         </option>

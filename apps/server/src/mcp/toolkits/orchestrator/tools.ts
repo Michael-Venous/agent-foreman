@@ -446,9 +446,9 @@ const BriefTool = Tool.make("update_brief", {
 
 const ResourcesTool = Tool.make("t4_resources", {
   description:
-    "Read shared GPU, Mac and laptop reservations. Returns the lock command prefix to use with your shell. Jobs release on exit.",
+    "Read shared GPU (3090, 4060, render PC 3080 & 7600), Mac and laptop reservations. Returns the lock command prefix to use with your shell. Render PC targets auto-takeover/release owner priority. Jobs release on exit.",
   parameters: Schema.Struct({
-    target: Schema.optional(Schema.Literals(["any","3090","4060","mac","laptop"])),
+    target: Schema.optional(Schema.Literals(["any","3090","4060","3080","7600","mac","laptop"])),
     task: Schema.optional(TrimmedNonEmptyString),
     eta: Schema.optional(Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,5}[smhd]$/))),
   }),

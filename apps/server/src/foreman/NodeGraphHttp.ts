@@ -132,7 +132,7 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
       }
       if (typeof objective === "string")
         store.setMeta("objective:" + id, objective.trim().slice(0, 200));
-      if (typeof home === "string" && ["", "3090", "4060", "mac", "laptop"].includes(home))
+      if (typeof home === "string" && ["", "3090", "4060", "3080", "7600", "mac", "laptop"].includes(home))
         store.setMeta("home:" + id, home);
       return jsonOk({ ok: true });
     }).pipe(Effect.catch(handleError)),

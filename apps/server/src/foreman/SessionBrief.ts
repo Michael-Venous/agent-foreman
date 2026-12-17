@@ -176,7 +176,10 @@ async function renderDevice() {
   const { stdout } = await execute(join(homedir(), ".local/bin/gpu-reserve"), ["status"], {
     timeout: 3500,
   });
-  const data = JSON.parse(stdout.split(/\nGuard:/)[0]!);
+  const head = stdout.split(/\nGuard:/)[0]?.trim() ?? "";
+  const data = head.startsWith("{")
+    ? (JSON.parse(head) as { owner?: string; task?: string })
+    : null;
   return {
     id: "3080",
     holder: data?.owner ? publicJob({ session: data.owner, label: data.task }) : null,
@@ -198,6 +201,19 @@ export async function resourceStatus() {
     local().catch(() => null),
     render().catch(() => null),
   ]);
+  if (devices && remote?.holder) {
+    const hasRenderLock = devices.some(
+      (d) => (d.id === "3080" || d.id === "7600") && d.holder !== null,
+    );
+    if (!hasRenderLock) {
+      return {
+        devices: devices.map((d) =>
+          d.id === "3080" || d.id === "7600" ? { ...d, holder: remote.holder } : d,
+        ),
+        remote,
+      };
+    }
+  }
   return { devices, remote };
 }
 
