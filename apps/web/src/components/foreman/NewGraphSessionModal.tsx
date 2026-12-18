@@ -22,11 +22,14 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 const LAST_NEW_SESSION_PREFS_KEY = "foreman-new-graph-session-v1";
 
+type ContextMode = "personal" | "lean";
+
 interface SavedNewSessionPrefs {
   readonly projectId?: string;
   readonly providerInstanceId?: string;
   readonly model?: string;
   readonly openInChat?: boolean;
+  readonly contextModeByProvider?: Readonly<Record<string, ContextMode>>;
 }
 
 function readSavedPrefs(): SavedNewSessionPrefs {
@@ -46,6 +49,29 @@ function writeSavedPrefs(prefs: SavedNewSessionPrefs) {
   } catch {
     // Storage unavailable.
   }
+}
+
+function updateSavedPrefs(patch: Partial<SavedNewSessionPrefs>) {
+  writeSavedPrefs({ ...readSavedPrefs(), ...patch });
+}
+
+function readSavedContextModes(): Record<string, ContextMode> {
+  const raw = readSavedPrefs().contextModeByProvider;
+  const modes: Record<string, ContextMode> = {};
+  if (raw && typeof raw === "object") {
+    for (const [providerId, value] of Object.entries(raw)) {
+      if (value === "personal" || value === "lean") modes[providerId] = value;
+    }
+  }
+  return modes;
+}
+
+function defaultContextMode(
+  provider: { readonly instanceId?: string; readonly driver?: string } | null,
+): ContextMode {
+  return provider?.instanceId === "opencode" || provider?.driver === "opencode"
+    ? "lean"
+    : "personal";
 }
 
 function providerShortLabel(driver: string, displayName?: string): string {
@@ -109,7 +135,9 @@ export function NewGraphSessionModal({
   const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectId);
   const [customPath, setCustomPath] = useState("");
   const [openInChat, setOpenInChat] = useState<boolean>(saved.openInChat ?? true);
-  const [mode,setMode]=useState<"personal"|"lean"|null>(null);
+  const [contextModeByProvider, setContextModeByProvider] = useState<
+    Record<string, ContextMode>
+  >(readSavedContextModes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -200,6 +228,10 @@ export function NewGraphSessionModal({
       activeProviderModels.find((m) => m.isDefault)?.slug ?? activeProviderModels[0]?.slug ?? "",
     );
   }, [activeProvider, activeProviderModels, modelSlug, saved.model, saved.providerInstanceId]);
+
+  const contextMode: ContextMode = activeProvider
+    ? (contextModeByProvider[activeProvider.instanceId] ?? defaultContextMode(activeProvider))
+    : "personal";
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -309,18 +341,27 @@ export function NewGraphSessionModal({
         return;
       }
 
-      if (mode && activeProvider.instanceId!=="qwen-bare" && targetEnvironmentId===primaryEnvironmentId) {
-        try {await saveBrief(threadId,{mode});} catch {
+      if (activeProvider.instanceId !== "qwen-bare" && targetEnvironmentId === primaryEnvironmentId) {
+        try {
+          await saveBrief(threadId, { mode: contextMode });
+        } catch {
           window.alert("Session created. The context choice could not be saved. Check its brief before messaging.");
-          onCreated({environmentId:targetEnvironmentId,threadId,openInChat:false});
+          onCreated({ environmentId: targetEnvironmentId, threadId, openInChat: false });
           return;
         }
       }
+      const contextModeByProvider = {
+        ...readSavedContextModes(),
+        [activeProvider.instanceId]: contextMode,
+      };
+      setContextModeByProvider(contextModeByProvider);
       writeSavedPrefs({
+        ...saved,
         projectId,
         providerInstanceId: activeProvider.instanceId,
         model: modelSlug,
         openInChat,
+        contextModeByProvider,
       });
 
       onCreated({
@@ -459,8 +500,23 @@ export function NewGraphSessionModal({
         {activeProvider?.instanceId==="qwen-bare" ? <p className="text-xs text-muted-foreground">Bare · Local text chat only. No tools, project files or hub.</p> :
           targetEnvironmentId===primaryEnvironmentId && <label className="flex items-center justify-between gap-2 text-xs">
             <span>Context</span>
-            <select aria-label="Context" value={mode??(activeProvider?.instanceId==="opencode"?"lean":"personal")} onChange={e=>setMode(e.target.value==="lean"?"lean":"personal")} className="rounded-lg border border-border bg-background px-2 py-2">
-              <option value="personal">Personal · T3 Code tools</option><option value="lean">Lean · Provider only</option>
+            <select
+              aria-label="Context"
+              value={contextMode}
+              onChange={(e) => {
+                if (!activeProvider) return;
+                const nextMode: ContextMode = e.target.value === "lean" ? "lean" : "personal";
+                const nextModes = {
+                  ...contextModeByProvider,
+                  [activeProvider.instanceId]: nextMode,
+                };
+                setContextModeByProvider(nextModes);
+                updateSavedPrefs({ contextModeByProvider: nextModes });
+              }}
+              className="rounded-lg border border-border bg-background px-2 py-2"
+            >
+              <option value="personal">Personal · T3 Code tools</option>
+              <option value="lean">Lean · Provider only</option>
             </select></label>}
         <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-muted-foreground">
           <input
