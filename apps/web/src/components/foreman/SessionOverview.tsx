@@ -71,7 +71,7 @@ export function saveBrief(id: string, patch: { mode?: string; objective?: string
 }
 function seenAt(key: string) {
   try {
-    return Number(localStorage.getItem("t4:brief:" + key)) || 0;
+    return Number(localStorage.getItem("t3:brief:" + key)) || 0;
   } catch {
     return 0;
   }
@@ -293,7 +293,7 @@ export function SessionOverview({
     scroll.current?.scrollTo(0, 0);
     if (selected)
       try {
-        localStorage.setItem("t4:brief:" + selected.key, String(Date.now()));
+        localStorage.setItem("t3:brief:" + selected.key, String(Date.now()));
       } catch {}
   }, [expanded, selected?.key]);
   const inspect = (id: string) => {
@@ -449,8 +449,8 @@ export function SessionOverview({
                   {b.mode === "bare"
                     ? "Only this local conversation. No hub, tools or handoff."
                     : b.mode === "lean"
-                      ? "Native provider and project instructions. Agent Foreman tools are off."
-                      : "Project and personal instructions, Agent Foreman tools and shared resources. Hub files are read as needed."}
+                      ? "Native provider and project instructions. T3 Code tools are off."
+                      : "Project and personal instructions, T3 Code tools and shared resources. Hub files are read as needed."}
                 </p>
                 {b.handoff && <p className="my-2">This run includes a provider handoff.</p>}
                 {b.mode === "personal" && <p className="my-2">Hub entry · ~/Assistant/INDEX.md</p>}

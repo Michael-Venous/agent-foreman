@@ -36,10 +36,10 @@ const handlers = {
       return updateBrief(store, caller.thread.threadId, input.objective, input.milestone);
     }),
   ),
-  t4_resources: McpToolAccess.readsAsCaller((input) =>
+  t3_resources: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
-      const caller = yield* McpInvocationContext.requireThreadScope(scope, "t4_resources");
+      const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_resources");
       const id = caller.thread.threadId;
       return {
         status: yield* Effect.promise(resourceReport),
@@ -341,7 +341,7 @@ const handlers = {
       if (!store) {
         return yield* new OrchestratorMcpFailure({
           code: "orchestration_error",
-          message: "Agent Foreman Node Graph store is not initialized.",
+          message: "T3 Code Node Graph store is not initialized.",
         });
       }
       const wsId = input.workspaceId ?? null;

@@ -11,7 +11,7 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
   getNodeGraphStoreForStateDir,
-  type ForemanNodeGraphStore,
+  type T3NodeGraphStore,
   type NodeAnnotation,
   type NodeJunction,
 } from "./NodeGraphStore.ts";
@@ -59,7 +59,7 @@ function handleError(error: unknown) {
 }
 
 function handleRoute<A>(
-  run: (store: ForemanNodeGraphStore, body: Record<string, unknown>, url: URL) => A,
+  run: (store: T3NodeGraphStore, body: Record<string, unknown>, url: URL) => A,
 ) {
   return Effect.gen(function* () {
     yield* requireAuthenticatedSession();
@@ -73,7 +73,7 @@ function handleRoute<A>(
   }).pipe(Effect.catch(handleError));
 }
 
-export const layerForemanNodeGraphRoutes = Layer.mergeAll(
+export const layerT3NodeGraphRoutes = Layer.mergeAll(
   HttpRouter.add(
     "POST",
     "/api/foreman/briefs",
@@ -382,7 +382,7 @@ export const layerForemanNodeGraphRoutes = Layer.mergeAll(
     "/api/foreman/scheduled-sends/cancel",
     handleRoute((store, body) => store.cancelScheduledSend(String(body.id ?? ""))),
   ),
-  // Settled session pruning (Agent Foreman + native provider chat cleanup)
+  // Settled session pruning (T3 Code + native provider chat cleanup)
   HttpRouter.add(
     "GET",
     "/api/foreman/prune-settled/preview",

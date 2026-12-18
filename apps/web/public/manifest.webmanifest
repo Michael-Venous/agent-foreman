@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Agent Foreman",
-  "short_name": "Foreman",
+  "name": "T3 Code",
+  "short_name": "T3",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

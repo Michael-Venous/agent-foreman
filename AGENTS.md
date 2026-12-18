@@ -1,11 +1,11 @@
-# Agent Foreman — Developer & Maintenance Rules
+# T3 Code — Developer & Maintenance Rules
 
-This is the canonical source repository for **Agent Foreman** (`/home/mrbcftw/Documents/code/agent-foreman`).
+This is the canonical source repository for **T3 Code** (`/home/mrbcftw/Documents/code/agent-foreman`). The owner refers to this custom T3 Code branch as **Manager**; legacy `agent-foreman` paths, the service, state directory, and lowercase `foreman` identifiers keep their historical names.
 
 ## Architecture & Layout
 
 - **Monorepo**: `apps/server` (Node 26 + Effect v4 + `node:sqlite` server & CLI, bundles SPA into `apps/server/dist/client` and executable entry `apps/server/dist/bin.mjs`), `apps/web` (React + Vite + Tailwind web/mobile SPA), and `packages/` (shared contracts, client runtime, native provider integrations for Claude Code, Codex, Antigravity, and OpenCode).
-- **Foreman-specific modules**:
+- **Manager-specific modules** (legacy `foreman` paths):
   - `apps/server/src/foreman/NodeGraphStore.ts` — SQLite store for Node Graph workspaces, DAG edges, junctions, frames/annotations, Freeze state, per-thread Scratchlist notes, and Scheduled Sends.
   - `apps/server/src/foreman/HapiMigrationService.ts` — idempotent importer for legacy HAPI databases + background Scheduled Send dispatcher (honors Freeze).
   - `apps/server/src/foreman/NodeGraphHttp.ts` — authenticated `/api/foreman/*` HTTP API.
@@ -17,7 +17,7 @@ This is the canonical source repository for **Agent Foreman** (`/home/mrbcftw/Do
 ## Build, Test & Deploy
 
 - Node `v26.14.0` + `pnpm` (`PATH="$HOME/.bun/bin:$PATH"`).
-- Run Foreman unit tests:
+- Run T3 unit tests:
   ```bash
   PATH="$HOME/.bun/bin:$PATH" pnpm --filter t3 exec vp test run src/foreman/NodeGraphStore.test.ts
   ```

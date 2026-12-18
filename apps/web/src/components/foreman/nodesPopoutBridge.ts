@@ -21,7 +21,7 @@ export interface ActiveThreadMessage {
 
 export type NodesBridgeMessage = OpenThreadMessage | ActiveThreadMessage;
 
-export function getForemanWindowId(): string {
+export function getT3WindowId(): string {
   try {
     const existing = sessionStorage.getItem(OWNER_STORAGE_KEY);
     if (existing) return existing;
@@ -52,7 +52,7 @@ export function getNodesPopoutOwnerId(): string | null {
 }
 
 export function openNodesPopoutUrl(): string {
-  const ownerId = getForemanWindowId();
+  const ownerId = getT3WindowId();
   return `/graph?owner=${encodeURIComponent(ownerId)}`;
 }
 
@@ -107,7 +107,7 @@ export function useNodesPopoutController(activeThreadId: string | null) {
 
   useEffect(() => {
     if (isNodesPopoutWindow()) return;
-    const ownerId = getForemanWindowId();
+    const ownerId = getT3WindowId();
     const seenNonces = new Set<string>();
 
     const handlePayload = (data: unknown) => {
@@ -163,7 +163,7 @@ export function useNodesPopoutController(activeThreadId: string | null) {
   // Broadcast active thread to Nodes popout so it can highlight the currently open chat.
   useEffect(() => {
     if (isNodesPopoutWindow()) return;
-    const ownerId = getForemanWindowId();
+    const ownerId = getT3WindowId();
     try {
       if (typeof BroadcastChannel !== "undefined") {
         const ch = new BroadcastChannel(CHANNEL_NAME);

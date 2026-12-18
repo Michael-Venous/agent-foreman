@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { ForemanNodeGraphStore } from "./NodeGraphStore.ts";
+import { T3NodeGraphStore } from "./NodeGraphStore.ts";
 
 const tempDirs: string[] = [];
 
@@ -21,10 +21,10 @@ afterEach(() => {
   }
 });
 
-describe("ForemanNodeGraphStore", () => {
+describe("T3NodeGraphStore", () => {
   it("manages workspaces, nodes, layout, DAG edges with cycle prevention, annotations, junctions, and freeze state", () => {
     const dir = makeTempDir();
-    const store = new ForemanNodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing-hapi.db"));
+    const store = new T3NodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing-hapi.db"));
     try {
       const initial = store.getSnapshot();
       expect(initial.workspaces).toHaveLength(1);
@@ -106,7 +106,7 @@ describe("ForemanNodeGraphStore", () => {
     `);
     hapi.close();
 
-    const store = new ForemanNodeGraphStore(join(dir, "graph.sqlite"), hapiDbPath);
+    const store = new T3NodeGraphStore(join(dir, "graph.sqlite"), hapiDbPath);
     try {
       const snap = store.getSnapshot();
       expect(snap.activeWorkspaceId).toBe("ws-codex");
@@ -126,7 +126,7 @@ describe("ForemanNodeGraphStore", () => {
 
   it("manages scratchlist, scheduled sends, subtree traversal, and auto-layout", () => {
     const dir = makeTempDir();
-    const store = new ForemanNodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing-hapi.db"));
+    const store = new T3NodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing-hapi.db"));
     try {
       store.addNode("root", { x: 0, y: 0 });
       store.addNode("child-1", { x: 0, y: 0 });

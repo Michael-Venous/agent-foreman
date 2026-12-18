@@ -377,7 +377,7 @@ function bootstrapTitlePlugin(): Plugin {
       development = !config.isProduction;
     },
     transformIndexHtml(html) {
-      return html.replace(/<title>[^<]*<\/title>/, "<title>Agent Foreman</title>");
+      return html.replace(/<title>[^<]*<\/title>/, "<title>T3 Code</title>");
     },
   };
 }

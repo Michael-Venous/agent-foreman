@@ -50,7 +50,7 @@ import {
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
-import { ThreadForemanPanel } from "../foreman/ThreadForemanPanel";
+import { ThreadT3Panel } from "../foreman/ThreadT3Panel";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
@@ -325,7 +325,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
               {props.isServerThread && !props.draftId ? (
-                <ThreadForemanPanel
+                <ThreadT3Panel
                   threadId={props.threadId}
                   cwd={props.worktreePath ?? project?.workspaceRoot ?? props.gitCwd}
                   isWorktree={props.worktreePath !== null}

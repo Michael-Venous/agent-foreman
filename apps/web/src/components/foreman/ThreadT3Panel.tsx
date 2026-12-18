@@ -26,23 +26,23 @@ function formatTime(ms: number): string {
   }
 }
 
-export interface ThreadForemanPanelProps {
+export interface ThreadT3PanelProps {
   readonly threadId: ThreadId;
   readonly cwd?: string | null | undefined;
   readonly isWorktree?: boolean | undefined;
 }
 
 /**
- * Per-thread Foreman controls inside the top Thread Details popover:
+ * Per-thread T3 controls inside the top Thread Details popover:
  * working directory (copyable), Freeze toggle, Scratchlist notes, and delayed Scheduled Sends.
  * Live context window, provider usage limits, and token/turn metrics live in the bottom
  * composer pill (`ComposerUsageStatsControl`).
  */
-export function ThreadForemanPanel({
+export function ThreadT3Panel({
   threadId,
   cwd,
   isWorktree = false,
-}: ThreadForemanPanelProps) {
+}: ThreadT3PanelProps) {
   const [frozen, setFrozen] = useState(false);
   const [freezeBusy, setFreezeBusy] = useState(false);
   const [scratchItems, setScratchItems] = useState<readonly ScratchlistItem[]>([]);

@@ -258,7 +258,7 @@ export const assertSendableThread = (
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "thread_not_sendable",
-        message: `Thread ${target.id} is frozen in Agent Foreman Node Graph${frozen.reason ? ` (${frozen.reason})` : ""}. Peer and automated sends are blocked until the user unfreezes it.`,
+        message: `Thread ${target.id} is frozen in T3 Code Node Graph${frozen.reason ? ` (${frozen.reason})` : ""}. Peer and automated sends are blocked until the user unfreezes it.`,
       }),
     );
   }
@@ -322,7 +322,7 @@ export const resolveProjectId = (context: Caller, projectId: ProjectId | undefin
       : Effect.fail(
           new OrchestratorMcpFailure({
             code: "target_required",
-            message: "Pass projectId: this MCP client is not running inside a Foreman thread.",
+            message: "Pass projectId: this MCP client is not running inside a T3 thread.",
           }),
         );
 
@@ -334,7 +334,7 @@ const resolveThreadId = (context: Caller, threadId: ThreadId | undefined) =>
       : Effect.fail(
           new OrchestratorMcpFailure({
             code: "target_required",
-            message: "Pass threadId: this MCP client is not running inside a Foreman thread.",
+            message: "Pass threadId: this MCP client is not running inside a T3 thread.",
           }),
         );
 

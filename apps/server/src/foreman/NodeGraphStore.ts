@@ -124,7 +124,7 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   }
 }
 
-export class ForemanNodeGraphStore {
+export class T3NodeGraphStore {
   private readonly db: DatabaseSync;
   private readonly defaultHapiDbPath: string;
 
@@ -1620,19 +1620,19 @@ export class ForemanNodeGraphStore {
   }
 }
 
-const storeCache = new Map<string, ForemanNodeGraphStore>();
+const storeCache = new Map<string, T3NodeGraphStore>();
 
-export function getNodeGraphStoreForStateDir(stateDir: string): ForemanNodeGraphStore {
+export function getNodeGraphStoreForStateDir(stateDir: string): T3NodeGraphStore {
   const dbPath = join(stateDir, "foreman-node-graph.sqlite");
   let store = storeCache.get(dbPath);
   if (!store) {
-    store = new ForemanNodeGraphStore(dbPath);
+    store = new T3NodeGraphStore(dbPath);
     storeCache.set(dbPath, store);
   }
   return store;
 }
 
-export function getPrimaryNodeGraphStore(): ForemanNodeGraphStore | null {
+export function getPrimaryNodeGraphStore(): T3NodeGraphStore | null {
   for (const store of storeCache.values()) {
     return store;
   }

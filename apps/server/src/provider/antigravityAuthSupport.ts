@@ -515,7 +515,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     helperExecutable.includes("%s")
   ) {
     return yield* authSupportError(
-      "The Foreman runtime path cannot be used to suppress Antigravity browser launches.",
+      "The T3 runtime path cannot be used to suppress Antigravity browser launches.",
     );
   }
 

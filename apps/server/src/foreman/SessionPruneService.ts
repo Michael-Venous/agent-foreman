@@ -8,7 +8,7 @@ import { CommandId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
-import type { ForemanNodeGraphStore } from "./NodeGraphStore.ts";
+import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
 
 export type PruneScope = "off_graph_all" | "off_graph_active" | "on_graph";
 
@@ -110,7 +110,7 @@ function extractNativeIdFromCursor(cursorJson: string | null): string | null {
 
 function collectNativeSessionsForThreads(
   stateDb: DatabaseSync,
-  store: ForemanNodeGraphStore,
+  store: T3NodeGraphStore,
   threadIds: readonly string[],
 ): Map<string, NativeSessionRef[]> {
   const result = new Map<string, NativeSessionRef[]>();
@@ -205,7 +205,7 @@ function getActiveRunThreadIds(stateDb: DatabaseSync): Set<string> {
 
 export function previewPruneSettled(
   stateDir: string,
-  store: ForemanNodeGraphStore,
+  store: T3NodeGraphStore,
   options?: {
     readonly scope?: PruneScope | undefined;
     readonly workspaceId?: string | null | undefined;
@@ -559,7 +559,7 @@ function cleanupThreadAttachments(stateDir: string, threadId: string): number {
 
 export const pruneSettledThreads = Effect.fn("foreman.pruneSettledThreads")(function* (input: {
   readonly stateDir: string;
-  readonly store: ForemanNodeGraphStore;
+  readonly store: T3NodeGraphStore;
   readonly orchestrator: OrchestratorV2Shape;
   readonly threadIds: readonly string[];
   readonly deleteProviderHistory: boolean;

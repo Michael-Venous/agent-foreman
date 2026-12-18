@@ -1,6 +1,8 @@
-# Agent Foreman
+# T3 Code
 
 Self-hosted web and mobile control center for **Claude Code**, **Codex**, **Antigravity**, and **OpenCode** over Tailscale.
+
+This custom T3 Code branch is referred to by the owner as **Manager**. Legacy `agent-foreman` repository, service, state, and lowercase `foreman` paths keep their historical names.
 
 ## Highlights
 
@@ -29,6 +31,6 @@ Built on MIT-licensed open-source foundations; see [THIRD_PARTY_MIT_T3CODE.txt](
 
 ## Session overview
 
-In Nodes, select **Overview** for all workspaces or tap a card's status for one session. The sidebar menu also offers **Session brief**. Open a brief to mark updates seen on this browser, pin an objective, read recent notes or jump to chat. Resource reservations use the host's `gpu` and `gpu-reserve` commands. Agents can request a scoped lock command with `t4_resources` and save meaningful milestones with `update_brief`. Reading the overview never starts model turns.
+In Nodes, select **Overview** for all workspaces or tap a card's status for one session. The sidebar menu also offers **Session brief**. Open a brief to mark updates seen on this browser, pin an objective, read recent notes or jump to chat. Resource reservations use the host's `gpu` and `gpu-reserve` commands. Agents can request a scoped lock command with `t3_resources` and save meaningful milestones with `update_brief`. Reading the overview never starts model turns.
 
-Choose context before the first message. **Personal** includes Agent Foreman tools. **Lean** omits Agent Foreman tools and retains the provider's own project and user configuration. OpenCode defaults to Lean. For **Qwen · Bare**, use a new conversation. It sends only text turns to the local router on port 8100, and keeps its conversation files under the Agent Foreman state directory. To register it on this host, use a local ACP provider with instance ID `qwen-bare`, command `/usr/bin/node` and the absolute path to `scripts/qwen-bare.mjs` as its only argument.
+Choose context before the first message. **Personal** includes T3 Code tools. **Lean** omits T3 Code tools and retains the provider's own project and user configuration. OpenCode defaults to Lean. For **Qwen · Bare**, use a new conversation. It sends only text turns to the local router on port 8100, and keeps its conversation files under the T3 Code state directory. To register it on this host, use a local ACP provider with instance ID `qwen-bare`, command `/usr/bin/node` and the absolute path to `scripts/qwen-bare.mjs` as its only argument.

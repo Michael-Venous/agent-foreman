@@ -10761,7 +10761,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const { getNodeGraphStoreForStateDir } = yield* Effect.promise(
         () => import("../foreman/NodeGraphStore.ts"),
       );
-      const stateDir = mkdtempSync(join(tmpdir(), "t4-autograph-"));
+      const stateDir = mkdtempSync(join(tmpdir(), "t3-autograph-"));
       try {
         const store = getNodeGraphStoreForStateDir(stateDir);
         const orchestrator = yield* Orchestrator.OrchestratorV2;

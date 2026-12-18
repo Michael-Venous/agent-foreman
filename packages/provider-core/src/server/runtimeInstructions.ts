@@ -6,12 +6,12 @@ import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
 const AGENT_FEEDBACK_INSTRUCTIONS = {
   off: "",
   "on-request": "Use `t3_feedback` only when the user asks you to send T3 feedback.",
-  auto: "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use Agent Foreman, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about Agent Foreman, never the user's code or other tools.",
+  auto: "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use T3 Code, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about T3 Code, never the user's code or other tools.",
 } satisfies Record<AgentFeedbackMode, string>;
 
 /** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
 export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Use Agent Foreman forge tools when available. Link PRs you create or change and issues you take on. For pending checks or reviews, watch_pull_request and hand back. Unwatch before final handback.
+Use T3 Code forge tools when available. Link PRs you create or change and issues you take on. For pending checks or reviews, watch_pull_request and hand back. Unwatch before final handback.
 </pull_request_linking>`;
 
 /** Omit model and effort when the harness manages them dynamically. */
@@ -34,7 +34,7 @@ export function buildRuntimeInstructions(runtime: {
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
-  const runtimeInfo = `<runtime_info>Agent Foreman · ${harness}${modelInfo}${effortInfo}. Link local files by absolute path. Embed media with ![label](</absolute/path with spaces.png>).</runtime_info>`;
+  const runtimeInfo = `<runtime_info>T3 Code · ${harness}${modelInfo}${effortInfo}. Link local files by absolute path. Embed media with ![label](</absolute/path with spaces.png>).</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =

@@ -5,9 +5,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import type { ForemanNodeGraphStore } from "./NodeGraphStore.ts";
+import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
 
-type Store = Pick<ForemanNodeGraphStore, "getMeta" | "setMeta" | "listScratchlist">;
+type Store = Pick<T3NodeGraphStore, "getMeta" | "setMeta" | "listScratchlist">;
 export type SessionMode = "personal" | "lean" | "bare";
 export const bareProvider = "qwen-bare";
 export function sessionMode(
