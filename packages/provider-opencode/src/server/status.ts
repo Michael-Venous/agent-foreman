@@ -773,8 +773,14 @@ export const makeOpenCode2CatalogWatch = Effect.fn(
               Effect.ignore,
             ),
           ),
-          // Unwatched, a catalog kept from an earlier server would override every later check.
-          Effect.catch(() => SubscriptionRef.set(latest, undefined)),
+          // An old server's ended stream must not clear the catalog a newer server follows.
+          Effect.catch(() =>
+            Effect.suspend(() =>
+              following?.server === server
+                ? SubscriptionRef.set(latest, undefined)
+                : Effect.void,
+            ),
+          ),
           Effect.scoped,
           Effect.ensuring(
             Effect.sync(() => {

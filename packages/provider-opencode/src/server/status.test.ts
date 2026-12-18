@@ -824,6 +824,29 @@ it.effect("publishes the catalog OpenCode lists after its startup snapshot had s
   }),
 );
 
+it.effect("keeps a new server's catalog when the previous server stream ends", () =>
+  Effect.gen(function* () {
+    const events = yield* Queue.unbounded<{ readonly type: string }, "closed">();
+    const nextEvents = yield* Queue.unbounded<{ readonly type: string }, "closed">();
+    const previous = [model("previous")];
+    const live = [model("live-only")];
+    const watch = yield* makeOpenCode2CatalogWatch();
+    const seen: Array<ReadonlyArray<OpenCode2Model> | undefined> = [];
+    yield* Stream.runForEach(watch.changes, (catalog) =>
+      Effect.sync(() => seen.push(catalog)),
+    ).pipe(Effect.forkScoped);
+    yield* watch.follow("old-server", Effect.succeed(Stream.fromQueue(events)), Effect.succeed(previous));
+    yield* TestClock.adjust("1 second");
+    yield* watch.follow("new-server", Effect.succeed(Stream.fromQueue(nextEvents)), Effect.succeed(live));
+    yield* TestClock.adjust("1 second");
+    NodeAssert.deepEqual(seen.at(-1), live);
+
+    yield* Queue.fail(events, "closed");
+    yield* TestClock.adjust("1 second");
+    NodeAssert.deepEqual(seen.at(-1), live);
+  }),
+);
+
 it.effect("keeps the last listed catalog once its server has stopped", () =>
   Effect.gen(function* () {
     const live = [model("live-only")];

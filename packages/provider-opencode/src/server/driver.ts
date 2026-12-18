@@ -60,6 +60,7 @@ import {
 } from "./status.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
+import { watchOpenCodeCredentialChanges } from "./OpenCodeCredentialWatch.ts";
 import {
   makeOpenCodeRuntimeProbe,
   probeOpenCodeRuntime,
@@ -831,6 +832,30 @@ export const OpenCodeDriver: ProviderDriver<
           }),
       ),
     );
+
+    // A managed OpenCode server caches its account's providers until restarted. Account changes
+    // made through the CLI or TUI update the shared credential store, not this process's view.
+    if (effectiveConfig.enabled && serverUrl.length === 0) {
+      yield* watchOpenCodeCredentialChanges({
+        environment: processEnv,
+        onChange: Effect.gen(function* () {
+          yield* Effect.all(
+            [openCode2Server.invalidate, serverOwner.invalidate],
+            { concurrency: "unbounded", discard: true },
+          );
+          yield* snapshot.refresh.pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning(
+                    "Failed to refresh OpenCode after a credential change.",
+                    { cause: Cause.pretty(cause) },
+                  ),
+            ),
+          );
+        }),
+      });
+    }
 
     return {
       instanceId,

@@ -25,6 +25,8 @@ export class OpenCodeServerOwner extends Context.Service<
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
     /** Stops a server no one is borrowing now instead of waiting out its idle TTL. */
     readonly closeIdle: Effect.Effect<void>;
+    /** Stops the current server even while borrowed so the next use starts a fresh one. */
+    readonly invalidate: Effect.Effect<void>;
   }
 >()("@t3tools/provider-opencode/server/OpenCodeServerOwner") {}
 
@@ -64,6 +66,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     const scope = state.serverScope;
     state.server = null;
     state.serverScope = null;
+    state.borrowers = 0;
     if (scope !== null) {
       yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
     }
@@ -177,8 +180,16 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     }),
   );
 
+  const invalidate = mutex.withPermit(
+    Effect.gen(function* () {
+      yield* cancelIdleClose();
+      yield* closeServer();
+    }),
+  );
+
   return OpenCodeServerOwner.of({
     closeIdle,
+    invalidate,
     withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (use) {
       return Effect.uninterruptibleMask((restore) =>
         restore(acquireServer).pipe(

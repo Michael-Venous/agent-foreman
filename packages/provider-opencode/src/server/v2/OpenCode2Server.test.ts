@@ -148,7 +148,14 @@ describe("OpenCode2Server spawned server", () => {
       assert.strictEqual(second.client, first.client);
       if (first.processExit === undefined)
         return yield* Effect.die("Missing owned process lifetime");
-      return first.processExit;
+      yield* server.invalidate;
+      yield* first.processExit;
+      const third = yield* server.withConnection((connection) => Effect.succeed(connection));
+      assert.notStrictEqual(third.client, first.client);
+      assert.strictEqual(third.external, false);
+      if (third.processExit === undefined)
+        return yield* Effect.die("Missing restarted process lifetime");
+      return third.processExit;
     }).pipe(
       Effect.scoped,
       Effect.flatten,
