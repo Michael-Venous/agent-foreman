@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A text-only ACP endpoint for T4. Never load cwd files, tools, or application prompts.
+// A text-only ACP endpoint for Agent Foreman. Never load cwd files, tools, or application prompts.
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
@@ -23,7 +23,7 @@ export function bareRequest(history, model, prompt) {
   if (!catalog.some((m) => m.modelId === model)) throw Error("Unknown Qwen model.");
   if (prompt.length !== 1 || prompt[0].type !== "text")
     throw Error("Bare Qwen requires one text message.");
-  // Only the bare adapter emits this envelope. Fail closed with older T4 builds.
+  // Only the bare adapter emits this envelope. Fail closed with older Agent Foreman builds.
   const input = JSON.parse(prompt[0].text);
   if (input.kind !== "t4-bare-user" || typeof input.text !== "string" || !input.text.trim())
     throw Error("Expected bare user input.");

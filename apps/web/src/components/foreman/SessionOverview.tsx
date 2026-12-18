@@ -449,8 +449,8 @@ export function SessionOverview({
                   {b.mode === "bare"
                     ? "Only this local conversation. No hub, tools or handoff."
                     : b.mode === "lean"
-                      ? "Native provider and project instructions. T4 tools are off."
-                      : "Project and personal instructions, T4 tools and shared resources. Hub files are read as needed."}
+                      ? "Native provider and project instructions. Agent Foreman tools are off."
+                      : "Project and personal instructions, Agent Foreman tools and shared resources. Hub files are read as needed."}
                 </p>
                 {b.handoff && <p className="my-2">This run includes a provider handoff.</p>}
                 {b.mode === "personal" && <p className="my-2">Hub entry · ~/Assistant/INDEX.md</p>}

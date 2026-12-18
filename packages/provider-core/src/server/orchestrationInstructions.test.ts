@@ -11,8 +11,8 @@ import {
 
 describe("T3 device instructions", () => {
   it.each([
-    ["device", "## T4 devices"],
-    ["browser", "## T4 browser"],
+    ["device", "## Agent Foreman devices"],
+    ["browser", "## Agent Foreman browser"],
   ] as const)(
     "reach OpenCode and Cursor only when the session holds %s access",
     (tool, heading) => {
@@ -97,7 +97,7 @@ describe("T3 device instructions", () => {
         state: next,
         previousState: state,
       });
-      assert.equal(text.includes("## T4 browser"), hasBrowserTools);
+      assert.equal(text.includes("## Agent Foreman browser"), hasBrowserTools);
       assert.equal(
         t3AcpPromptWithInstructions({ prompt: "Again.", state: next, previousState: next }),
         "Again.",
@@ -108,7 +108,7 @@ describe("T3 device instructions", () => {
           state,
           previousState: { ...state, hasBrowserTools: true },
         }),
-        "## T4 browser",
+        "## Agent Foreman browser",
       );
     }
     assert.include(withDevices, T3_CODE_DEVICE_TOOL_INSTRUCTIONS);
@@ -118,7 +118,7 @@ describe("T3 device instructions", () => {
     );
     assert.notInclude(
       t3AcpPromptWithInstructions({ prompt: "Hi.", state }),
-      "## T4 devices",
+      "## Agent Foreman devices",
     );
     const withProxy = t3AcpPromptWithInstructions({
       prompt: "Render a chart.",

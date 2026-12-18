@@ -89,7 +89,7 @@ const make = Effect.gen(function* () {
       ? Effect.fail(
           failure(
             "thread_credential_required",
-            "Worktree handoff and status act as the calling Foreman thread, so they need an agent running inside T4.",
+            "Worktree handoff and status act as the calling Foreman thread, so they need an agent running inside Agent Foreman.",
           ),
         )
       : Effect.succeed(scope as McpThreadInvocationScope);

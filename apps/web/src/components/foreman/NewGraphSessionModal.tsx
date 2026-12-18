@@ -460,7 +460,7 @@ export function NewGraphSessionModal({
           targetEnvironmentId===primaryEnvironmentId && <label className="flex items-center justify-between gap-2 text-xs">
             <span>Context</span>
             <select aria-label="Context" value={mode??(activeProvider?.instanceId==="opencode"?"lean":"personal")} onChange={e=>setMode(e.target.value==="lean"?"lean":"personal")} className="rounded-lg border border-border bg-background px-2 py-2">
-              <option value="personal">Personal · T4 tools</option><option value="lean">Lean · Provider only</option>
+              <option value="personal">Personal · Agent Foreman tools</option><option value="lean">Lean · Provider only</option>
             </select></label>}
         <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-muted-foreground">
           <input
