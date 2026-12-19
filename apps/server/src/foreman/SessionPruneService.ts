@@ -343,6 +343,282 @@ export function previewPruneSettled(
   }
 }
 
+
+export type OffGraphArchiveScope = "off_graph_all" | "off_graph_active";
+
+export interface OffGraphArchiveCandidate {
+  readonly threadId: string;
+  readonly title: string;
+  readonly providerInstanceId: string;
+  readonly updatedAt: string;
+  readonly onActiveGraph: boolean;
+  readonly onAnyGraph: boolean;
+  readonly workspaceNames: readonly string[];
+}
+
+export interface OffGraphArchivePreviewResponse {
+  readonly scope: OffGraphArchiveScope;
+  readonly workspaceId: string;
+  readonly counts: {
+    readonly offGraphAll: number;
+    readonly offGraphActive: number;
+  };
+  readonly candidates: readonly OffGraphArchiveCandidate[];
+}
+
+export interface OffGraphArchiveExecutionResponse {
+  readonly archivedThreads: readonly string[];
+  readonly skippedThreads: readonly { readonly threadId: string; readonly reason: string }[];
+  readonly errors: readonly string[];
+}
+
+function parseThreadPayload(payloadJson: string | null): {
+  readonly topLevel: boolean;
+  readonly pinnedAt: string | null;
+} {
+  if (!payloadJson) return { topLevel: true, pinnedAt: null };
+  try {
+    const parsed = JSON.parse(payloadJson) as {
+      pinnedAt?: string | null;
+      lineage?: {
+        parentThreadId?: string | null;
+        relationshipToParent?: string | null;
+        sideChat?: boolean;
+      } | null;
+    };
+    const lineage = parsed.lineage;
+    const topLevel =
+      lineage == null ||
+      (lineage.parentThreadId == null &&
+        lineage.relationshipToParent == null &&
+        lineage.sideChat !== true);
+    return {
+      topLevel,
+      pinnedAt: typeof parsed.pinnedAt === "string" ? parsed.pinnedAt : null,
+    };
+  } catch {
+    return { topLevel: true, pinnedAt: null };
+  }
+}
+
+export function previewArchiveOffGraph(
+  stateDir: string,
+  store: T3NodeGraphStore,
+  options?: {
+    readonly scope?: OffGraphArchiveScope | undefined;
+    readonly workspaceId?: string | null | undefined;
+  },
+): OffGraphArchivePreviewResponse {
+  const scope: OffGraphArchiveScope =
+    options?.scope === "off_graph_active" ? "off_graph_active" : "off_graph_all";
+  const membership = store.getGraphMembershipMap();
+  const targetWorkspaceId = options?.workspaceId || membership.activeWorkspaceId;
+  const stateDbPath = join(stateDir, "statev2.sqlite");
+  if (!existsSync(stateDbPath)) {
+    return {
+      scope,
+      workspaceId: targetWorkspaceId,
+      counts: { offGraphAll: 0, offGraphActive: 0 },
+      candidates: [],
+    };
+  }
+
+  const stateDb = new DatabaseSync(stateDbPath, { readOnly: true });
+  try {
+    const activeRunThreads = getActiveRunThreadIds(stateDb);
+    const rows = stateDb
+      .prepare(
+        `SELECT thread_id, title, provider_instance_id, updated_at, payload_json
+         FROM orchestration_v2_projection_threads
+         WHERE deleted_at IS NULL AND archived_at IS NULL
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{
+      thread_id: string;
+      title: string | null;
+      provider_instance_id: string | null;
+      updated_at: string;
+      payload_json: string | null;
+    }>;
+
+    let offGraphAll = 0;
+    let offGraphActive = 0;
+    const candidates: OffGraphArchiveCandidate[] = [];
+    for (const row of rows) {
+      if (activeRunThreads.has(row.thread_id)) continue;
+      const meta = parseThreadPayload(row.payload_json);
+      if (!meta.topLevel || meta.pinnedAt !== null) continue;
+      const wsSet = membership.workspacesByThreadId.get(row.thread_id);
+      const onAnyGraph = Boolean(wsSet && wsSet.size > 0);
+      const onActiveGraph = Boolean(wsSet && wsSet.has(targetWorkspaceId));
+      if (!onAnyGraph) offGraphAll += 1;
+      if (!onActiveGraph) offGraphActive += 1;
+      const matches = scope === "off_graph_all" ? !onAnyGraph : !onActiveGraph;
+      if (!matches) continue;
+      candidates.push({
+        threadId: row.thread_id,
+        title: row.title || row.thread_id.slice(0, 8),
+        providerInstanceId: row.provider_instance_id ?? "unknown",
+        updatedAt: row.updated_at,
+        onActiveGraph,
+        onAnyGraph,
+        workspaceNames: wsSet
+          ? [...wsSet].map((id) => membership.workspaceNameById.get(id) ?? id)
+          : [],
+      });
+    }
+    return {
+      scope,
+      workspaceId: targetWorkspaceId,
+      counts: { offGraphAll, offGraphActive },
+      candidates,
+    };
+  } finally {
+    stateDb.close();
+  }
+}
+
+export const archiveOffGraphThreads = Effect.fn("foreman.archiveOffGraphThreads")(function* (input: {
+  readonly stateDir: string;
+  readonly orchestrator: OrchestratorV2Shape;
+  readonly threadIds: readonly string[];
+}) {
+  const cleanIds = [
+    ...new Set(input.threadIds.filter((id) => typeof id === "string" && id.trim().length > 0)),
+  ];
+  const archivedThreads: string[] = [];
+  const skippedThreads: Array<{ readonly threadId: string; readonly reason: string }> = [];
+  const errors: string[] = [];
+  if (cleanIds.length === 0) return { archivedThreads, skippedThreads, errors };
+
+  const stateDbPath = join(input.stateDir, "statev2.sqlite");
+  let activeRunThreads = new Set<string>();
+  const rows = new Map<
+    string,
+    { readonly archivedAt: string | null; readonly deletedAt: string | null; readonly payloadJson: string | null }
+  >();
+  if (existsSync(stateDbPath)) {
+    const stateDb = new DatabaseSync(stateDbPath, { readOnly: true });
+    try {
+      activeRunThreads = getActiveRunThreadIds(stateDb);
+      const stmt = stateDb.prepare(
+        `SELECT archived_at, deleted_at, payload_json
+         FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
+      );
+      for (const threadId of cleanIds) {
+        const row = stmt.get(threadId) as
+          | { archived_at: string | null; deleted_at: string | null; payload_json: string | null }
+          | undefined;
+        if (row !== undefined) {
+          rows.set(threadId, {
+            archivedAt: row.archived_at,
+            deletedAt: row.deleted_at,
+            payloadJson: row.payload_json,
+          });
+        }
+      }
+    } finally {
+      stateDb.close();
+    }
+  }
+
+  for (const threadId of cleanIds) {
+    const row = rows.get(threadId);
+    if (row === undefined) {
+      skippedThreads.push({ threadId, reason: "Thread not found" });
+      continue;
+    }
+    if (row.deletedAt !== null) {
+      skippedThreads.push({ threadId, reason: "Thread is deleted" });
+      continue;
+    }
+    if (row.archivedAt !== null) {
+      skippedThreads.push({ threadId, reason: "Already archived" });
+      continue;
+    }
+    if (activeRunThreads.has(threadId)) {
+      skippedThreads.push({ threadId, reason: "Session is currently running or queued" });
+      continue;
+    }
+    const meta = parseThreadPayload(row.payloadJson);
+    if (!meta.topLevel) {
+      skippedThreads.push({ threadId, reason: "Not a top-level session" });
+      continue;
+    }
+    if (meta.pinnedAt !== null) {
+      skippedThreads.push({ threadId, reason: "Thread is pinned" });
+      continue;
+    }
+    const result = yield* input.orchestrator
+      .dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make(`foreman-archive-off-graph:${randomUUID()}`),
+        threadId: ThreadId.make(threadId),
+      })
+      .pipe(
+        Effect.as({ ok: true as const }),
+        Effect.catch((err) =>
+          Effect.succeed({
+            ok: false as const,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        ),
+      );
+    if (result.ok) archivedThreads.push(threadId);
+    else {
+      skippedThreads.push({ threadId, reason: result.error });
+      errors.push(`Archive ${threadId}: ${result.error}`);
+    }
+  }
+
+  return { archivedThreads, skippedThreads, errors };
+});
+
+/** Archived threads ordered descendants-first, so a parent deletion never races a child row. */
+export function listArchivedThreadIds(stateDir: string): readonly string[] {
+  const stateDbPath = join(stateDir, "statev2.sqlite");
+  if (!existsSync(stateDbPath)) return [];
+  const stateDb = new DatabaseSync(stateDbPath, { readOnly: true });
+  try {
+    const rows = stateDb
+      .prepare(
+        `SELECT thread_id, payload_json FROM orchestration_v2_projection_threads
+         WHERE deleted_at IS NULL AND archived_at IS NOT NULL
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{ thread_id: string; payload_json: string | null }>;
+    const archived = new Set(rows.map((row) => row.thread_id));
+    const depthOf = new Map<string, number>();
+    const parentOf = new Map<string, string | null>();
+    for (const row of rows) {
+      let parent: string | null = null;
+      if (row.payload_json) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as {
+            lineage?: { parentThreadId?: string | null } | null;
+          };
+          parent = parsed.lineage?.parentThreadId ?? null;
+        } catch {}
+      }
+      parentOf.set(row.thread_id, parent);
+    }
+    const depth = (id: string): number => {
+      const cached = depthOf.get(id);
+      if (cached !== undefined) return cached;
+      const parent = parentOf.get(id);
+      const value = parent !== null && archived.has(parent) ? depth(parent) + 1 : 0;
+      depthOf.set(id, value);
+      return value;
+    };
+    return rows
+      .map((row) => ({ id: row.thread_id, depth: depth(row.thread_id) }))
+      .toSorted((left, right) => right.depth - left.depth)
+      .map((row) => row.id);
+  } finally {
+    stateDb.close();
+  }
+}
+
 function removePathSafe(targetPath: string): boolean {
   try {
     if (!existsSync(targetPath)) return false;

@@ -322,6 +322,34 @@ export const nodeGraphApi = {
       },
     );
   },
+  previewArchiveOffGraph(options: {
+    readonly scope?: OffGraphArchiveScope | undefined;
+    readonly workspaceId?: string | null | undefined;
+  }) {
+    const params = new URLSearchParams();
+    if (options.scope) params.set("scope", options.scope);
+    if (options.workspaceId) params.set("workspaceId", options.workspaceId);
+    const qs = params.toString();
+    return requestJson<OffGraphArchivePreviewResponse>(
+      `/api/foreman/archive-off-graph/preview${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+    );
+  },
+  archiveOffGraph(input: { readonly threadIds: readonly string[] }) {
+    return requestJson<OffGraphArchiveExecutionResponse>("/api/foreman/archive-off-graph", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+  clearArchived(input: { readonly deleteProviderHistory?: boolean } = {}) {
+    return requestJson<PruneExecutionResponse & { readonly snapshot: NodeGraphSnapshot }>(
+      "/api/foreman/archived/clear",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  },
 };
 
 export type PruneScope = "off_graph_all" | "off_graph_active" | "on_graph";
@@ -362,5 +390,33 @@ export interface PruneExecutionResponse {
   readonly providerFilesDeleted: number;
   readonly providerDbRowsDeleted: number;
   readonly attachmentFilesDeleted: number;
+  readonly errors: readonly string[];
+}
+
+export type OffGraphArchiveScope = "off_graph_all" | "off_graph_active";
+
+export interface OffGraphArchiveCandidate {
+  readonly threadId: string;
+  readonly title: string;
+  readonly providerInstanceId: string;
+  readonly updatedAt: string;
+  readonly onActiveGraph: boolean;
+  readonly onAnyGraph: boolean;
+  readonly workspaceNames: readonly string[];
+}
+
+export interface OffGraphArchivePreviewResponse {
+  readonly scope: OffGraphArchiveScope;
+  readonly workspaceId: string;
+  readonly counts: {
+    readonly offGraphAll: number;
+    readonly offGraphActive: number;
+  };
+  readonly candidates: readonly OffGraphArchiveCandidate[];
+}
+
+export interface OffGraphArchiveExecutionResponse {
+  readonly archivedThreads: readonly string[];
+  readonly skippedThreads: readonly { readonly threadId: string; readonly reason: string }[];
   readonly errors: readonly string[];
 }

@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ArchiveIcon,
   ChevronDownIcon,
   CopyIcon,
   DownloadIcon,
@@ -79,6 +80,8 @@ import {
   type NodeGraphSnapshot,
   type NodeJunction,
   type NodeLegacyMeta,
+  type OffGraphArchivePreviewResponse,
+  type OffGraphArchiveScope,
   type PrunePreviewResponse,
   type PruneScope,
 } from "./nodeGraphApi";
@@ -540,6 +543,16 @@ export function NodeGraphPage() {
   const [pruneBusy, setPruneBusy] = useState(false);
   const [pruneSelectedIds, setPruneSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pruneDeleteProviderHistory, setPruneDeleteProviderHistory] = useState(true);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveScope, setArchiveScope] = useState<OffGraphArchiveScope>("off_graph_all");
+  const [archivePreview, setArchivePreview] = useState<OffGraphArchivePreviewResponse | null>(
+    null,
+  );
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveSelectedIds, setArchiveSelectedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
   const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
@@ -1140,6 +1153,58 @@ export function NodeGraphPage() {
     setGridMenuOpen(false);
     void loadPrunePreview(pruneScope, selectedWorkspaceId);
   }, [loadPrunePreview, pruneScope, selectedWorkspaceId]);
+
+  const loadArchivePreview = useCallback(
+    async (scope: OffGraphArchiveScope, wsId?: string | null) => {
+      setArchiveLoading(true);
+      try {
+        const preview = await nodeGraphApi.previewArchiveOffGraph({
+          scope,
+          workspaceId: wsId ?? selectedWorkspaceId,
+        });
+        setArchivePreview(preview);
+        setArchiveSelectedIds(new Set(preview.candidates.map((candidate) => candidate.threadId)));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setArchiveLoading(false);
+      }
+    },
+    [selectedWorkspaceId],
+  );
+
+  const openArchiveDialog = useCallback(() => {
+    setArchiveOpen(true);
+    setAddPanelOpen(false);
+    setContextMenu(null);
+    setGridMenuOpen(false);
+    void loadArchivePreview(archiveScope, selectedWorkspaceId);
+  }, [archiveScope, loadArchivePreview, selectedWorkspaceId]);
+
+  const handleRunArchive = async () => {
+    const ids = [...archiveSelectedIds];
+    if (ids.length === 0) return;
+    setArchiveBusy(true);
+    try {
+      const res = await nodeGraphApi.archiveOffGraph({ threadIds: ids });
+      const summaryParts = [
+        `Archived ${res.archivedThreads.length} off-graph session${res.archivedThreads.length === 1 ? "" : "s"}`,
+      ];
+      if (res.skippedThreads.length > 0) {
+        summaryParts.push(`skipped ${res.skippedThreads.length}`);
+      }
+      setStatusNotice(summaryParts.join(" · "));
+      window.setTimeout(() => setStatusNotice(null), 6000);
+      if (res.errors.length > 0) {
+        setError(res.errors.slice(0, 3).join("; "));
+      }
+      await loadArchivePreview(archiveScope, selectedWorkspaceId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
 
   const handleRunPrune = async () => {
     const ids = [...pruneSelectedIds];
@@ -2902,6 +2967,16 @@ export function NodeGraphPage() {
 
             <button
               type="button"
+              onClick={openArchiveDialog}
+              title="Archive sessions not on the Node Graph"
+              aria-label="Archive off-graph sessions"
+              className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
+            >
+              <ArchiveIcon className="size-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={openPruneDialog}
               title="Prune settled sessions (cleans T3 Code + provider chats)"
               aria-label="Prune settled sessions"
@@ -4211,6 +4286,191 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
+        {/* Archive Off-Graph Sessions Modal */}
+        {archiveOpen ? (
+          <div
+            data-graph-ui
+            onClick={() => {
+              if (!archiveBusy) setArchiveOpen(false);
+            }}
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[min(85vh,640px)] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Archive Off-Graph Sessions</h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Archive active top-level sessions that are not on the Node Graph. Running,
+                    queued, pinned, side-chat and subagent sessions stay active.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={archiveBusy}
+                  onClick={() => setArchiveOpen(false)}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent"
+                >
+                  <XIcon className="size-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 border-b border-border/70 px-4 py-2.5 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      [
+                        "off_graph_all",
+                        `Off all graphs (${archivePreview?.counts.offGraphAll ?? "…"})`,
+                      ],
+                      [
+                        "off_graph_active",
+                        `Off this workspace (${archivePreview?.counts.offGraphActive ?? "…"})`,
+                      ],
+                    ] as const
+                  ).map(([scopeKey, label]) => (
+                    <button
+                      key={scopeKey}
+                      type="button"
+                      disabled={archiveBusy}
+                      onClick={() => {
+                        setArchiveScope(scopeKey);
+                        void loadArchivePreview(scopeKey, selectedWorkspaceId);
+                      }}
+                      className={cn(
+                        "rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                        archiveScope === scopeKey
+                          ? "border-primary bg-primary/15 text-foreground"
+                          : "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>
+                    {archiveSelectedIds.size} of {archivePreview?.candidates.length ?? 0} selected
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={archiveBusy || !archivePreview?.candidates.length}
+                      onClick={() =>
+                        setArchiveSelectedIds(
+                          new Set((archivePreview?.candidates ?? []).map((c) => c.threadId)),
+                        )
+                      }
+                      className="underline hover:text-foreground disabled:opacity-40"
+                    >
+                      Select all
+                    </button>
+                    <button
+                      type="button"
+                      disabled={archiveBusy || archiveSelectedIds.size === 0}
+                      onClick={() => setArchiveSelectedIds(new Set())}
+                      className="underline hover:text-foreground disabled:opacity-40"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                {archiveLoading ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    Scanning active sessions…
+                  </div>
+                ) : !archivePreview || archivePreview.candidates.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    No active sessions match this filter.
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {archivePreview.candidates.map((cand) => {
+                      const checked = archiveSelectedIds.has(cand.threadId);
+                      const badge = providerBadge(cand.providerInstanceId);
+                      const rel = formatCompactRelativeTime(cand.updatedAt);
+                      return (
+                        <label
+                          key={cand.threadId}
+                          className={cn(
+                            "flex cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs transition-colors",
+                            checked
+                              ? "border-amber-500/40 bg-amber-500/5"
+                              : "border-border/50 bg-muted/20 hover:bg-muted/40",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={archiveBusy}
+                            onChange={(e) => {
+                              setArchiveSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(cand.threadId);
+                                else next.delete(cand.threadId);
+                                return next;
+                              });
+                            }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-foreground">{cand.title}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                              {rel ? <span>updated {rel} ago</span> : null}
+                              {cand.workspaceNames.length > 0 ? (
+                                <span className="text-amber-400">
+                                  · on {cand.workspaceNames.join(", ")}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <span
+                            className={cn(
+                              "shrink-0 rounded border px-1.5 py-0.5 text-[10px]",
+                              badge.className,
+                            )}
+                          >
+                            {badge.label}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-3">
+                <button
+                  type="button"
+                  disabled={archiveBusy}
+                  onClick={() => setArchiveOpen(false)}
+                  className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={archiveBusy || archiveSelectedIds.size === 0}
+                  onClick={() => void handleRunArchive()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-40"
+                >
+                  <ArchiveIcon className="size-3.5" />
+                  <span>
+                    {archiveBusy
+                      ? "Archiving…"
+                      : `Archive ${archiveSelectedIds.size} session${archiveSelectedIds.size === 1 ? "" : "s"}`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {/* Prune Settled Sessions Modal */}
         {pruneOpen ? (
           <div
@@ -4524,6 +4784,14 @@ export function NodeGraphPage() {
               className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
             >
               <Redo2Icon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={openArchiveDialog}
+              aria-label="Archive off-graph sessions"
+              className="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <ArchiveIcon className="size-4" />
             </button>
             <button
               type="button"

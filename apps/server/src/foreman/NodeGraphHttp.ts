@@ -16,8 +16,12 @@ import {
   type NodeJunction,
 } from "./NodeGraphStore.ts";
 import {
+  archiveOffGraphThreads,
+  listArchivedThreadIds,
+  previewArchiveOffGraph,
   previewPruneSettled,
   pruneSettledThreads,
+  type OffGraphArchiveScope,
   type PruneScope,
 } from "./SessionPruneService.ts";
 
@@ -381,6 +385,72 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
     "POST",
     "/api/foreman/scheduled-sends/cancel",
     handleRoute((store, body) => store.cancelScheduledSend(String(body.id ?? ""))),
+  ),
+  // Bulk archive active top-level sessions that are not on the Node Graph
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/archive-off-graph/preview",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationReadScope))
+        return jsonOk({ error: "Read access required" }, 403);
+      const config = yield* ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://127.0.0.1");
+      const scope: OffGraphArchiveScope =
+        url.searchParams.get("scope") === "off_graph_active"
+          ? "off_graph_active"
+          : "off_graph_all";
+      const workspaceId = url.searchParams.get("workspaceId");
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      return jsonOk(
+        previewArchiveOffGraph(config.stateDir, store, { scope, workspaceId }),
+      );
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/archive-off-graph",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationOperateScope))
+        return jsonOk({ error: "Write access required" }, 403);
+      const config = yield* ServerConfig;
+      const orchestrator = yield* OrchestratorV2;
+      const body = yield* readJsonBody();
+      const threadIds = Array.isArray(body.threadIds)
+        ? body.threadIds.filter((id): id is string => typeof id === "string")
+        : [];
+      const result = yield* archiveOffGraphThreads({
+        stateDir: config.stateDir,
+        orchestrator,
+        threadIds,
+      });
+      return jsonOk(result);
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/archived/clear",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationOperateScope))
+        return jsonOk({ error: "Write access required" }, 403);
+      const config = yield* ServerConfig;
+      const orchestrator = yield* OrchestratorV2;
+      const body = yield* readJsonBody();
+      const deleteProviderHistory = body.deleteProviderHistory === true;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const threadIds = listArchivedThreadIds(config.stateDir);
+      const result = yield* pruneSettledThreads({
+        stateDir: config.stateDir,
+        store,
+        orchestrator,
+        threadIds,
+        deleteProviderHistory,
+      });
+      return jsonOk({ ...result, snapshot: store.getSnapshot() });
+    }).pipe(Effect.catch(handleError)),
   ),
   // Settled session pruning (T3 Code + native provider chat cleanup)
   HttpRouter.add(

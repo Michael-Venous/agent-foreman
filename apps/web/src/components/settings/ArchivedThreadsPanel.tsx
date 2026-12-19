@@ -16,6 +16,8 @@ import {
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
+import { nodeGraphApi } from "../foreman/nodeGraphApi";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
@@ -92,12 +94,22 @@ export function ArchivedThreadsPanel() {
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
   const pendingActionsRef = useRef(new Set<string>());
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkDeleteProviderHistory, setBulkDeleteProviderHistory] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const {
     snapshots: archivedSnapshots,
     error: archiveError,
     isLoading: isLoadingArchive,
     refresh: refreshArchivedThreads,
   } = useArchivedThreadSnapshots(scope.environmentIds);
+  const localArchivedCount = archivedSnapshots
+    .filter(
+      (entry) =>
+        primaryEnvironmentId === null || entry.environmentId === primaryEnvironmentId,
+    )
+    .reduce((count, entry) => count + entry.snapshot.threads.length, 0);
 
   const { groups: archivedGroups, hasMultipleEnvironments } = (() => {
     const selectedProjectKeys =
@@ -238,6 +250,46 @@ export function ArchivedThreadsPanel() {
     );
   };
 
+  const handleClearArchived = async () => {
+    setBulkBusy(true);
+    try {
+      const result = await nodeGraphApi.clearArchived({
+        deleteProviderHistory: bulkDeleteProviderHistory,
+      });
+      refreshArchivedThreads();
+      setBulkOpen(false);
+      const details = [
+        `Deleted ${result.deletedThreads.length} T3 Code thread${result.deletedThreads.length === 1 ? "" : "s"}.`,
+        bulkDeleteProviderHistory
+          ? `Removed ${result.providerFilesDeleted} provider file${result.providerFilesDeleted === 1 ? "" : "s"} and ${result.providerDbRowsDeleted} provider DB row${result.providerDbRowsDeleted === 1 ? "" : "s"}.`
+          : "Native provider histories were kept.",
+      ];
+      if (result.skippedThreads.length > 0) {
+        details.push(`Skipped ${result.skippedThreads.length}.`);
+      }
+      toastManager.add({
+        type: result.errors.length > 0 ? "warning" : "success",
+        title: result.deletedThreads.length > 0 ? gt`Archived threads cleared` : gt`No archived threads deleted`,
+        description: details.join(" "),
+      });
+      if (result.errors.length > 0) {
+        toastManager.add({
+          type: "error",
+          title: gt`Some archived threads could not be cleared`,
+          description: result.errors.slice(0, 3).join("; "),
+        });
+      }
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to clear archived threads`,
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const handleContextMenu = async (
     thread: ArchivedThread,
     position: { x: number; y: number },
@@ -319,6 +371,83 @@ export function ArchivedThreadsPanel() {
 
   return (
     <SettingsPageContainer>
+      {localArchivedCount > 0 ? (
+        <SettingsSection
+          id={archivedGroups.length === 0 ? searchableSetting("archive").id : undefined}
+          title={gt`Manage archive`}
+        >
+          <SettingsRow
+            title={
+              <span className="inline-flex items-center gap-2">
+                <ArchiveIcon className="size-3.5 text-muted-foreground" />
+                {gt`Clear all archived`} ({localArchivedCount})
+              </span>
+            }
+            description={
+              hasMultipleEnvironments
+                ? gt`Removes every archived thread on this machine from T3 Code. Use each row to delete threads on other machines.`
+                : gt`Removes archived threads from T3 Code. Native provider sessions are kept unless you choose to delete them too.`
+            }
+            control={
+              <Button
+                type="button"
+                variant="destructive-outline"
+                size="sm"
+                disabled={bulkBusy}
+                onClick={() => setBulkOpen((open) => !open)}
+              >
+                <Trash2Icon className="size-3.5" />
+                {bulkOpen ? gt`Cancel` : gt`Clear all`}
+              </Button>
+            }
+          />
+          {bulkOpen ? (
+            <div className="mx-3 mb-3 space-y-2 rounded-lg border border-red-500/35 bg-red-500/5 p-3 text-xs">
+              <p className="text-muted-foreground">
+                {gt`This deletes the T3 Code thread state, attachments and Node Graph entries for every archived thread. This cannot be undone.`}
+              </p>
+              <label className="flex cursor-pointer items-start gap-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={bulkDeleteProviderHistory}
+                  disabled={bulkBusy}
+                  onChange={(event) => setBulkDeleteProviderHistory(event.target.checked)}
+                />
+                <span>
+                  {gt`Also delete native provider sessions (Claude Code, Codex, Antigravity, OpenCode)`}
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    {gt`Leave unchecked to keep provider chat history. Checked permanently removes the matching native session files and database rows.`}
+                  </span>
+                </span>
+              </label>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={bulkBusy}
+                  onClick={() => setBulkOpen(false)}
+                >
+                  {gt`Cancel`}
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={bulkBusy}
+                  onClick={() => void handleClearArchived()}
+                >
+                  <Trash2Icon className="size-3.5" />
+                  {bulkBusy
+                    ? gt`Clearing…`
+                    : gt`Delete ${localArchivedCount} archived`}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </SettingsSection>
+      ) : null}
       {archivedGroups.length === 0 ? (
         <SettingsSection
           id={isLoadingArchive ? undefined : searchableSetting("archive").id}
@@ -350,7 +479,7 @@ export function ArchivedThreadsPanel() {
         archivedGroups.map(({ key, project, title, firstRow, threads: projectThreads }, index) => (
           <SettingsSection
             key={key}
-            id={index === 0 ? searchableSetting("archive").id : undefined}
+            id={index === 0 && localArchivedCount === 0 ? searchableSetting("archive").id : undefined}
             title={title}
             icon={<ProjectFavicon project={project} />}
           >

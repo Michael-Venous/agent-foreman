@@ -1486,7 +1486,7 @@ export class T3NodeGraphStore {
     readonly workspaceNameById: ReadonlyMap<string, string>;
     readonly workspacesByThreadId: ReadonlyMap<string, ReadonlySet<string>>;
   } {
-    const activeWorkspaceId = this.getActiveWorkspaceId();
+    const activeWorkspaceId = this.ensureDefaultWorkspace();
     const workspaces = this.db
       .prepare("SELECT id, name FROM node_workspaces")
       .all() as Array<{ id: string; name: string }>;
