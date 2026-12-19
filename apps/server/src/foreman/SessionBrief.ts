@@ -174,6 +174,18 @@ type Device = {
   utilization_pct?: string;
   processes?: { process: string }[];
 };
+export type PublicJob = ReturnType<typeof publicJob>;
+export type LocalDeviceStatus = {
+  id: string;
+  personal: number | null;
+  temperature: number | null;
+  holder: PublicJob | null;
+  waiting: PublicJob[];
+  used: number;
+  total: number;
+  utilization: number | null;
+  busy: boolean;
+};
 function publicJob(job: Job) {
   return {
     lease:
@@ -239,6 +251,9 @@ function cached<T>(load: () => Promise<T>, ttl: number) {
 }
 const local = cached(localDevices, 4000);
 const render = cached(renderDevice, 30000);
+export async function localResourceStatus(): Promise<LocalDeviceStatus[] | null> {
+  return local().catch(() => null);
+}
 export async function resourceStatus() {
   const [devices, remote] = await Promise.all([
     local().catch(() => null),

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { devices, isHardwarePolicy } from "./HardwarePolicy.ts";
+import { readYieldRecord, yieldMetaKey } from "./HardwareYieldService.ts";
 import {
   currentHolder,
   monitorSystems,
@@ -230,12 +231,18 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       return jsonOk({
         ...status,
         devices:
-          status.devices?.map((d) => ({
-            ...d,
-            stopDelivery: d.holder?.lease
-              ? store.getMeta("hardware-stop:" + d.id + ":" + d.holder.lease)
-              : null,
-          })) ?? null,
+          status.devices?.map((d) => {
+            const yieldRecord = d.holder?.lease
+              ? readYieldRecord(store.getMeta(yieldMetaKey(d.id, d.holder.lease)))
+              : null;
+            return {
+              ...d,
+              stopDelivery: d.holder?.lease
+                ? store.getMeta("hardware-stop:" + d.id + ":" + d.holder.lease)
+                : null,
+              yieldRequest: yieldRecord?.status === "sent" ? yieldRecord : null,
+            };
+          }) ?? null,
       });
     }).pipe(Effect.catch(handleError)),
   ),

@@ -32,6 +32,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { dispatchPriorityYields } from "./HardwareYieldService.ts";
 import {
   getNodeGraphStoreForStateDir,
   type HapiImportResult,
@@ -637,9 +638,25 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  yield* Effect.forever(Effect.sleep("5 seconds").pipe(Effect.andThen(dispatchDueScheduledSends)), {
-    disableYield: true,
-  }).pipe(Effect.forkScoped);
+  const dispatchHardwareYields = dispatchPriorityYields({
+    store,
+    orchestrator,
+    threadManagement,
+  }).pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("foreman.hardwareYield.tickFailed", { cause }),
+    ),
+  );
+
+  yield* Effect.forever(
+    Effect.sleep("5 seconds").pipe(
+      Effect.andThen(dispatchDueScheduledSends),
+      Effect.andThen(dispatchHardwareYields),
+    ),
+    {
+      disableYield: true,
+    },
+  ).pipe(Effect.forkScoped);
 
   return HapiMigrationService.of({ migrateFromHapi });
 });

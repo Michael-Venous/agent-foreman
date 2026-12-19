@@ -52,6 +52,13 @@ type Job = {
 export type Device = {
   personal?: number | null;
   stopDelivery?: string | null;
+  yieldRequest?: {
+    level: number;
+    waiterSession?: string;
+    waiterTask?: string;
+    delivery?: string | null;
+    sentAt?: number;
+  } | null;
   temperature?: number | null;
   id: string;
   holder: Job | null;

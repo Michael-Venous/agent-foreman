@@ -153,6 +153,12 @@ function DeviceRow({
           )}
         </div>
       )}
+      {device.yieldRequest && !sent && (
+        <div className="text-[11px] text-amber-500">
+          Yield requested for P{device.yieldRequest.level}
+          {device.yieldRequest.waiterSession ? " · " + device.yieldRequest.waiterSession : ""}
+        </div>
+      )}
       {device.waiting.length > 0 && (
         <details className="text-muted-foreground">
           <summary className="cursor-pointer">
