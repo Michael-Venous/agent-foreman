@@ -11,6 +11,7 @@ import {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useDelegatedUnderParent, useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import { SessionHardware, deviceNames as names, type HardwarePolicy } from "./HardwarePolicy";
 import { requestJson } from "./nodeGraphApi";
 import { activity, groups, listedSessions, type Group } from "./sessionActivity";
 
@@ -28,6 +29,7 @@ type Brief = {
   mode: "personal" | "lean" | "bare";
   started: boolean;
   home: string;
+  hardware: HardwarePolicy;
   steps: { text: string; status: string }[];
   notes: string[];
 };
@@ -37,6 +39,14 @@ type Job = {
   task: string;
   eta: number | null;
   borrowed: boolean;
+  priority?: number;
+  profile?: boolean;
+  position?: number;
+  duration?: number;
+  waitSeconds?: number | null;
+  queued?: number;
+  root?: string;
+  job?: string;
 };
 type Device = {
   id: string;
@@ -48,14 +58,6 @@ type Device = {
   busy?: boolean;
 };
 type Resources = { devices: Device[] | null; remote: Device | null };
-const names: Record<string, string> = {
-  "3090": "3090 Ti",
-  "4060": "4060 Ti",
-  "3080": "3080 Ti",
-  "7600": "RX 7600",
-  mac: "Mac mini",
-  laptop: "Laptop",
-};
 const colors: Record<Group, string> = {
   "Needs you": "text-amber-400",
   Review: "text-sky-400",
@@ -63,7 +65,10 @@ const colors: Record<Group, string> = {
   Waiting: "text-orange-400",
   Idle: "text-muted-foreground",
 };
-export function saveBrief(id: string, patch: { mode?: string; objective?: string; home?: string }) {
+export function saveBrief(
+  id: string,
+  patch: { mode?: string; objective?: string; home?: string; hardware?: HardwarePolicy },
+) {
   return requestJson("/api/foreman/brief", {
     method: "POST",
     body: JSON.stringify({ id, ...patch }),
@@ -137,7 +142,17 @@ function Hardware({
     [
       j.session,
       j.task,
+      j.priority ? "P" + j.priority : "",
+      j.profile ? "profiling" : "",
       j.borrowed ? "borrowed" : "",
+      j.waitSeconds != null
+        ? j.waitSeconds < 60
+          ? "under 1m est."
+          : "~" + Math.ceil(j.waitSeconds / 60) + "m wait"
+        : j.queued
+          ? "waiting " + elapsed(Date.now() - j.queued)
+          : "",
+      j.queued && j.duration ? Math.ceil(j.duration / 60) + "m job" : "",
       j.eta ? (j.eta < Date.now() ? "over ETA" : "~" + elapsed(j.eta - Date.now()) + " left") : "",
     ]
       .filter(Boolean)
@@ -172,7 +187,7 @@ function Hardware({
               onClick={() => onInspect(j.contact)}
               className="mt-1 block break-words text-left text-muted-foreground enabled:hover:text-primary"
             >
-              {j === d.holder ? "" : "Queued · "}
+              {j === d.holder ? "" : j.position ? "#" + j.position + " · " : "Queued · "}
               {job(j)}
             </button>
           ))}
@@ -269,6 +284,7 @@ export function SessionOverview({
       const seen = Math.max(seenAt(key), Date.parse(s.lastVisitedAt ?? "") || 0);
       const { group, label } = activity(s, seen);
       const owns = (j: Job | null) =>
+        j?.root === s.id ||
         j?.contact === s.id ||
         (!!j?.contact && all.some((c) => c.id === j.contact && c.lineage.rootThreadId === s.id));
       const held = devices.filter((d) => owns(d.holder));
@@ -465,24 +481,17 @@ export function SessionOverview({
                     <option value="lean">Lean</option>
                   </select>
                 )}
-                {b.mode === "personal" && (
-                  <label className="mt-2 flex items-center justify-between">
-                    Preferred device
-                    <select
-                      className="rounded border bg-background p-1"
-                      value={b.home}
-                      onChange={(e) => void save(s.id, { home: e.target.value })}
-                    >
-                      <option value="">Automatic</option>
-                      {["3090", "4060", "3080", "7600", "mac", "laptop"].map((n) => (
-                        <option key={n} value={n}>
-                          {names[n]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
               </details>
+            )}
+            {b?.mode === "personal" && (
+              <SessionHardware
+                value={{ hardware: b.hardware ?? {}, home: b.home }}
+                save={async (patch) => {
+                  await saveBrief(s.id, patch);
+                  setBriefs((prev) => ({ ...prev, [s.id]: { ...b, ...patch } }));
+                  refresh((v) => v + 1);
+                }}
+              />
             )}
             <button
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-2 text-xs font-medium text-primary-foreground"

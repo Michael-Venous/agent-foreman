@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
+import { readHardwarePolicy } from "./HardwarePolicy.ts";
 import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
 
 type Store = Pick<T3NodeGraphStore, "getMeta" | "setMeta" | "listScratchlist">;
@@ -17,7 +18,7 @@ export function sessionMode(
 ): SessionMode {
   if (provider === bareProvider) return "bare";
   const saved = store?.getMeta("context:" + id);
-  return saved === "lean" || (!saved && provider === "opencode") ? "lean" : "personal";
+  return saved === "lean" ? "lean" : "personal";
 }
 
 function excerpt(value: unknown, limit = 180) {
@@ -73,6 +74,7 @@ export function sessionBriefs(stateDir: string, store: Store, ids: string[]) {
           mode,
           handoff: mode !== "bare" && !!latest?.handoff,
           home: store.getMeta("home:" + id) ?? "",
+          hardware: readHardwarePolicy(store.getMeta("gpu-policy:" + id)),
           started: !!latest,
           objective: store.getMeta("objective:" + id) || update.objective || "",
           request: excerpt(request?.body),
@@ -101,16 +103,27 @@ export function sessionBriefs(stateDir: string, store: Store, ids: string[]) {
   }
 }
 
-export function resourceCommand(id: string, target = "any", task = "GPU job", eta = "10m") {
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+function quoteResourceArg(value: string) {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+export function resourceCommand(
+  id: string,
+  target = "any",
+  task = "GPU job",
+  eta = "10m",
+  profile = false,
+  background = false,
+) {
   return [
     "gpu",
-    "run",
+    background ? "submit" : "run",
     target,
+    ...(profile ? ["--profile"] : []),
     "--contact",
-    quote(id),
+    quoteResourceArg(id),
     "-l",
-    quote(excerpt(task, 100)),
+    quoteResourceArg(excerpt(task, 100)),
     "--eta",
     eta,
     "--",
@@ -139,6 +152,14 @@ type Job = {
   contact?: string;
   eta_at?: number;
   borrowed?: boolean;
+  root?: string;
+  level?: number;
+  position?: number;
+  profile?: boolean;
+  queued_at?: number;
+  duration_s?: number;
+  estimate_s?: number | null;
+  job?: string;
 };
 type Device = {
   holder?: Job;
@@ -152,9 +173,17 @@ function publicJob(job: Job) {
   return {
     task: excerpt(job.label, 100),
     session: excerpt(job.session, 80),
-    contact: excerpt(job.contact),
+    contact: excerpt(job.contact, 1024),
     eta: job.eta_at ? job.eta_at * 1000 : null,
     borrowed: !!job.borrowed,
+    root: excerpt(job.root, 1024),
+    priority: job.level ?? 0,
+    position: job.position,
+    profile: job.profile,
+    queued: job.queued_at ? job.queued_at * 1000 : null,
+    duration: job.duration_s,
+    waitSeconds: job.estimate_s,
+    job: job.job,
   };
 }
 async function localDevices() {
@@ -182,7 +211,9 @@ async function renderDevice() {
     : null;
   return {
     id: "3080",
-    holder: data?.owner ? publicJob({ session: data.owner, label: data.task }) : null,
+    holder: data?.owner
+      ? publicJob({ session: data.owner, label: data.task ?? "Render PC" })
+      : null,
     waiting: [],
   };
 }
@@ -219,6 +250,17 @@ export async function resourceStatus() {
 
 // @effect-diagnostics-next-line globalDate:off -- Match the wall clock used by the local lock metadata and SQLite timestamps.
 const wallTime = () => Date.now();
-export async function resourceReport() {
-  return JSON.stringify(await resourceStatus());
+export async function resourceReport(id: string) {
+  // OpenCode uses a shared server. Pass the invoking thread explicitly to the host scheduler.
+  const [status, policy] = await Promise.all([
+    resourceStatus(),
+    execute(join(homedir(), ".local/bin/gpu"), ["policy", "--contact", id], { timeout: 3000 })
+      .then(({ stdout }) => JSON.parse(stdout))
+      .catch(() => null),
+  ]);
+  return JSON.stringify({
+    policy,
+    configure: "gpu policy --contact " + quoteResourceArg(id),
+    ...status,
+  });
 }

@@ -42,8 +42,15 @@ const handlers = {
       const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_resources");
       const id = caller.thread.threadId;
       return {
-        status: yield* Effect.promise(resourceReport),
-        run: resourceCommand(id,input.target,input.task,input.eta),
+        status: yield* Effect.promise(() => resourceReport(id)),
+        run: resourceCommand(
+          id,
+          input.target,
+          input.task,
+          input.eta,
+          input.profile,
+          input.background,
+        ),
       };
     }),
   ),

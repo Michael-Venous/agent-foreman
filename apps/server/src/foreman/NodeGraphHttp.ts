@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { isHardwarePolicy } from "./HardwarePolicy.ts";
 import { resourceStatus, sessionBriefs } from "./SessionBrief.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
@@ -43,6 +44,8 @@ const readJsonBody = Effect.fn("foreman.nodeGraph.body")(function* () {
     : {};
 });
 
+const encodeHardware = (value: unknown) => JSON.stringify(value);
+
 function jsonOk(payload: unknown, status = 200) {
   return HttpServerResponse.jsonUnsafe(payload, {
     status,
@@ -62,20 +65,18 @@ function handleError(error: unknown) {
   return Effect.succeed(jsonOk({ error: message }, 400));
 }
 
-function handleRoute<A>(
+const handleRoute = Effect.fn("foreman.nodeGraph.route")(function* <A>(
   run: (store: T3NodeGraphStore, body: Record<string, unknown>, url: URL) => A,
 ) {
-  return Effect.gen(function* () {
-    yield* requireAuthenticatedSession();
-    const config = yield* ServerConfig;
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const url = new URL(request.url, "http://127.0.0.1");
-    const body = request.method === "GET" ? {} : yield* readJsonBody();
-    const store = getNodeGraphStoreForStateDir(config.stateDir);
-    const result = run(store, body, url);
-    return jsonOk(result);
-  }).pipe(Effect.catch(handleError));
-}
+  yield* requireAuthenticatedSession();
+  const config = yield* ServerConfig;
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = new URL(request.url, "http://127.0.0.1");
+  const body = request.method === "GET" ? {} : yield* readJsonBody();
+  const store = getNodeGraphStoreForStateDir(config.stateDir);
+  const result = run(store, body, url);
+  return jsonOk(result);
+}, Effect.catch(handleError));
 
 export const layerT3NodeGraphRoutes = Layer.mergeAll(
   HttpRouter.add(
@@ -121,7 +122,7 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
         return jsonOk({ error: "Expected JSON" }, 400);
       const config = yield* ServerConfig;
       const store = getNodeGraphStoreForStateDir(config.stateDir);
-      const { id, objective, mode, home } = yield* readJsonBody();
+      const { id, objective, mode, home, hardware } = yield* readJsonBody();
       if (typeof id !== "string" || !id || id.length > 1024)
         return jsonOk({ error: "Missing session" }, 400);
       const [row] = yield* Effect.try({
@@ -129,14 +130,23 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
         catch: () => new BriefReadError({ message: "Could not load session" }),
       });
       if (!row) return jsonOk({ error: "Session unavailable" }, 404);
+      if (
+        hardware !== undefined &&
+        (!isHardwarePolicy(hardware) || (mode ?? row.mode) !== "personal" || row.mode === "bare")
+      )
+        return jsonOk({ error: "Choose at least one valid device in Personal mode." }, 400);
       if (mode !== undefined) {
         if (row.started || row.mode === "bare" || (mode !== "lean" && mode !== "personal"))
           return jsonOk({ error: "Choose context before the first message." }, 409);
         store.setMeta("context:" + id, mode);
       }
+      if (hardware !== undefined) store.setMeta("gpu-policy:" + id, encodeHardware(hardware));
       if (typeof objective === "string")
         store.setMeta("objective:" + id, objective.trim().slice(0, 200));
-      if (typeof home === "string" && ["", "3090", "4060", "3080", "7600", "mac", "laptop"].includes(home))
+      if (
+        typeof home === "string" &&
+        ["", "3090", "4060", "3080", "7600", "mac", "laptop", "cpu"].includes(home)
+      )
         store.setMeta("home:" + id, home);
       return jsonOk({ ok: true });
     }).pipe(Effect.catch(handleError)),
@@ -398,14 +408,10 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       const request = yield* HttpServerRequest.HttpServerRequest;
       const url = new URL(request.url, "http://127.0.0.1");
       const scope: OffGraphArchiveScope =
-        url.searchParams.get("scope") === "off_graph_active"
-          ? "off_graph_active"
-          : "off_graph_all";
+        url.searchParams.get("scope") === "off_graph_active" ? "off_graph_active" : "off_graph_all";
       const workspaceId = url.searchParams.get("workspaceId");
       const store = getNodeGraphStoreForStateDir(config.stateDir);
-      return jsonOk(
-        previewArchiveOffGraph(config.stateDir, store, { scope, workspaceId }),
-      );
+      return jsonOk(previewArchiveOffGraph(config.stateDir, store, { scope, workspaceId }));
     }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(

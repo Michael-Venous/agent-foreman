@@ -66,14 +66,6 @@ function readSavedContextModes(): Record<string, ContextMode> {
   return modes;
 }
 
-function defaultContextMode(
-  provider: { readonly instanceId?: string; readonly driver?: string } | null,
-): ContextMode {
-  return provider?.instanceId === "opencode" || provider?.driver === "opencode"
-    ? "lean"
-    : "personal";
-}
-
 function providerShortLabel(driver: string, displayName?: string): string {
   if (displayName?.trim()) return displayName.trim();
   switch (driver) {
@@ -230,7 +222,7 @@ export function NewGraphSessionModal({
   }, [activeProvider, activeProviderModels, modelSlug, saved.model, saved.providerInstanceId]);
 
   const contextMode: ContextMode = activeProvider
-    ? (contextModeByProvider[activeProvider.instanceId] ?? defaultContextMode(activeProvider))
+    ? (contextModeByProvider[activeProvider.instanceId] ?? "personal")
     : "personal";
 
   useEffect(() => {

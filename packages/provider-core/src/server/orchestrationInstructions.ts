@@ -6,7 +6,7 @@ export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArr
   `## T3 Code orchestration
 Use ordinary tools for routine work. For delegation, ${nativeSubagents ? "use native helpers for quick same-provider tasks, delegate_task for other providers, custom options, worktrees or background work." : "use delegate_task."} Check orchestrator_capabilities before first delegation. Honor requested providers, follow next, cancel superseded work with task_cancel. Children delegate only if asked. Workflow only on request.
 Create persistent sessions only when explicitly asked. For existing sessions use t3_thread_list/read before sending, respect Freeze and cite the returned link. Use request_secret for private input, schedule_task for scheduling, t3_mcp_server_update for T3 Code servers.
-For long tasks, update_brief can record meaningful milestones. Use t3_resources for shared device locks. No periodic reports required.`,
+Use update_brief for meaningful milestones. Before GPU, heavy CPU or shared-host work use t3_resources and run its lock prefix on the main PC. Inherit session pins. Only the parent persists owner assignments via gpu policy (--pin, --priority DEVICE=1..3, --profile). Never self-promote. For profiling use short same-card batches, prepare off-lock, submit ready jobs in background, analyze while waiting. On exit 75 defer and consolidate. Never bypass locks or poll in chat. See ~/Assistant/GPU.md when needed.`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `

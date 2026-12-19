@@ -446,10 +446,14 @@ const BriefTool = Tool.make("update_brief", {
 
 const ResourcesTool = Tool.make("t3_resources", {
   description:
-    "Read shared GPU (3090, 4060, render PC 3080 & 7600), Mac and laptop reservations. Returns the lock command prefix to use with your shell. Render PC targets auto-takeover/release owner priority. Jobs release on exit.",
+    "Read session pins, priorities and device queues. Append your workload to the returned shell prefix. any = local GPUs. Remote targets require your SSH command. profile = short timed batches. background = submit and return a job ID for gpu wait.",
   parameters: Schema.Struct({
-    target: Schema.optional(Schema.Literals(["any","3090","4060","3080","7600","mac","laptop"])),
+    target: Schema.optional(
+      Schema.Literals(["any", "3090", "4060", "3080", "7600", "mac", "laptop", "cpu"]),
+    ),
     task: Schema.optional(TrimmedNonEmptyString),
+    profile: Schema.optional(Schema.Boolean),
+    background: Schema.optional(Schema.Boolean),
     eta: Schema.optional(Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,5}[smhd]$/))),
   }),
   success: Schema.Struct({ status: Schema.String, run: Schema.String }),
