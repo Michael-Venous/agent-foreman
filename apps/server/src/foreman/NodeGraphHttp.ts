@@ -3,9 +3,23 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { isHardwarePolicy } from "./HardwarePolicy.ts";
-import { resourceStatus, sessionBriefs } from "./SessionBrief.ts";
+import {
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthEnvironmentMaintainScope,
+  CommandId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { devices, isHardwarePolicy } from "./HardwarePolicy.ts";
+import {
+  currentHolder,
+  monitorSystems,
+  personalHold,
+  resourceStatus,
+  sessionBriefs,
+} from "./SessionBrief.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
@@ -80,6 +94,109 @@ const handleRoute = Effect.fn("foreman.nodeGraph.route")(function* <A>(
 
 export const layerT3NodeGraphRoutes = Layer.mergeAll(
   HttpRouter.add(
+    "GET",
+    "/api/foreman/systems",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationReadScope))
+        return jsonOk({ error: "Read access required" }, 403);
+      const metrics = yield* Effect.tryPromise({
+        try: () => monitorSystems(),
+        catch: () => new BriefReadError({ message: "Machine readings unavailable." }),
+      });
+      return jsonOk({
+        metrics,
+        canManage:
+          session.scopes.includes(AuthEnvironmentMaintainScope) &&
+          session.scopes.includes(AuthOrchestrationOperateScope),
+      });
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/resources/control",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (
+        !session.scopes.includes(AuthEnvironmentMaintainScope) ||
+        !session.scopes.includes(AuthOrchestrationOperateScope)
+      )
+        return jsonOk({ error: "Owner access required." }, 403);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (!request.headers["content-type"]?.startsWith("application/json"))
+        return jsonOk({ error: "Expected JSON" }, 400);
+      const body = yield* readJsonBody();
+      const device = devices.find((id) => id === body.device);
+      if (!device) return jsonOk({ error: "Unknown device." }, 400);
+      const action = body.action;
+      if (action === "reserve" || action === "release") {
+        yield* Effect.tryPromise({
+          try: () => personalHold(device, action),
+          catch: () =>
+            new BriefReadError({
+              message: "Could not change the reservation. Check the device and refresh.",
+            }),
+        });
+        return jsonOk({ ok: true });
+      }
+      if (action !== "stop" || typeof body.lease !== "string")
+        return jsonOk({ error: "Expected a current job." }, 400);
+      const holder = yield* Effect.tryPromise({
+        try: () => currentHolder(device),
+        catch: () => new BriefReadError({ message: "Unable to verify this job." }),
+      });
+      if (!holder || holder.lease !== body.lease)
+        return jsonOk({ error: "The job has changed. Refresh and try again." }, 409);
+      const config = yield* ServerConfig;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const orchestrator = yield* OrchestratorV2;
+      const management = yield* ThreadManagementService;
+      const key = "hardware-stop:" + device + ":" + holder.lease;
+      const previous = store.getMeta(key);
+      if (previous) return jsonOk({ delivery: previous });
+      const ids = [holder.contact, holder.root].filter((id) => id && id !== "unscoped");
+      // If a detached command has no Manager contact, the owner selects its session.
+      if (typeof body.recipient === "string" && body.recipient.length < 1024 && body.recipient)
+        ids.push(body.recipient);
+      for (const id of new Set(ids)) {
+        const threadId = ThreadId.make(id);
+        const row = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
+        if (row._tag === "None" || row.value.thread.archivedAt || row.value.thread.deletedAt)
+          continue;
+        if (store.getFrozen(id))
+          return jsonOk({ error: "Session frozen. Unfreeze it before sending." }, 409);
+        const result = yield* management
+          .sendToThread({
+            projectId: row.value.thread.projectId,
+            threadId,
+            commandId: CommandId.make(key),
+            messageId: MessageId.make(key),
+            text:
+              "I requested a stop on " +
+              device +
+              " from Manager (reservation " +
+              holder.lease +
+              "). Please stop this job at the earliest safe point, preserve results and release the lock. Do not start another job there while it is reserved for me. Confirm when released. If this reservation already ended, leave subsequent jobs alone.",
+            attachments: [],
+            mode: "auto",
+            createdBy: "user",
+            creationSource: "server",
+          })
+          .pipe(
+            Effect.mapError(
+              () =>
+                new BriefReadError({
+                  message: "Could not send the stop request. Check the session.",
+                }),
+            ),
+          );
+        store.setMeta(key, result.delivery);
+        return jsonOk({ delivery: result.delivery });
+      }
+      return jsonOk({ error: "No linked session. Choose the session holding this device." }, 409);
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
     "POST",
     "/api/foreman/briefs",
     Effect.gen(function* () {
@@ -107,7 +224,19 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       const session = yield* requireAuthenticatedSession();
       if (!session.scopes.includes(AuthOrchestrationReadScope))
         return jsonOk({ error: "Read access required" }, 403);
-      return jsonOk(yield* Effect.promise(resourceStatus));
+      const config = yield* ServerConfig;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const status = yield* Effect.promise(resourceStatus);
+      return jsonOk({
+        ...status,
+        devices:
+          status.devices?.map((d) => ({
+            ...d,
+            stopDelivery: d.holder?.lease
+              ? store.getMeta("hardware-stop:" + d.id + ":" + d.holder.lease)
+              : null,
+          })) ?? null,
+      });
     }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(

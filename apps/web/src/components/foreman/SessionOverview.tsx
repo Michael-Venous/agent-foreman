@@ -34,6 +34,7 @@ type Brief = {
   notes: string[];
 };
 type Job = {
+  lease?: string | null;
   contact: string;
   session: string;
   task: string;
@@ -48,13 +49,16 @@ type Job = {
   root?: string;
   job?: string;
 };
-type Device = {
+export type Device = {
+  personal?: number | null;
+  stopDelivery?: string | null;
+  temperature?: number | null;
   id: string;
   holder: Job | null;
   waiting: Job[];
   used?: number;
   total?: number;
-  utilization?: number;
+  utilization?: number | null;
   busy?: boolean;
 };
 type Resources = { devices: Device[] | null; remote: Device | null };
@@ -92,7 +96,7 @@ function elapsed(ms: number) {
         : Math.floor(m / 1440) + "d";
 }
 
-export function useResources(enabled = true) {
+export function useResources(enabled = true, version = 0, interval = 10000) {
   const [data, set] = useState<Resources>();
   useEffect(() => {
     if (!enabled) return;
@@ -111,14 +115,14 @@ export function useResources(enabled = true) {
       }
     }
     void load();
-    const timer = window.setInterval(load, 10000);
+    const timer = window.setInterval(load, interval);
     document.addEventListener("visibilitychange", load);
     return () => {
       closed = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
-  }, [enabled]);
+  }, [enabled, version, interval]);
   return data;
 }
 export function devicesOf(data?: Resources) {
@@ -166,7 +170,7 @@ function Hardware({
           {!resources
             ? "Checking…"
             : devices.length
-              ? devices.filter((d) => d.holder || d.busy).length + " busy"
+              ? devices.filter((d) => d.holder || d.busy || d.personal).length + " busy"
               : "Unavailable"}
         </span>
       </summary>
@@ -176,7 +180,15 @@ function Hardware({
             <b>{names[d.id]}</b>
             <span className="text-muted-foreground">
               {d.total ? `${((d.used ?? 0) / 1024).toFixed(1)} GB · ${d.utilization}% · ` : ""}
-              {d.holder ? "Reserved" : d.busy ? "In use" : "Free"}
+              {d.personal
+                ? d.holder
+                  ? "Handoff pending"
+                  : "Yours"
+                : d.holder
+                  ? "Reserved"
+                  : d.busy
+                    ? "In use"
+                    : "Free"}
             </span>
           </div>
           {[...(d.holder ? [d.holder] : []), ...d.waiting].map((j, i) => (

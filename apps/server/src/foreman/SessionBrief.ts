@@ -147,6 +147,9 @@ export function updateBrief(store: Store, id: string, objective?: string, milest
 
 const execute = promisify(execFile);
 type Job = {
+  pid?: number;
+  started_at?: number;
+  start_key?: string;
   label?: string;
   session?: string;
   contact?: string;
@@ -162,6 +165,8 @@ type Job = {
   job?: string;
 };
 type Device = {
+  personal_since?: number;
+  temperature?: string;
   holder?: Job;
   waiting: Job[];
   used_mib?: string;
@@ -171,6 +176,8 @@ type Device = {
 };
 function publicJob(job: Job) {
   return {
+    lease:
+      job.pid && job.started_at ? [job.pid, job.start_key ?? "", job.started_at].join("-") : null,
     task: excerpt(job.label, 100),
     session: excerpt(job.session, 80),
     contact: excerpt(job.contact, 1024),
@@ -193,11 +200,16 @@ async function localDevices() {
   const data = JSON.parse(stdout) as Record<string, Device>;
   return Object.entries(data).map(([id, d]) => ({
     id,
+    personal: d.personal_since ? d.personal_since * 1000 : null,
+    temperature: Number(d.temperature) || null,
     holder: d.holder ? publicJob(d.holder) : null,
     waiting: d.waiting.map(publicJob),
     used: Number(d.used_mib) || 0,
     total: Number(d.total_mib) || 0,
-    utilization: Number(d.utilization_pct) || 0,
+    utilization:
+      d.utilization_pct && Number.isFinite(Number(d.utilization_pct))
+        ? Number(d.utilization_pct)
+        : null,
     busy: !!d.processes?.some((p) => p.process !== "kwin_wayland"),
   }));
 }
@@ -219,8 +231,8 @@ async function renderDevice() {
 }
 function cached<T>(load: () => Promise<T>, ttl: number) {
   let entry: { expires: number; result: Promise<T> } | undefined;
-  return () => {
-    if (!entry || wallTime() >= entry.expires)
+  return (fresh = false) => {
+    if (fresh || !entry || wallTime() >= entry.expires)
       entry = { expires: wallTime() + ttl, result: load() };
     return entry.result;
   };
@@ -234,7 +246,7 @@ export async function resourceStatus() {
   ]);
   if (devices && remote?.holder) {
     const hasRenderLock = devices.some(
-      (d) => (d.id === "3080" || d.id === "7600") && d.holder !== null,
+      (d) => (d.id === "3080" || d.id === "7600") && (d.holder !== null || d.personal !== null),
     );
     if (!hasRenderLock) {
       return {
@@ -263,4 +275,25 @@ export async function resourceReport(id: string) {
     configure: "gpu policy --contact " + quoteResourceArg(id),
     ...status,
   });
+}
+
+const gpuBin = join(homedir(), ".local/bin/gpu");
+export const monitorSystems = cached(async () => {
+  const { stdout } = await execute(gpuBin, ["monitor"], { timeout: 12500 });
+  return JSON.parse(stdout) as Record<string, unknown>;
+}, 9000);
+
+export async function personalHold(device: string, action: "reserve" | "release") {
+  await execute(gpuBin, ["owner", action, device], { timeout: 60000 });
+  await Promise.all([
+    local(true),
+    ...(device === "3080" || device === "7600" ? [render(true).catch(() => null)] : []),
+  ]);
+}
+
+export async function currentHolder(device: string) {
+  const { stdout } = await execute(gpuBin, ["who", device], { timeout: 3000 });
+  if (stdout.trim() === "free") return null;
+  const job = publicJob(JSON.parse(stdout));
+  return job.lease ? job : null;
 }

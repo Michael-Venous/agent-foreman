@@ -1,3 +1,4 @@
+import { SystemsButton } from "./Systems";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { activity, listedSessions } from "./sessionActivity";
 import { NetworkIcon } from "lucide-react";
@@ -51,32 +52,35 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
   };
 
   return (
-    <button
-      type="button"
-      onClick={handleClick}
-      aria-pressed={isGraphOpen}
-      aria-label={`Open Node Graph, ${activeCount} working, ${attentionCount} need you`}
-      title={openInPageWindow ? "Node Graph" : "Node Graph (opens in window)"}
-      className={cn(
-        "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-xs [-webkit-app-region:no-drag]",
-        isGraphOpen
-          ? "border-primary/40 bg-primary/15 text-foreground"
-          : "border-border/70 bg-background/80 text-foreground/90 hover:bg-accent hover:text-foreground",
-        props.className,
-      )}
-    >
-      <NetworkIcon className="size-3.5 shrink-0" />
-      <span>Nodes</span>
-      {attentionCount > 0 ? (
-        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-400">
-          {attentionCount}
-        </span>
-      ) : activeCount > 0 ? (
-        <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
-          <span className="size-1.5 animate-pulse rounded-full bg-violet-400" />
-          {activeCount}
-        </span>
-      ) : null}
-    </button>
+    <>
+      <SystemsButton />
+      <button
+        type="button"
+        onClick={handleClick}
+        aria-pressed={isGraphOpen}
+        aria-label={`Open Node Graph, ${activeCount} working, ${attentionCount} need you`}
+        title={openInPageWindow ? "Node Graph" : "Node Graph (opens in window)"}
+        className={cn(
+          "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-xs [-webkit-app-region:no-drag]",
+          isGraphOpen
+            ? "border-primary/40 bg-primary/15 text-foreground"
+            : "border-border/70 bg-background/80 text-foreground/90 hover:bg-accent hover:text-foreground",
+          props.className,
+        )}
+      >
+        <NetworkIcon className="size-3.5 shrink-0" />
+        <span>Nodes</span>
+        {attentionCount > 0 ? (
+          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-400">
+            {attentionCount}
+          </span>
+        ) : activeCount > 0 ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
+            <span className="size-1.5 animate-pulse rounded-full bg-violet-400" />
+            {activeCount}
+          </span>
+        ) : null}
+      </button>
+    </>
   );
 });

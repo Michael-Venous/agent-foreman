@@ -1,3 +1,4 @@
+import { SystemsButton } from "./Systems";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
@@ -4749,6 +4750,7 @@ export function NodeGraphPage() {
             </span>
           </div>
 
+          <SystemsButton />
           {/* Mobile: Fit | Auto-layout | Undo | Redo | Prune | Refresh */}
           <div className="flex items-center gap-0.5 sm:hidden">
             <button
