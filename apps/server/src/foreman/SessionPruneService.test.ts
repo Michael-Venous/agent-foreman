@@ -11,6 +11,7 @@ import {
   archiveOffGraphThreads,
   listArchivedThreadIds,
   previewArchiveOffGraph,
+  previewPruneInactiveOffGraph,
 } from "./SessionPruneService.ts";
 
 const tempDirs: string[] = [];
@@ -42,6 +43,20 @@ function setupState() {
     CREATE TABLE orchestration_v2_projection_runs (
       thread_id TEXT,
       status TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      thread_id TEXT,
+      provider_thread_id TEXT,
+      driver TEXT,
+      provider TEXT,
+      provider_instance_id TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE provider_session_runtime (
+      thread_id TEXT,
+      provider_name TEXT,
+      provider_instance_id TEXT,
+      resume_cursor_json TEXT
     );
   `);
   const insert = db.prepare(
@@ -134,6 +149,73 @@ describe("off-graph archiving", () => {
     const { stateDir, db, store } = setupState();
     try {
       expect(listArchivedThreadIds(stateDir)).toEqual(["archived-child", "archived-root"]);
+    } finally {
+      db.close();
+      store.close();
+    }
+  });
+
+  it("selects off-graph sessions inactive >= 7 days descendants-first while protecting graph families, pins, runs, and recent activity", () => {
+    const { stateDir, db, store } = setupState();
+    try {
+      const insert = db.prepare(
+        "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      const payload = (input: { lineage?: unknown; pinnedAt?: string | null } = {}) =>
+        JSON.stringify({
+          lineage: input.lineage ?? { parentThreadId: null, relationshipToParent: null },
+          pinnedAt: input.pinnedAt ?? null,
+        });
+      // Old off-graph parent + child (both >7d inactive as of 2026-12-20T12:00:00Z)
+      insert.run("old-parent", "Old off-graph", "codex", null, "2026-12-10T00:00:00Z", null, payload());
+      insert.run(
+        "old-child",
+        "Old child",
+        "codex",
+        null,
+        "2026-12-11T00:00:00Z",
+        null,
+        payload({ lineage: { parentThreadId: "old-parent", relationshipToParent: "subagent" } }),
+      );
+      // Old child of an on-graph node -> must stay protected!
+      insert.run(
+        "in-graph-old-child",
+        "Graph subagent",
+        "antigravity",
+        null,
+        "2026-12-01T00:00:00Z",
+        null,
+        payload({ lineage: { parentThreadId: "in-graph", relationshipToParent: "subagent" } }),
+      );
+      // Old off-graph parent with a recently active child -> both protected!
+      insert.run("old-parent-active-child", "Kept parent", "opencode", null, "2026-12-05T00:00:00Z", null, payload());
+      insert.run(
+        "recent-child",
+        "Recent child",
+        "opencode",
+        null,
+        "2026-12-19T00:00:00Z",
+        null,
+        payload({ lineage: { parentThreadId: "old-parent-active-child", relationshipToParent: "subagent" } }),
+      );
+      // Old pinned off-graph thread -> protected!
+      insert.run(
+        "old-pinned",
+        "Old pinned",
+        "claudeAgent",
+        null,
+        "2026-12-01T00:00:00Z",
+        null,
+        payload({ pinnedAt: "2026-12-01T00:00:00Z" }),
+      );
+
+      const preview = previewPruneInactiveOffGraph(stateDir, store, {
+        minInactiveDays: 7,
+        nowMs: Date.parse("2026-12-20T12:00:00Z"),
+      });
+
+      expect(preview.minInactiveDays).toBe(7);
+      expect(preview.candidates.map((c) => c.threadId)).toEqual(["old-child", "old-parent"]);
     } finally {
       db.close();
       store.close();

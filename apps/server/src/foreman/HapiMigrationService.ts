@@ -37,6 +37,13 @@ import {
   getNodeGraphStoreForStateDir,
   type HapiImportResult,
 } from "./NodeGraphStore.ts";
+import {
+  AUTO_PRUNE_OFF_GRAPH_DAYS_KEY,
+  AUTO_PRUNE_OFF_GRAPH_LAST_KEY,
+  DEFAULT_OFF_GRAPH_INACTIVE_DAYS,
+  previewPruneInactiveOffGraph,
+  pruneSettledThreads,
+} from "./SessionPruneService.ts";
 
 export interface HapiFullMigrationResult {
   readonly graph: HapiImportResult | null;
@@ -657,6 +664,59 @@ const make = Effect.gen(function* () {
       disableYield: true,
     },
   ).pipe(Effect.forkScoped);
+
+  // Daily full prune of off-graph sessions inactive for >= 7 days (T3 Code + native provider chats).
+  // Set foreman_meta['auto-prune-off-graph-days'] = '0' to disable, or another integer >= 1 to override.
+  const runDailyOffGraphPrune = Effect.gen(function* () {
+    const rawSetting = store.getMeta(AUTO_PRUNE_OFF_GRAPH_DAYS_KEY);
+    if (rawSetting === "0") return;
+    const parsedDays = rawSetting ? Number(rawSetting) : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+    const minInactiveDays =
+      Number.isFinite(parsedDays) && parsedDays >= 1
+        ? Math.floor(parsedDays)
+        : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+    const preview = previewPruneInactiveOffGraph(config.stateDir, store, { minInactiveDays });
+    if (preview.candidates.length === 0) return;
+    const result = yield* pruneSettledThreads({
+      stateDir: config.stateDir,
+      store,
+      orchestrator,
+      threadIds: preview.candidates.map((c) => c.threadId),
+      deleteProviderHistory: true,
+    });
+    store.setMeta(
+      AUTO_PRUNE_OFF_GRAPH_LAST_KEY,
+      JSON.stringify({
+        at: new Date().toISOString(),
+        minInactiveDays,
+        deleted: result.deletedThreads.length,
+        skipped: result.skippedThreads.length,
+        providerFilesDeleted: result.providerFilesDeleted,
+        providerDbRowsDeleted: result.providerDbRowsDeleted,
+        attachmentFilesDeleted: result.attachmentFilesDeleted,
+      }),
+    );
+    yield* Effect.logInfo("foreman.autoPruneOffGraph.completed", {
+      minInactiveDays,
+      deleted: result.deletedThreads.length,
+      providerFilesDeleted: result.providerFilesDeleted,
+      providerDbRowsDeleted: result.providerDbRowsDeleted,
+      attachmentFilesDeleted: result.attachmentFilesDeleted,
+      errors: result.errors.length,
+    });
+  }).pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("foreman.autoPruneOffGraph.failed", { cause }),
+    ),
+  );
+
+  yield* Effect.gen(function* () {
+    yield* Effect.sleep("5 minutes");
+    yield* runDailyOffGraphPrune;
+    yield* Effect.forever(Effect.sleep("24 hours").pipe(Effect.andThen(runDailyOffGraphPrune)), {
+      disableYield: true,
+    });
+  }).pipe(Effect.forkScoped);
 
   return HapiMigrationService.of({ migrateFromHapi });
 });

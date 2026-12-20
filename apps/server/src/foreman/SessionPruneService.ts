@@ -30,6 +30,17 @@ export interface PruneCandidate {
   readonly nativeSessions: readonly NativeSessionRef[];
 }
 
+export const DEFAULT_OFF_GRAPH_INACTIVE_DAYS = 7;
+export const AUTO_PRUNE_OFF_GRAPH_DAYS_KEY = "auto-prune-off-graph-days";
+export const AUTO_PRUNE_OFF_GRAPH_LAST_KEY = "auto-prune-off-graph-last";
+
+export interface InactiveOffGraphPrunePreviewResponse {
+  readonly minInactiveDays: number;
+  readonly cutoffAt: string;
+  readonly totalOffGraph: number;
+  readonly candidates: readonly PruneCandidate[];
+}
+
 export interface PrunePreviewResponse {
   readonly scope: PruneScope;
   readonly workspaceId: string;
@@ -573,6 +584,201 @@ export const archiveOffGraphThreads = Effect.fn("foreman.archiveOffGraphThreads"
 
   return { archivedThreads, skippedThreads, errors };
 });
+
+/**
+ * Previews all non-deleted sessions that are NOT on any Node Graph workspace (and not
+ * descendants/ancestors of an on-graph, pinned, running, or recently active session)
+ * and have been inactive for at least `minInactiveDays` (default 7).
+ * Ordered descendants-first so deleting never races a parent/child relationship.
+ */
+export function previewPruneInactiveOffGraph(
+  stateDir: string,
+  store: T3NodeGraphStore,
+  options?: {
+    readonly minInactiveDays?: number | undefined;
+    readonly nowMs?: number | undefined;
+  },
+): InactiveOffGraphPrunePreviewResponse {
+  const minInactiveDays =
+    typeof options?.minInactiveDays === "number" &&
+    Number.isFinite(options.minInactiveDays) &&
+    options.minInactiveDays >= 1
+      ? Math.floor(options.minInactiveDays)
+      : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+  // eslint-disable-next-line no-restricted-syntax -- Matches SQLite ISO wall-clock timestamps.
+  const nowMs = options?.nowMs ?? Date.now();
+  const cutoffMs = nowMs - minInactiveDays * 86_400_000;
+  const cutoffAt = new Date(cutoffMs).toISOString();
+
+  const stateDbPath = join(stateDir, "statev2.sqlite");
+  if (!existsSync(stateDbPath)) {
+    return { minInactiveDays, cutoffAt, totalOffGraph: 0, candidates: [] };
+  }
+
+  const membership = store.getGraphMembershipMap();
+  const stateDb = new DatabaseSync(stateDbPath, { readOnly: true });
+  try {
+    const activeRunThreads = getActiveRunThreadIds(stateDb);
+    const lastRunByThread = new Map<string, string>();
+    try {
+      const runRows = stateDb
+        .prepare(
+          `SELECT thread_id, MAX(requested_at) AS last_run
+           FROM orchestration_v2_projection_runs
+           GROUP BY thread_id`,
+        )
+        .all() as Array<{ thread_id: string; last_run: string | null }>;
+      for (const r of runRows) {
+        if (r.last_run) lastRunByThread.set(r.thread_id, r.last_run);
+      }
+    } catch {
+      // Optional column in minimal test schemas.
+    }
+
+    const rows = stateDb
+      .prepare(
+        `SELECT thread_id, title, provider_instance_id, archived_at, updated_at, payload_json
+         FROM orchestration_v2_projection_threads
+         WHERE deleted_at IS NULL
+         ORDER BY updated_at ASC`,
+      )
+      .all() as Array<{
+      thread_id: string;
+      title: string | null;
+      provider_instance_id: string | null;
+      archived_at: string | null;
+      updated_at: string;
+      payload_json: string | null;
+    }>;
+
+    const parentOf = new Map<string, string | null>();
+    const childrenOf = new Map<string, string[]>();
+    const pinnedSet = new Set<string>();
+    const settledAtByThread = new Map<string, string | null>();
+
+    for (const row of rows) {
+      let parent: string | null = null;
+      let settledAt: string | null = null;
+      let pinnedAt: string | null = null;
+      if (row.payload_json) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as {
+            settledAt?: string | null;
+            pinnedAt?: string | null;
+            lineage?: { parentThreadId?: string | null } | null;
+          };
+          parent = typeof parsed.lineage?.parentThreadId === "string"
+            ? parsed.lineage.parentThreadId
+            : null;
+          settledAt = typeof parsed.settledAt === "string" ? parsed.settledAt : null;
+          pinnedAt = typeof parsed.pinnedAt === "string" ? parsed.pinnedAt : null;
+        } catch {
+          // Ignore malformed JSON.
+        }
+      }
+      parentOf.set(row.thread_id, parent);
+      if (parent) {
+        let list = childrenOf.get(parent);
+        if (!list) {
+          list = [];
+          childrenOf.set(parent, list);
+        }
+        list.push(row.thread_id);
+      }
+      if (pinnedAt) pinnedSet.add(row.thread_id);
+      settledAtByThread.set(row.thread_id, settledAt);
+    }
+
+    const protectWithFamily = (seed: Iterable<string>, target: Set<string>) => {
+      const queue = [...seed];
+      while (queue.length > 0) {
+        const id = queue.pop()!;
+        if (target.has(id)) continue;
+        target.add(id);
+        const parent = parentOf.get(id);
+        if (parent && !target.has(parent)) queue.push(parent);
+        for (const child of childrenOf.get(id) ?? []) {
+          if (!target.has(child)) queue.push(child);
+        }
+      }
+    };
+
+    const onAnyGraphSet = new Set<string>();
+    for (const [tid, wsSet] of membership.workspacesByThreadId.entries()) {
+      if (wsSet.size > 0) onAnyGraphSet.add(tid);
+    }
+    const graphProtected = new Set<string>();
+    protectWithFamily(onAnyGraphSet, graphProtected);
+
+    const protectedThreads = new Set<string>(graphProtected);
+    protectWithFamily(activeRunThreads, protectedThreads);
+    protectWithFamily(pinnedSet, protectedThreads);
+
+    // Protect any recently active thread AND its ancestors so an active child keeps its parent.
+    for (const row of rows) {
+      const lastRun = lastRunByThread.get(row.thread_id);
+      const lastIso = lastRun && lastRun > row.updated_at ? lastRun : row.updated_at;
+      const lastMs = Date.parse(lastIso);
+      if (!Number.isFinite(lastMs) || lastMs >= cutoffMs) {
+        let cur: string | null = row.thread_id;
+        while (cur && !protectedThreads.has(cur)) {
+          protectedThreads.add(cur);
+          cur = parentOf.get(cur) ?? null;
+        }
+      }
+    }
+
+    let totalOffGraph = 0;
+    const eligibleRows: typeof rows = [];
+    for (const row of rows) {
+      if (!graphProtected.has(row.thread_id)) totalOffGraph += 1;
+      if (!protectedThreads.has(row.thread_id)) eligibleRows.push(row);
+    }
+
+    const eligibleSet = new Set(eligibleRows.map((r) => r.thread_id));
+    const depthOf = new Map<string, number>();
+    const depth = (id: string, seen = new Set<string>()): number => {
+      const cached = depthOf.get(id);
+      if (cached !== undefined) return cached;
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      const parent = parentOf.get(id);
+      const value = parent && eligibleSet.has(parent) ? depth(parent, seen) + 1 : 0;
+      depthOf.set(id, value);
+      return value;
+    };
+
+    const ordered = eligibleRows.toSorted(
+      (a, b) => depth(b.thread_id) - depth(a.thread_id) || a.updated_at.localeCompare(b.updated_at),
+    );
+
+    const nativeByThread = collectNativeSessionsForThreads(
+      stateDb,
+      store,
+      ordered.map((r) => r.thread_id),
+    );
+
+    return {
+      minInactiveDays,
+      cutoffAt,
+      totalOffGraph,
+      candidates: ordered.map((row) => ({
+        threadId: row.thread_id,
+        title: row.title || row.thread_id.slice(0, 8),
+        providerInstanceId: row.provider_instance_id ?? "unknown",
+        settledAt: settledAtByThread.get(row.thread_id) ?? null,
+        archivedAt: row.archived_at,
+        updatedAt: row.updated_at,
+        onActiveGraph: false,
+        onAnyGraph: false,
+        workspaceNames: [],
+        nativeSessions: nativeByThread.get(row.thread_id) ?? [],
+      })),
+    };
+  } finally {
+    stateDb.close();
+  }
+}
 
 /** Archived threads ordered descendants-first, so a parent deletion never races a child row. */
 export function listArchivedThreadIds(stateDir: string): readonly string[] {

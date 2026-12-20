@@ -33,8 +33,10 @@ import {
 } from "./NodeGraphStore.ts";
 import {
   archiveOffGraphThreads,
+  DEFAULT_OFF_GRAPH_INACTIVE_DAYS,
   listArchivedThreadIds,
   previewArchiveOffGraph,
+  previewPruneInactiveOffGraph,
   previewPruneSettled,
   pruneSettledThreads,
   type OffGraphArchiveScope,
@@ -592,6 +594,58 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
         deleteProviderHistory,
       });
       return jsonOk({ ...result, snapshot: store.getSnapshot() });
+    }).pipe(Effect.catch(handleError)),
+  ),
+  // Full prune of off-graph sessions inactive for >= N days (default 7)
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/prune-inactive-off-graph/preview",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationReadScope))
+        return jsonOk({ error: "Read access required" }, 403);
+      const config = yield* ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://127.0.0.1");
+      const rawDays = Number(url.searchParams.get("days") ?? DEFAULT_OFF_GRAPH_INACTIVE_DAYS);
+      const minInactiveDays =
+        Number.isFinite(rawDays) && rawDays >= 1 ? Math.floor(rawDays) : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      return jsonOk(previewPruneInactiveOffGraph(config.stateDir, store, { minInactiveDays }));
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/prune-inactive-off-graph",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationOperateScope))
+        return jsonOk({ error: "Write access required" }, 403);
+      const config = yield* ServerConfig;
+      const orchestrator = yield* OrchestratorV2;
+      const body = yield* readJsonBody();
+      const rawDays = Number(body.days ?? DEFAULT_OFF_GRAPH_INACTIVE_DAYS);
+      const minInactiveDays =
+        Number.isFinite(rawDays) && rawDays >= 1 ? Math.floor(rawDays) : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+      const deleteProviderHistory = body.deleteProviderHistory !== false;
+      const dryRun = body.dryRun === true;
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const preview = previewPruneInactiveOffGraph(config.stateDir, store, { minInactiveDays });
+      if (dryRun) return jsonOk({ dryRun: true, preview });
+      const result = yield* pruneSettledThreads({
+        stateDir: config.stateDir,
+        store,
+        orchestrator,
+        threadIds: preview.candidates.map((c) => c.threadId),
+        deleteProviderHistory,
+      });
+      return jsonOk({
+        dryRun: false,
+        minInactiveDays: preview.minInactiveDays,
+        cutoffAt: preview.cutoffAt,
+        ...result,
+        snapshot: store.getSnapshot(),
+      });
     }).pipe(Effect.catch(handleError)),
   ),
   // Settled session pruning (T3 Code + native provider chat cleanup)
