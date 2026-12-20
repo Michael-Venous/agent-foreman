@@ -1,3 +1,4 @@
+import { agentScratch } from "@t3tools/provider-core/server/agentScratch";
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
@@ -1924,6 +1925,11 @@ function codexThreadRuntimeParams(input: {
       ...(input.threadId === null
         ? {}
         : {
+            ...Object.fromEntries(
+              Object.entries(agentScratch(input.threadId, input.runtimePolicy?.cwd)).map(
+                ([key, value]) => [`shell_environment_policy.set.${key}`, value],
+              ),
+            ),
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
             ...Object.fromEntries(

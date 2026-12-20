@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 
+import { agentScratch } from "@t3tools/provider-core/server/agentScratch";
 import {
   type ChatAttachment,
   type MessageId,
@@ -3820,7 +3821,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             httpMcpServers: mcpContext.httpServers,
             ...(mcpContext.processEnvironment === undefined
               ? {}
-              : { processEnvironment: mcpContext.processEnvironment }),
+              : {
+                  processEnvironment: {
+                    ...mcpContext.processEnvironment,
+                    ...agentScratch(input.threadId, input.runtimePolicy.cwd),
+                  },
+                }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {

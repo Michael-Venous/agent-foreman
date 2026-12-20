@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- an aborted executable probe must not wait for the child to exit a stalled mount.
 import * as NodeChildProcess from "node:child_process";
 
+import { agentScratch } from "@t3tools/provider-core/server/agentScratch";
 import { withTerminalLease } from "../workspace/workspaceLease.ts";
 import {
   DEFAULT_TERMINAL_ID,
@@ -3349,6 +3350,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     // PATH lookup must use the child's working directory, not the server's.
     // With no PATH, execvp searches the system default, never the working directory. A set but
     // empty PATH keeps shell semantics and searches the working directory.
+    Object.assign(spawnEnv, agentScratch(session.threadId, session.cwd));
     const searchDirectories = (spawnEnv.PATH ?? spawnEnv.Path ?? spawnEnv.path ?? "/bin:/usr/bin")
       .split(":")
       // An empty entry means the working directory, which resolve("") yields.

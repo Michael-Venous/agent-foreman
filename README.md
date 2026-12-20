@@ -25,6 +25,10 @@ Mint a one-time browser pairing code:
 node apps/server/dist/bin.mjs auth pairing create --base-dir ~/.local/state/agent-foreman --ttl 1h
 ```
 
+## Temporary work
+
+Set `T3CODE_WORK_ROOT` to an absolute local directory with an existing parent to isolate temporary files by workspace and thread. New supported provider processes, Codex shells and integrated terminals receive `TMPDIR`, `TMP` and `TEMP`. Unset it to use native defaults. This leaves Git worktree management and existing sessions unchanged.
+
 ## Attribution
 
 Built on MIT-licensed open-source foundations; see [THIRD_PARTY_MIT_T3CODE.txt](./THIRD_PARTY_MIT_T3CODE.txt) and [LICENSE](./LICENSE).
