@@ -73,6 +73,7 @@ import {
   translateFrame,
   type GraphPoint,
 } from "./nodeFrames";
+import { resolveTouchDoubleTap, type TouchTapRecord } from "./touchDoubleTap";
 import {
   nodeGraphApi,
   type NodeAnnotation,
@@ -369,6 +370,10 @@ type Gesture =
       readonly y: number;
       readonly view: ViewportState;
       moved: boolean;
+      touchTap?: {
+        readonly downTime: number;
+        maxMove: number;
+      };
     }
   | {
       readonly kind: "pinch";
@@ -513,6 +518,8 @@ export function NodeGraphPage() {
     readonly x: number;
     readonly y: number;
     readonly point: GraphPoint;
+    readonly fromTouch?: boolean;
+    readonly openedAt?: number;
   } | null>(null);
   const [canvasAddQuery, setCanvasAddQuery] = useState("");
   const [newSessionPlacement, setNewSessionPlacement] = useState<{
@@ -530,6 +537,8 @@ export function NodeGraphPage() {
     reportFailure: false,
   });
   const lastPointerTypeRef = useRef<string>("mouse");
+  const lastCanvasTouchTapRef = useRef<TouchTapRecord | null>(null);
+  const canvasAddMenuPointerDownRef = useRef(false);
   const [addPanelOpen, setAddPanelOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
   const [editingAnnotation, setEditingAnnotation] = useState<{
@@ -1515,9 +1524,13 @@ export function NodeGraphPage() {
     const target = event.target as Element;
     if (!event.currentTarget.contains(target)) return;
     lastPointerTypeRef.current = event.pointerType || "mouse";
-    if (target.closest("[data-graph-ui]")) return;
+    if (target.closest("[data-graph-ui]")) {
+      lastCanvasTouchTapRef.current = null;
+      return;
+    }
     if (event.button !== 0 && event.button !== 1) return;
 
+    const hadOpenOverlay = Boolean(contextMenu || canvasAddMenu || gridMenuOpen);
     setContextMenu(null);
     setCanvasAddMenu(null);
     setGridMenuOpen(false);
@@ -1525,6 +1538,7 @@ export function NodeGraphPage() {
 
     // 2-finger pinch zoom on touch
     if (pointersRef.current.size >= 2) {
+      lastCanvasTouchTapRef.current = null;
       cancelTouchHold();
       const [a, b] = [...pointersRef.current.values()];
       if (a && b) {
@@ -1817,6 +1831,12 @@ export function NodeGraphPage() {
         const prevSelectedNodes = selectedNodes;
         const prevSelectedDots = selectedJunctions;
         const prevSelectedTexts = selectedTexts;
+        const canTouchDoubleTap =
+          event.pointerType === "touch" &&
+          !hadOpenOverlay &&
+          !target.closest(
+            "[data-graph-ui], [data-node-id], [data-junction-id], [data-annotation-move], [data-annotation-resize], [data-annotation-label], button, input, select, textarea",
+          );
         gestureRef.current = {
           kind: "pan",
           pointer: ptr,
@@ -1824,6 +1844,7 @@ export function NodeGraphPage() {
           y: cy,
           view: viewportRef.current,
           moved: false,
+          ...(canTouchDoubleTap ? { touchTap: { downTime: performance.now(), maxMove: 0 } } : {}),
         };
         cancelTouchHold();
         touchHoldTimerRef.current = setTimeout(() => {
@@ -1832,6 +1853,7 @@ export function NodeGraphPage() {
           if (cur?.kind !== "pan" || cur.pointer !== ptr || cur.moved || pointersRef.current.size !== 1) {
             return;
           }
+          lastCanvasTouchTapRef.current = null;
           const origin = toGraph(cx, cy);
           gestureRef.current = {
             kind: "box",
@@ -1848,6 +1870,10 @@ export function NodeGraphPage() {
           setSelectionRect({ x: origin.x, y: origin.y, width: 0, height: 0 });
         }, 500);
       }
+    }
+
+    if (gestureRef.current?.kind !== "pan" || !gestureRef.current.touchTap) {
+      lastCanvasTouchTapRef.current = null;
     }
 
     if (event.pointerType !== "touch") {
@@ -1889,7 +1915,9 @@ export function NodeGraphPage() {
     }
 
     if (g.kind === "pan") {
-      if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) >= 4) g.moved = true;
+      const dist = Math.hypot(event.clientX - g.x, event.clientY - g.y);
+      if (g.touchTap && dist > g.touchTap.maxMove) g.touchTap.maxMove = dist;
+      if (!g.moved && dist >= 4) g.moved = true;
       scheduleViewportDom(
         {
           ...g.view,
@@ -2162,6 +2190,23 @@ export function NodeGraphPage() {
 
     if (g.kind === "pan") {
       if (g.moved) setViewport(viewportRef.current);
+      if (g.touchTap) {
+        if (cancelled || pointersRef.current.size > 0) {
+          lastCanvasTouchTapRef.current = null;
+        } else {
+          const result = resolveTouchDoubleTap(lastCanvasTouchTapRef.current, {
+            x: event.clientX,
+            y: event.clientY,
+            downTime: g.touchTap.downTime,
+            upTime: performance.now(),
+            maxMove: g.touchTap.maxMove,
+          });
+          lastCanvasTouchTapRef.current = result.next;
+          if (result.triggered) {
+            openCanvasAddMenu(event.clientX, event.clientY, { fromTouch: true });
+          }
+        }
+      }
       return;
     }
 
@@ -2551,12 +2596,13 @@ export function NodeGraphPage() {
   }, [viewport]);
 
   const openCanvasAddMenu = useCallback(
-    (clientX: number, clientY: number) => {
+    (clientX: number, clientY: number, options?: { fromTouch?: boolean }) => {
       const rect = canvasRef.current?.getBoundingClientRect();
       const rawX = rect ? clientX - rect.left : clientX;
       const rawY = rect ? clientY - rect.top : clientY;
       const maxX = rect ? Math.max(12, rect.width - 276) : rawX;
       const maxY = rect ? Math.max(12, rect.height - 340) : rawY;
+      canvasAddMenuPointerDownRef.current = false;
       setContextMenu(null);
       setGridMenuOpen(false);
       setAddPanelOpen(false);
@@ -2565,6 +2611,8 @@ export function NodeGraphPage() {
         x: Math.max(12, Math.min(maxX, rawX)),
         y: Math.max(12, Math.min(maxY, rawY)),
         point: toGraph(clientX, clientY),
+        fromTouch: options?.fromTouch ?? false,
+        openedAt: performance.now(),
       });
     },
     [toGraph],
@@ -3702,11 +3750,27 @@ export function NodeGraphPage() {
           </div>
         ) : null}
 
-        {/* Anchored Double-Click / Right-Click Quick Add Menu (HAPI-style) */}
+        {/* Anchored Double-Click / Double-Tap / Right-Click Quick Add Menu (HAPI-style) */}
         {canvasAddMenu ? (
           <div
             data-graph-ui
             style={{ left: canvasAddMenu.x, top: canvasAddMenu.y }}
+            onPointerDownCapture={() => {
+              canvasAddMenuPointerDownRef.current = true;
+            }}
+            onKeyDownCapture={() => {
+              canvasAddMenuPointerDownRef.current = true;
+            }}
+            onClickCapture={(event) => {
+              if (
+                canvasAddMenu.fromTouch &&
+                !canvasAddMenuPointerDownRef.current &&
+                performance.now() - (canvasAddMenu.openedAt ?? 0) < 500
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
@@ -3746,7 +3810,7 @@ export function NodeGraphPage() {
               Add to canvas
             </div>
             <input
-              autoFocus
+              autoFocus={!canvasAddMenu.fromTouch}
               type="search"
               value={canvasAddQuery}
               onChange={(e) => setCanvasAddQuery(e.target.value)}
