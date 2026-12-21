@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -443,13 +444,87 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
   HttpRouter.add(
     "POST",
     "/api/foreman/node-graph/freeze",
-    handleRoute((store, body) =>
-      store.setFrozen(
-        String(body.nodeId ?? ""),
-        Boolean(body.frozen),
-        typeof body.reason === "string" ? body.reason : null,
-      ),
-    ),
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationOperateScope))
+        return jsonOk({ error: "Write access required" }, 403);
+      const config = yield* ServerConfig;
+      const orchestrator = yield* OrchestratorV2;
+      const body = yield* readJsonBody();
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const nodeId = String(body.nodeId ?? "");
+      const frozen = Boolean(body.frozen);
+      const reason = typeof body.reason === "string" ? body.reason : null;
+      const snapshot = store.setFrozen(nodeId, frozen, reason);
+      if (frozen && nodeId) {
+        const threadId = ThreadId.make(nodeId);
+        const existing = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
+        if (existing._tag === "Some" && existing.value.thread.deletedAt === null) {
+          const stamp = yield* Clock.currentTimeMillis;
+          yield* orchestrator
+            .dispatch({
+              type: "thread.stop",
+              commandId: CommandId.make(`foreman-freeze-stop:${nodeId}:${stamp}`),
+              threadId,
+              reason: reason ?? "Frozen",
+              stopDelegatedTasks: true,
+            })
+            .pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("foreman.nodeGraph.freezeStopFailed", { nodeId, cause }),
+              ),
+            );
+        }
+      }
+      return jsonOk(snapshot);
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/node-graph/stop",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationOperateScope))
+        return jsonOk({ error: "Write access required" }, 403);
+      const orchestrator = yield* OrchestratorV2;
+      const body = yield* readJsonBody();
+      const rawIds = Array.isArray(body.nodeIds)
+        ? body.nodeIds.filter((v): v is string => typeof v === "string" && v.length > 0)
+        : typeof body.nodeId === "string" && body.nodeId.length > 0
+          ? [body.nodeId]
+          : [];
+      const reason = typeof body.reason === "string" ? body.reason : "Stopped from Node Graph";
+      const stoppedIds: string[] = [];
+      const skippedIds: string[] = [];
+      const stamp = yield* Clock.currentTimeMillis;
+      for (const nodeId of new Set(rawIds)) {
+        const threadId = ThreadId.make(nodeId);
+        const existing = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
+        if (existing._tag === "None" || existing.value.thread.deletedAt !== null) {
+          skippedIds.push(nodeId);
+          continue;
+        }
+        const ok = yield* orchestrator
+          .dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make(`foreman-graph-stop:${nodeId}:${stamp}`),
+            threadId,
+            reason,
+            stopDelegatedTasks: true,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catch((cause) =>
+              Effect.logWarning("foreman.nodeGraph.stopFailed", { nodeId, cause }).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+        if (ok) stoppedIds.push(nodeId);
+        else skippedIds.push(nodeId);
+      }
+      return jsonOk({ stoppedIds, skippedIds });
+    }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(
     "POST",

@@ -241,6 +241,15 @@ export const nodeGraphApi = {
       body: JSON.stringify({ nodeId, frozen, reason }),
     });
   },
+  stopNodes(nodeIds: readonly string[], reason?: string) {
+    return requestJson<{ readonly stoppedIds: readonly string[]; readonly skippedIds: readonly string[] }>(
+      "/api/foreman/node-graph/stop",
+      {
+        method: "POST",
+        body: JSON.stringify({ nodeIds, reason }),
+      },
+    );
+  },
   linkLegacyNode(nodeId: string, threadId: string) {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/link", {
       method: "POST",

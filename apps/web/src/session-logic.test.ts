@@ -104,6 +104,7 @@ describe("V2 session presentation", () => {
     const runId = RunId.make("run-stop-while-starting");
 
     for (const status of ["preparing", "starting", "running"] as const) {
+      expect(deriveCanInterruptRunningThread(true, runtimeWithStatus(status, null))).toBe(true);
       const runtime = runtimeWithStatus(status, runId);
       expect(deriveCanInterruptRunningThread(true, runtime)).toBe(true);
     }

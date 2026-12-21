@@ -1227,9 +1227,13 @@ export function deriveCanInterruptRunningThread(
   hasActiveThread: boolean,
   runtime: ThreadStructureRuntime | null,
 ): boolean {
+  if (!hasActiveThread || runtime === null) return false;
   return (
-    hasActiveThread &&
-    (derivePhase(runtime) === "running" || threadRuntimeHasInterruptibleRun(runtime))
+    runtime.status === "preparing" ||
+    runtime.status === "starting" ||
+    runtime.status === "running" ||
+    runtime.status === "waiting" ||
+    threadRuntimeHasInterruptibleRun(runtime)
   );
 }
 

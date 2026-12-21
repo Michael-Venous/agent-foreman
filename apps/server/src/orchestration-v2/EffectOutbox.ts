@@ -247,7 +247,7 @@ export interface EffectOutboxV2Shape {
     messageId: MessageId,
   ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
-    readonly threadId: ThreadId;
+    readonly threadId?: ThreadId | undefined;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
@@ -567,19 +567,33 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* ({ threadId, effectTypes, reason }) {
           if (effectTypes.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
-          const rows = yield* sql<{ readonly effect_id: string }>`
-            UPDATE orchestration_v2_effect_outbox
-            SET
-              status = 'cancelled',
-              lease_owner = NULL,
-              completed_at = ${now},
-              updated_at = ${now},
-              last_error = ${reason}
-            WHERE thread_id = ${threadId}
-              AND status IN ('pending', 'running')
-              AND effect_type IN ${sql.in(effectTypes)}
-            RETURNING effect_id
-          `;
+          const rows =
+            threadId === undefined
+              ? yield* sql<{ readonly effect_id: string }>`
+                  UPDATE orchestration_v2_effect_outbox
+                  SET
+                    status = 'cancelled',
+                    lease_owner = NULL,
+                    completed_at = ${now},
+                    updated_at = ${now},
+                    last_error = ${reason}
+                  WHERE status IN ('pending', 'running')
+                    AND effect_type IN ${sql.in(effectTypes)}
+                  RETURNING effect_id
+                `
+              : yield* sql<{ readonly effect_id: string }>`
+                  UPDATE orchestration_v2_effect_outbox
+                  SET
+                    status = 'cancelled',
+                    lease_owner = NULL,
+                    completed_at = ${now},
+                    updated_at = ${now},
+                    last_error = ${reason}
+                  WHERE thread_id = ${threadId}
+                    AND status IN ('pending', 'running')
+                    AND effect_type IN ${sql.in(effectTypes)}
+                  RETURNING effect_id
+                `;
           return rows.map(({ effect_id }) => effect_id);
         },
         Effect.mapError((cause) => new EffectOutboxError({ operation: "cancel-unsettled", cause })),

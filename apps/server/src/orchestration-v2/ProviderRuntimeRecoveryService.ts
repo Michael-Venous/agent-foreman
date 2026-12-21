@@ -19,6 +19,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { ServerConfig } from "../config.ts";
+import { detectHostReboot, recordCurrentBootId } from "./BootIdentity.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -174,6 +176,7 @@ const cancelledItem = (
       };
 
 export const make = Effect.gen(function* () {
+  const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const settings = yield* ServerSettings.ServerSettingsService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -1116,6 +1119,17 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    const stateDir = Option.isSome(serverConfig) ? serverConfig.value.stateDir : null;
+    const bootCheck =
+      trigger === "startup" && stateDir !== null
+        ? detectHostReboot(stateDir)
+        : { rebooted: false, currentBootId: null, previousBootId: null };
+    if (bootCheck.rebooted) {
+      yield* Effect.logInfo(
+        "Host reboot detected; skipping automatic session continuation and queued run resends.",
+        { previousBootId: bootCheck.previousBootId, currentBootId: bootCheck.currentBootId },
+      );
+    }
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")
@@ -1148,6 +1162,7 @@ export const make = Effect.gen(function* () {
             ),
           );
           const enabled =
+            !bootCheck.rebooted &&
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
@@ -1175,6 +1190,23 @@ export const make = Effect.gen(function* () {
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
     }
+    let rebootCancelled = 0;
+    if (bootCheck.rebooted) {
+      const rebootCancelledIds = yield* outbox
+        .cancelUnsettled({
+          effectTypes: ["provider-runtime.continue"],
+          reason: "Skipped automatic resume after PC reboot.",
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
+          ),
+        );
+      if (rebootCancelledIds.length > 0) {
+        yield* outbox.signalCancellations(rebootCancelledIds);
+      }
+      rebootCancelled = rebootCancelledIds.length;
+    }
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(
         (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
@@ -1182,7 +1214,7 @@ export const make = Effect.gen(function* () {
     );
     // After the drain, which cancels every unsettled provider start. A crash before this write
     // leaves the run unstarted, so the next recovery sends it again.
-    if (resends.length > 0) {
+    if (!bootCheck.rebooted && resends.length > 0) {
       yield* eventSink
         .writeWithEffects({ events: [], effects: resends })
         .pipe(
@@ -1191,11 +1223,14 @@ export const make = Effect.gen(function* () {
           ),
         );
     }
+    if (trigger === "startup" && stateDir !== null) {
+      recordCurrentBootId(stateDir, bootCheck.currentBootId);
+    }
     return {
       terminalizedRuns,
       stoppedSessions,
       closedRequests,
-      retiredEffects: retiredEffects + outboxReconciliation.cancelled,
+      retiredEffects: retiredEffects + rebootCancelled + outboxReconciliation.cancelled,
       requeuedEffects: outboxReconciliation.requeued,
     } satisfies ProviderRuntimeReconciliationSummary;
   });

@@ -3453,6 +3453,29 @@ export function NodeGraphPage() {
                         <button
                           type="button"
                           onClick={() => {
+                            const ids = [...selectedNodes];
+                            setContextMenu(null);
+                            void nodeGraphApi
+                              .stopNodes(ids, "Stopped from Node Graph")
+                              .then((res) => {
+                                if (res.stoppedIds.length > 0) {
+                                  setStatusNotice(`Stopped ${res.stoppedIds.length} session(s)`);
+                                }
+                              })
+                              .catch((err) =>
+                                setError(err instanceof Error ? err.message : String(err)),
+                              );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <SquareIcon className="size-3.5 fill-current" />
+                          <span>Stop {selectedNodes.length} sessions</span>
+                        </button>
+                      ) : null}
+                      {selectedNodes.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
                             const freezeNext = anySelectedUnfrozen;
                             const ids = [...selectedNodes];
                             setContextMenu(null);
@@ -3616,13 +3639,36 @@ export function NodeGraphPage() {
                         <span>Session info</span>
                       </button>
 
+                      {liveShell || legacy?.threadId ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const stopId = liveShell?.id ?? legacy?.threadId ?? targetId;
+                            setContextMenu(null);
+                            void nodeGraphApi
+                              .stopNodes([stopId], "Stopped from Node Graph")
+                              .then(() => setStatusNotice("Stop requested"))
+                              .catch((err) =>
+                                setError(err instanceof Error ? err.message : String(err)),
+                              );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <SquareIcon className="size-3.5 fill-current" />
+                          <span>Stop</span>
+                        </button>
+                      ) : null}
+
                       <button
                         type="button"
                         onClick={() => {
                           setContextMenu(null);
                           void nodeGraphApi
                             .setFrozen(targetId, !isFrozen, isFrozen ? null : "Manual freeze")
-                            .then((next) => setSnapshot(next))
+                            .then((next) => {
+                              setSnapshot(next);
+                              if (!isFrozen) setStatusNotice("Session frozen and stopped");
+                            })
                             .catch((err) =>
                               setError(err instanceof Error ? err.message : String(err)),
                             );
@@ -3630,7 +3676,7 @@ export function NodeGraphPage() {
                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
                       >
                         <SnowflakeIcon className="size-3.5 text-slate-200" />
-                        <span>{isFrozen ? "Unfreeze" : "Freeze"}</span>
+                        <span>{isFrozen ? "Unfreeze" : "Freeze & stop"}</span>
                       </button>
 
                       {inFrame ? (
