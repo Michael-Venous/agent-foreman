@@ -115,7 +115,7 @@ function DeviceRow({
           {state}
         </span>
       </div>
-      {metric && metric.utilization != null && (
+      {metric && metric.utilization != null ? (
         <div>
           <div className="flex flex-wrap justify-between gap-1 text-[11px] tabular-nums text-muted-foreground">
             <span>
@@ -135,7 +135,9 @@ function DeviceRow({
             />
           </div>
         </div>
-      )}
+      ) : device.id !== "cpu" ? (
+        <div className="text-[11px] text-amber-500/90">GPU telemetry unavailable</div>
+      ) : null}
       {holder && (
         <div className="break-words leading-5">
           <span className="font-medium">{linked?.title || holder.session || "Unlinked job"}</span>

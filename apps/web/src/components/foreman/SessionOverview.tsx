@@ -114,9 +114,12 @@ export function useResources(enabled = true, version = 0, interval = 10000) {
       pending = true;
       try {
         const value = await requestJson<Resources>("/api/foreman/resources");
-        if (!closed) set(value);
+        if (!closed)
+          set((prev) =>
+            value.devices !== null || !prev?.devices ? value : { ...value, devices: prev.devices },
+          );
       } catch {
-        if (!closed) set({ devices: null, remote: null });
+        if (!closed) set((prev) => (prev?.devices ? prev : { devices: null, remote: null }));
       } finally {
         pending = false;
       }
