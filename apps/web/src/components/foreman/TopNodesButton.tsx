@@ -2,14 +2,19 @@ import { SystemsButton } from "./Systems";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { activity, listedSessions } from "./sessionActivity";
 import { NetworkIcon } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { useDelegatedUnderParent, useVisibleThreadShells } from "~/state/entities";
 
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
-import { NODES_POPOUT_NAME, openNodesPopoutUrl } from "./nodesPopoutBridge";
+import { nodeGraphApi } from "./nodeGraphApi";
+import {
+  NODES_POPOUT_NAME,
+  openNodesPopoutUrl,
+  subscribeNodeGraphUpdated,
+} from "./nodesPopoutBridge";
 
 export const TopNodesButton = memo(function TopNodesButton(props: { readonly className?: string }) {
   const navigate = useNavigate();
@@ -21,6 +26,13 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
   const isMobileViewport = useMediaQuery("max-md");
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const openInPageWindow = isMobileViewport || isCoarsePointer;
+
+  useEffect(() => {
+    void nodeGraphApi.get().catch(() => {});
+    return subscribeNodeGraphUpdated(() => {
+      void nodeGraphApi.get().catch(() => {});
+    });
+  }, []);
 
   const { activeCount, attentionCount } = useMemo(() => {
     let active = 0;

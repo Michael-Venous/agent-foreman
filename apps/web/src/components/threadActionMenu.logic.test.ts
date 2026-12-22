@@ -77,4 +77,56 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
+
+  it("shows single-click Add/Remove Node Graph items for a single workspace", () => {
+    const addItems = buildThreadActionMenuItems({
+      ...baseState,
+      nodeGraph: {
+        isOnActiveGraph: false,
+        activeWorkspaceId: "main",
+        workspaces: [{ id: "main", name: "Main" }],
+      },
+    });
+    expect(addItems[0]).toMatchObject({
+      id: "add-to-node-graph",
+      label: "Add to Node Graph",
+      icon: "network",
+    });
+
+    const removeItems = buildThreadActionMenuItems({
+      ...baseState,
+      nodeGraph: {
+        isOnActiveGraph: true,
+        activeWorkspaceId: "main",
+        workspaces: [{ id: "main", name: "Main" }],
+      },
+    });
+    expect(removeItems[0]).toMatchObject({
+      id: "remove-from-node-graph",
+      label: "Remove from Node Graph",
+      icon: "network",
+    });
+  });
+
+  it("shows workspace submenu when multiple Node Graph workspaces exist", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      nodeGraph: {
+        isOnActiveGraph: false,
+        activeWorkspaceId: "ws-b",
+        workspaces: [
+          { id: "ws-a", name: "Archive" },
+          { id: "ws-b", name: "Main" },
+        ],
+      },
+    });
+    expect(items[0]).toMatchObject({
+      id: "add-to-node-graph",
+      label: "Add to Node Graph",
+      children: [
+        { id: "add-to-node-graph:ws-b", label: "Main", detail: "Active" },
+        { id: "add-to-node-graph:ws-a", label: "Archive" },
+      ],
+    });
+  });
 });

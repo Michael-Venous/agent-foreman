@@ -32,6 +32,11 @@ import {
   threadActionRequiresOperate,
   type ThreadActionMenuId,
 } from "../components/threadActionMenu.logic";
+import {
+  buildNodeGraphMenuState,
+  getCachedNodeGraphSnapshot,
+  nodeGraphApi,
+} from "../components/foreman/nodeGraphApi";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -146,11 +151,15 @@ export function useThreadActionMenu(input: {
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
     const groups = joinableGroups([thread]);
+    const graphSnapshot = getCachedNodeGraphSnapshot();
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
       canFind: onFind !== undefined,
       canRename: onStartRename !== undefined,
+      ...(thread.archivedAt == null
+        ? { nodeGraph: buildNodeGraphMenuState(thread.id, graphSnapshot) }
+        : {}),
       ...(groups ? { grouped: !!thread.group, groups } : {}),
       branch: thread.branch ?? null,
       projectFilter: null,
@@ -202,6 +211,40 @@ export function useThreadActionMenu(input: {
         const result = await snoozeThread(threadRef, preset.snoozedUntil);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           failureToast(m(msg("Failed to snooze thread")), squashAtomCommandFailure(result));
+        }
+        return;
+      }
+      if (action === "add-to-node-graph" || action.startsWith("add-to-node-graph:")) {
+        const workspaceId =
+          action === "add-to-node-graph"
+            ? undefined
+            : action.slice("add-to-node-graph:".length);
+        try {
+          const updated = await nodeGraphApi.addNode(
+            thread.id,
+            workspaceId ? { workspaceId } : undefined,
+          );
+          const workspaceName = updated.workspaces.find((ws) => ws.id === updated.workspaceId)?.name;
+          toastManager.add({
+            type: "success",
+            title: workspaceName
+              ? m(msg`Added to Node Graph (${{ workspace: workspaceName }})`)
+              : m(msg("Added to Node Graph")),
+          });
+        } catch (error) {
+          failureToast(m(msg("Failed to add to Node Graph")), error);
+        }
+        return;
+      }
+      if (action === "remove-from-node-graph") {
+        try {
+          await nodeGraphApi.removeNodes([thread.id]);
+          toastManager.add({
+            type: "success",
+            title: m(msg("Removed from Node Graph")),
+          });
+        } catch (error) {
+          failureToast(m(msg("Failed to remove from Node Graph")), error);
         }
         return;
       }

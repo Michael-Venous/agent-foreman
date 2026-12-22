@@ -57,6 +57,7 @@ import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import {
   isNodesPopoutWindow,
   openThreadInOwnerWindow,
+  subscribeNodeGraphUpdated,
   subscribeOwnerActiveThread,
 } from "./nodesPopoutBridge";
 import { ANNOTATION_HEX, GraphAnnotationLayer } from "./GraphAnnotations";
@@ -692,6 +693,24 @@ export function NodeGraphPage() {
   useEffect(() => {
     void loadSnapshot(null);
   }, [loadSnapshot]);
+
+  useEffect(() => {
+    return subscribeNodeGraphUpdated((updatedWorkspaceId) => {
+      if (gestureRef.current) return;
+      const targetWsId = selectedWorkspaceId ?? updatedWorkspaceId;
+      if (selectedWorkspaceId && updatedWorkspaceId !== selectedWorkspaceId) return;
+      void nodeGraphApi
+        .get(targetWsId)
+        .then((data) => {
+          setSnapshot(data);
+          setSelectedWorkspaceId(data.workspaceId);
+          setError(null);
+        })
+        .catch(() => {
+          // Keep current view on transient refresh errors.
+        });
+    });
+  }, [selectedWorkspaceId]);
 
   // Compute resolved positions (base snapshot + live drag overrides)
   const positions = useMemo(() => {

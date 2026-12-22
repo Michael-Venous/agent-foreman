@@ -1,4 +1,9 @@
 import { SessionOverview } from "./foreman/SessionOverview";
+import {
+  buildNodeGraphMenuState,
+  fetchNodeGraphSnapshotQuick,
+  nodeGraphApi,
+} from "./foreman/nodeGraphApi";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -2760,6 +2765,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           [
+            {
+              id: "add-to-node-graph",
+              label: gt`Add to Node Graph (${{ count }})`,
+              icon: "network",
+              disabled: !canOperateThreads(selectedThreads),
+            },
             ...(groups
               ? buildGroupMenuItems({
                   grouped: selectedThreads.some((thread) => thread.group),
@@ -2872,6 +2883,40 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               );
         if (preset) {
           await snoozeThreads(selectedThreads, preset);
+        }
+        return;
+      }
+      if (clicked.value === "add-to-node-graph") {
+        clearSelection();
+        let addedCount = 0;
+        let firstError: unknown = null;
+        for (const thread of selectedThreads) {
+          try {
+            await nodeGraphApi.addNode(thread.id);
+            addedCount += 1;
+          } catch (error) {
+            if (firstError === null) firstError = error;
+          }
+        }
+        if (firstError !== null) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Failed to add threads to Node Graph`,
+              description: thrownErrorMessage(firstError, m) ?? gt`An error occurred.`,
+            }),
+          );
+        } else if (addedCount > 0) {
+          toastManager.add({
+            type: "success",
+            title: gt`${plural(
+              { count: addedCount },
+              {
+                one: part`Added ${{ count: addedCount }} thread to Node Graph`,
+                other: part`Added ${{ count: addedCount }} threads to Node Graph`,
+              },
+            )}`,
+          });
         }
         return;
       }
@@ -3076,6 +3121,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const groups = joinableGroups([thread]);
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const graphSnapshot =
+          thread.archivedAt == null ? await fetchNodeGraphSnapshotQuick() : null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [{id:"session-brief" as const,label:"Session brief",icon:"list-checks"}, ...buildThreadActionMenuItems({
@@ -3084,6 +3131,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 AuthOrchestrationOperateScope,
               ),
               canTriage: threadTriagePermitted(threadRef.environmentId),
+              ...(thread.archivedAt == null
+                ? { nodeGraph: buildNodeGraphMenuState(thread.id, graphSnapshot) }
+                : {}),
               ...(groups ? { grouped: !!thread.group, groups } : {}),
               branch: thread.branch ?? null,
               // An archived project is not a filter choice.
@@ -3136,6 +3186,54 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
         )
           return;
+        if (clicked.value === "add-to-node-graph" || clicked.value.startsWith("add-to-node-graph:")) {
+          const workspaceId =
+            clicked.value === "add-to-node-graph"
+              ? undefined
+              : clicked.value.slice("add-to-node-graph:".length);
+          try {
+            const updated = await nodeGraphApi.addNode(
+              thread.id,
+              workspaceId ? { workspaceId } : undefined,
+            );
+            const workspaceName = updated.workspaces.find(
+              (ws) => ws.id === updated.workspaceId,
+            )?.name;
+            toastManager.add({
+              type: "success",
+              title: workspaceName
+                ? gt`Added to Node Graph (${{ workspace: workspaceName }})`
+                : gt`Added to Node Graph`,
+            });
+          } catch (error) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt`Failed to add to Node Graph`,
+                description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+              }),
+            );
+          }
+          return;
+        }
+        if (clicked.value === "remove-from-node-graph") {
+          try {
+            await nodeGraphApi.removeNodes([thread.id]);
+            toastManager.add({
+              type: "success",
+              title: gt`Removed from Node Graph`,
+            });
+          } catch (error) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt`Failed to remove from Node Graph`,
+                description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+              }),
+            );
+          }
+          return;
+        }
         if (clicked.value?.startsWith("snooze:")) {
           const preset =
             clicked.value === "snooze:custom"

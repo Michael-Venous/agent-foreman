@@ -7,6 +7,9 @@ import { m, type MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "popout"
+  | "add-to-node-graph"
+  | `add-to-node-graph:${string}`
+  | "remove-from-node-graph"
   | "new-thread-on-branch"
   | "filter-by-project"
   | "turn-into-project"
@@ -143,6 +146,12 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Foreman Node Graph membership for adding/removing the thread from the canvas. */
+  readonly nodeGraph?: {
+    readonly isOnActiveGraph: boolean;
+    readonly activeWorkspaceId: string | null;
+    readonly workspaces: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  };
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -228,11 +237,73 @@ export function buildGroupMenuItems(
   ];
 }
 
+function buildNodeGraphMenuItems(
+  nodeGraph: NonNullable<ThreadActionMenuState["nodeGraph"]>,
+  resolve: MessageResolver = m,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const { isOnActiveGraph, activeWorkspaceId, workspaces } = nodeGraph;
+  if (workspaces.length <= 1) {
+    return [
+      isOnActiveGraph
+        ? {
+            id: "remove-from-node-graph",
+            label: resolve(msg("Remove from Node Graph")),
+            icon: "network",
+          }
+        : {
+            id: "add-to-node-graph",
+            label: resolve(msg("Add to Node Graph")),
+            icon: "network",
+          },
+    ];
+  }
+  const orderedWorkspaces = [
+    ...workspaces.filter((ws) => ws.id === activeWorkspaceId),
+    ...workspaces.filter((ws) => ws.id !== activeWorkspaceId),
+  ];
+  if (!isOnActiveGraph) {
+    return [
+      {
+        id: "add-to-node-graph",
+        label: resolve(msg("Add to Node Graph")),
+        icon: "network",
+        children: orderedWorkspaces.map((ws) => ({
+          id: `add-to-node-graph:${ws.id}` as const,
+          label: ws.name,
+          ...(ws.id === activeWorkspaceId ? { detail: resolve(msg("Active")) } : {}),
+        })),
+      },
+    ];
+  }
+  const otherWorkspaces = orderedWorkspaces.filter((ws) => ws.id !== activeWorkspaceId);
+  return [
+    {
+      id: "remove-from-node-graph",
+      label: resolve(msg("Remove from Node Graph")),
+      icon: "network",
+    },
+    ...(otherWorkspaces.length > 0
+      ? [
+          {
+            id: "add-to-node-graph" as const,
+            label: resolve(msg("Add to Node Graph")),
+            icon: "network",
+            children: otherWorkspaces.map((ws) => ({
+              id: `add-to-node-graph:${ws.id}` as const,
+              label: ws.name,
+            })),
+          },
+        ]
+      : []),
+  ];
+}
+
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    ...(state.nodeGraph ? buildNodeGraphMenuItems(state.nodeGraph, resolve) : []),
     ...(state.canFind
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),

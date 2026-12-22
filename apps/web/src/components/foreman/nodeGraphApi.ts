@@ -1,3 +1,5 @@
+import { broadcastNodeGraphUpdated } from "./nodesPopoutBridge";
+
 export type NodeAnnotationColor = "slate" | "blue" | "violet" | "green" | "amber";
 
 export interface NodeWorkspace {
@@ -136,22 +138,79 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
   return payload;
 }
 
+let cachedActiveGraphSnapshot: NodeGraphSnapshot | null = null;
+
+function recordGraphSnapshot(
+  snapshot: NodeGraphSnapshot,
+  options?: { readonly broadcast?: boolean },
+): NodeGraphSnapshot {
+  if (snapshot.workspaceId === snapshot.activeWorkspaceId) {
+    cachedActiveGraphSnapshot = snapshot;
+  }
+  if (options?.broadcast) {
+    broadcastNodeGraphUpdated(snapshot.workspaceId);
+  }
+  return snapshot;
+}
+
+export function getCachedNodeGraphSnapshot(): NodeGraphSnapshot | null {
+  return cachedActiveGraphSnapshot;
+}
+
+export async function fetchNodeGraphSnapshotQuick(
+  timeoutMs = 200,
+): Promise<NodeGraphSnapshot | null> {
+  if (typeof window === "undefined" || typeof fetch !== "function") {
+    return cachedActiveGraphSnapshot;
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const fetchPromise = nodeGraphApi.get().catch(() => cachedActiveGraphSnapshot);
+  const timeoutPromise = new Promise<NodeGraphSnapshot | null>((resolve) => {
+    timer = setTimeout(() => resolve(cachedActiveGraphSnapshot), timeoutMs);
+  });
+  try {
+    return await Promise.race([fetchPromise, timeoutPromise]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+export function buildNodeGraphMenuState(
+  threadId: string,
+  snapshot: NodeGraphSnapshot | null,
+): {
+  readonly isOnActiveGraph: boolean;
+  readonly activeWorkspaceId: string | null;
+  readonly workspaces: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+} {
+  if (!snapshot) {
+    return { isOnActiveGraph: false, activeWorkspaceId: null, workspaces: [] };
+  }
+  return {
+    isOnActiveGraph: snapshot.nodes.some((node) => node.nodeId === threadId),
+    activeWorkspaceId: snapshot.activeWorkspaceId,
+    workspaces: snapshot.workspaces.map((ws) => ({ id: ws.id, name: ws.name })),
+  };
+}
+
 export const nodeGraphApi = {
   get(workspaceId?: string | null): Promise<NodeGraphSnapshot> {
     const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
-    return requestJson(`/api/foreman/node-graph${query}`, { method: "GET" });
+    return requestJson<NodeGraphSnapshot>(`/api/foreman/node-graph${query}`, { method: "GET" }).then(
+      (snapshot) => recordGraphSnapshot(snapshot),
+    );
   },
   addNode(nodeId: string, options?: { workspaceId?: string | null; x?: number; y?: number }) {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/nodes", {
       method: "POST",
       body: JSON.stringify({ nodeId, ...options }),
-    });
+    }).then((snapshot) => recordGraphSnapshot(snapshot, { broadcast: true }));
   },
   removeNodes(ids: readonly string[], workspaceId?: string | null) {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/nodes/remove", {
       method: "POST",
       body: JSON.stringify({ ids, workspaceId }),
-    });
+    }).then((snapshot) => recordGraphSnapshot(snapshot, { broadcast: true }));
   },
   setLayout(
     positions: Record<string, { x: number; y: number }>,

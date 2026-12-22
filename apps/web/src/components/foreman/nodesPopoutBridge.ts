@@ -19,7 +19,13 @@ export interface ActiveThreadMessage {
   readonly threadId: string | null;
 }
 
-export type NodesBridgeMessage = OpenThreadMessage | ActiveThreadMessage;
+export interface GraphUpdatedMessage {
+  readonly type: "foreman:graph-updated";
+  readonly workspaceId: string;
+  readonly sourceWindowId: string;
+}
+
+export type NodesBridgeMessage = OpenThreadMessage | ActiveThreadMessage | GraphUpdatedMessage;
 
 export function getT3WindowId(): string {
   try {
@@ -201,4 +207,60 @@ export function subscribeOwnerActiveThread(
     return () => {};
   }
   return () => channel?.close();
+}
+
+const GRAPH_UPDATED_EVENT = "foreman:graph-updated";
+
+export function broadcastNodeGraphUpdated(workspaceId: string): void {
+  if (typeof window === "undefined") return;
+  const sourceWindowId = getT3WindowId();
+  const payload: GraphUpdatedMessage = {
+    type: "foreman:graph-updated",
+    workspaceId,
+    sourceWindowId,
+  };
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(CHANNEL_NAME);
+      ch.postMessage(payload);
+      ch.close();
+    }
+  } catch {
+    // Ignore BroadcastChannel errors.
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(GRAPH_UPDATED_EVENT, { detail: { workspaceId } }));
+  } catch {
+    // Ignore CustomEvent errors.
+  }
+}
+
+export function subscribeNodeGraphUpdated(
+  onUpdated: (workspaceId: string) => void,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const selfWindowId = getT3WindowId();
+  let channel: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel(CHANNEL_NAME);
+      channel.onmessage = (event) => {
+        const data = event.data as Partial<GraphUpdatedMessage> | null;
+        if (!data || data.type !== "foreman:graph-updated") return;
+        if (data.sourceWindowId === selfWindowId) return;
+        if (typeof data.workspaceId === "string") onUpdated(data.workspaceId);
+      };
+    }
+  } catch {
+    channel = null;
+  }
+  const onLocalEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ readonly workspaceId?: string }>).detail;
+    if (typeof detail?.workspaceId === "string") onUpdated(detail.workspaceId);
+  };
+  window.addEventListener(GRAPH_UPDATED_EVENT, onLocalEvent);
+  return () => {
+    window.removeEventListener(GRAPH_UPDATED_EVENT, onLocalEvent);
+    channel?.close();
+  };
 }

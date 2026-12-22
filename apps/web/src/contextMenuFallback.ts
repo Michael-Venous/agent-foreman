@@ -60,12 +60,26 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "line", attrs: { x1: "10", x2: "8", y1: "3", y2: "21" } },
     { tag: "line", attrs: { x1: "16", x2: "14", y1: "3", y2: "21" } },
   ],
+  "list-checks": [
+    { tag: "path", attrs: { d: "M13 5h8" } },
+    { tag: "path", attrs: { d: "M13 12h8" } },
+    { tag: "path", attrs: { d: "M13 19h8" } },
+    { tag: "path", attrs: { d: "m3 17 2 2 4-4" } },
+    { tag: "path", attrs: { d: "m3 7 2 2 4-4" } },
+  ],
   "list-tree": [
     { tag: "path", attrs: { d: "M21 12h-8" } },
     { tag: "path", attrs: { d: "M21 6H8" } },
     { tag: "path", attrs: { d: "M21 18h-8" } },
     { tag: "path", attrs: { d: "M3 6v4c0 1.1.9 2 2 2h3" } },
     { tag: "path", attrs: { d: "M3 10v6c0 1.1.9 2 2 2h3" } },
+  ],
+  network: [
+    { tag: "rect", attrs: { x: "16", y: "16", width: "6", height: "6", rx: "1" } },
+    { tag: "rect", attrs: { x: "2", y: "16", width: "6", height: "6", rx: "1" } },
+    { tag: "rect", attrs: { x: "9", y: "2", width: "6", height: "6", rx: "1" } },
+    { tag: "path", attrs: { d: "M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" } },
+    { tag: "path", attrs: { d: "M12 12V8" } },
   ],
   "mail-open": [
     {
