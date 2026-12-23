@@ -5,7 +5,10 @@ import {
   dispatchPriorityYields,
   planYieldRequests,
   readYieldRecord,
+  YIELD_RETRY_COOLDOWN_MS,
+  YIELD_SESSION_COOLDOWN_MS,
   yieldMetaKey,
+  yieldSessionMetaKey,
   type YieldRecord,
 } from "./HardwareYieldService.ts";
 import type { HardwarePolicy } from "./HardwarePolicy.ts";
@@ -66,7 +69,7 @@ function makeThread(
 }
 
 describe("planYieldRequests", () => {
-  const now = 1_700_000_020_000;
+  const now = 1_700_000_060_000;
 
   it("steers a lower-priority holder when a higher-priority waiter has waited past grace", () => {
     const plans = planYieldRequests({
@@ -80,7 +83,7 @@ describe("planYieldRequests", () => {
               session: "Fumaris Unreal",
               task: "SVT test",
               priority: 3,
-              queued: now - 5_000,
+              queued: now - 35_000,
               duration: 180,
             }),
           ],
@@ -116,7 +119,7 @@ describe("planYieldRequests", () => {
               root: "prio-root",
               contact: "prio-root",
               priority: 2,
-              queued: now - 1_500,
+              queued: now - 15_000,
             }),
           ],
         }),
@@ -135,7 +138,7 @@ describe("planYieldRequests", () => {
       root: "prio-root",
       contact: "prio-root",
       priority: 2,
-      queued: now - 10_000,
+      queued: now - 35_000,
     });
     const base = {
       now,
@@ -198,7 +201,7 @@ describe("planYieldRequests", () => {
             root: "prio-root",
             contact: "prio-root",
             priority,
-            queued: now - 10_000,
+            queued: now - 35_000,
           }),
         ],
       });
@@ -247,7 +250,7 @@ describe("planYieldRequests", () => {
             root: "prio-root",
             contact: "prio-root",
             priority: 2,
-            queued: now - 10_000,
+            queued: now - 35_000,
           }),
         ],
       }),
@@ -302,7 +305,7 @@ describe("planYieldRequests", () => {
     expect(
       planYieldRequests({
         devices,
-        now: now + 61_000,
+        now: now + YIELD_RETRY_COOLDOWN_MS + 1_000,
         getPolicy: (r) => policies.get(r) ?? null,
         resolveRoot: (j) => j.root || j.contact,
         getStopDelivery: () => null,
@@ -310,10 +313,73 @@ describe("planYieldRequests", () => {
       }),
     ).toHaveLength(1);
   });
+
+  it("rate-limits repeat steers across new leases for the same session and device", () => {
+    const newLeaseDevice = (priority: number) =>
+      makeDevice({
+        holder: makeJob({ lease: "200-def-1700000035", root: "thread-holder" }),
+        waiting: [
+          makeJob({
+            root: "prio-root",
+            contact: "prio-root",
+            priority,
+            queued: now - 35_000,
+          }),
+        ],
+      });
+    const recentSessionYield: YieldRecord = {
+      level: 2,
+      waiterRoot: "prio-root",
+      waiterSession: "Aquaris",
+      waiterTask: "task",
+      delivery: "steered",
+      sentAt: now - 60_000,
+      status: "sent",
+    };
+
+    // Suppressed during the 10-minute per-session cooldown for same/lower priority
+    expect(
+      planYieldRequests({
+        devices: [newLeaseDevice(2)],
+        now,
+        getPolicy: () => null,
+        resolveRoot: (j) => j.root || j.contact,
+        getStopDelivery: () => null,
+        getPreviousYield: () => null,
+        getPreviousSessionYield: () => recentSessionYield,
+      }),
+    ).toHaveLength(0);
+
+    // Still escalates immediately if a strictly higher priority tier arrives
+    expect(
+      planYieldRequests({
+        devices: [newLeaseDevice(3)],
+        now,
+        getPolicy: () => null,
+        resolveRoot: (j) => j.root || j.contact,
+        getStopDelivery: () => null,
+        getPreviousYield: () => null,
+        getPreviousSessionYield: () => recentSessionYield,
+      }),
+    ).toHaveLength(1);
+
+    // Allowed again once the per-session cooldown expires
+    expect(
+      planYieldRequests({
+        devices: [newLeaseDevice(2)],
+        now: now + YIELD_SESSION_COOLDOWN_MS,
+        getPolicy: () => null,
+        resolveRoot: (j) => j.root || j.contact,
+        getStopDelivery: () => null,
+        getPreviousYield: () => null,
+        getPreviousSessionYield: () => recentSessionYield,
+      }),
+    ).toHaveLength(1);
+  });
 });
 
 describe("dispatchPriorityYields", () => {
-  const now = 1_700_000_020_000;
+  const now = 1_700_000_060_000;
 
   it("falls back from an archived subagent to its parent and steers with system provenance", async () => {
     const meta = new Map<string, string>();
@@ -363,7 +429,7 @@ describe("dispatchPriorityYields", () => {
                 session: "Priority Lead",
                 task: "timing check",
                 priority: 3,
-                queued: now - 6_000,
+                queued: now - 35_000,
               }),
             ],
           }),
@@ -382,6 +448,55 @@ describe("dispatchPriorityYields", () => {
     });
     const stored = readYieldRecord(meta.get(yieldMetaKey("4060", "100-abc-1700000000")) ?? null);
     expect(stored).toMatchObject({ level: 3, status: "sent", delivery: "steered" });
+    const storedSession = readYieldRecord(
+      meta.get(yieldSessionMetaKey("4060", "holder-root")) ?? null,
+    );
+    expect(storedSession).toMatchObject({ level: 3, status: "sent", delivery: "steered" });
+
+    // A brand-new lease 40 seconds later from the same session must not spam another steer.
+    const second = await Effect.runPromise(
+      dispatchPriorityYields({
+        store: {
+          getMeta: (k) => meta.get(k) ?? null,
+          setMeta: (k, v) => meta.set(k, v),
+          getFrozen: () => null,
+        },
+        orchestrator: {
+          getThreadRecords: (id) => {
+            const thread = threads.get(id);
+            return thread ? Effect.succeed({ thread }) : Effect.fail(new Error("not found"));
+          },
+        },
+        threadManagement: {
+          sendToThread: (input) => {
+            sent.push(input as unknown as Record<string, unknown>);
+            return Effect.succeed({ delivery: "steered" });
+          },
+        },
+        loadDevices: async () => [
+          makeDevice({
+            holder: makeJob({
+              lease: "101-def-1700000040",
+              contact: "holder-root",
+              root: "holder-root",
+            }),
+            waiting: [
+              makeJob({
+                contact: "prio-root",
+                root: "prio-root",
+                session: "Priority Lead",
+                task: "timing check 2",
+                priority: 3,
+                queued: now + 5_000,
+              }),
+            ],
+          }),
+        ],
+        now: () => now + 40_000,
+      }),
+    );
+    expect(second).toEqual({ sent: 0, skipped: 0, failed: 0 });
+    expect(sent).toHaveLength(1);
   });
 
   it("does not steer a pre-upgrade subagent on behalf of its own parent family", async () => {
@@ -428,7 +543,7 @@ describe("dispatchPriorityYields", () => {
                 contact: "same-root",
                 root: "same-root",
                 priority: 3,
-                queued: now - 6_000,
+                queued: now - 35_000,
               }),
             ],
           }),
@@ -477,14 +592,14 @@ describe("dispatchPriorityYields", () => {
             id: "4060",
             holder: makeJob({ lease: "1-a-1", contact: "holder-frozen", root: "holder-frozen" }),
             waiting: [
-              makeJob({ contact: "p", root: "p", priority: 3, queued: now - 6_000 }),
+              makeJob({ contact: "p", root: "p", priority: 3, queued: now - 35_000 }),
             ],
           }),
           makeDevice({
             id: "3090",
             holder: makeJob({ lease: "2-b-2", contact: "holder-bare", root: "holder-bare" }),
             waiting: [
-              makeJob({ contact: "p", root: "p", priority: 3, queued: now - 6_000 }),
+              makeJob({ contact: "p", root: "p", priority: 3, queued: now - 35_000 }),
             ],
           }),
         ],

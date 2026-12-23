@@ -19,8 +19,10 @@ import {
 } from "./SessionBrief.ts";
 
 export const YIELD_META_PREFIX = "hardware-yield:";
-export const YIELD_GRACE_MS = 4_000;
-export const YIELD_RETRY_COOLDOWN_MS = 60_000;
+export const YIELD_SESSION_META_PREFIX = "hardware-yield-session:";
+export const YIELD_GRACE_MS = 30_000;
+export const YIELD_SESSION_COOLDOWN_MS = 10 * 60_000;
+export const YIELD_RETRY_COOLDOWN_MS = 5 * 60_000;
 
 export interface YieldRecord {
   readonly level: number;
@@ -50,6 +52,10 @@ type YieldDeviceSnapshot = Pick<LocalDeviceStatus, "id" | "personal" | "holder" 
 
 export function yieldMetaKey(device: string, lease: string): string {
   return `${YIELD_META_PREFIX}${device}:${lease}`;
+}
+
+export function yieldSessionMetaKey(device: string, holderKey: string): string {
+  return `${YIELD_SESSION_META_PREFIX}${device}:${holderKey}`;
 }
 
 export function encodeYieldRecord(record: YieldRecord): string {
@@ -156,10 +162,13 @@ export function planYieldRequests(input: {
   readonly resolveRoot: (job: PublicJob) => string;
   readonly getStopDelivery: (device: string, lease: string) => string | null;
   readonly getPreviousYield: (device: string, lease: string) => YieldRecord | null;
+  readonly getPreviousSessionYield?: (device: string, holderKey: string) => YieldRecord | null;
   readonly graceMs?: number;
+  readonly sessionCooldownMs?: number;
   readonly retryCooldownMs?: number;
 }): YieldPlan[] {
   const graceMs = input.graceMs ?? YIELD_GRACE_MS;
+  const sessionCooldownMs = input.sessionCooldownMs ?? YIELD_SESSION_COOLDOWN_MS;
   const retryCooldownMs = input.retryCooldownMs ?? YIELD_RETRY_COOLDOWN_MS;
   const plans: YieldPlan[] = [];
 
@@ -215,6 +224,20 @@ export function planYieldRequests(input: {
       ) {
         continue;
       }
+    }
+
+    const holderKey = holderRoot || cleanId(holder.contact);
+    const previousSession =
+      holderKey && input.getPreviousSessionYield
+        ? input.getPreviousSessionYield(device.id, holderKey)
+        : null;
+    if (
+      previousSession &&
+      previousSession.status === "sent" &&
+      chosen.waiterPriority <= previousSession.level &&
+      input.now - previousSession.sentAt < sessionCooldownMs
+    ) {
+      continue;
     }
 
     plans.push({
@@ -341,6 +364,8 @@ export function dispatchPriorityYields(input: {
       getStopDelivery: (device, lease) => input.store.getMeta(`hardware-stop:${device}:${lease}`),
       getPreviousYield: (device, lease) =>
         readYieldRecord(input.store.getMeta(yieldMetaKey(device, lease))),
+      getPreviousSessionYield: (device, holderKey) =>
+        readYieldRecord(input.store.getMeta(yieldSessionMetaKey(device, holderKey))),
     });
 
     let sent = 0;
@@ -413,7 +438,12 @@ export function dispatchPriorityYields(input: {
             delivery: sendResult.delivery,
             status: "sent",
           };
-          input.store.setMeta(key, encodeYieldRecord(record));
+          const encoded = encodeYieldRecord(record);
+          input.store.setMeta(key, encoded);
+          const holderKey = plan.holderRoot || cleanId(plan.holder.contact);
+          if (holderKey) {
+            input.store.setMeta(yieldSessionMetaKey(plan.device, holderKey), encoded);
+          }
           sent += 1;
         } else {
           const record: YieldRecord = {
