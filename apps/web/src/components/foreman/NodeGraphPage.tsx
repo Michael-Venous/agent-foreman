@@ -57,6 +57,8 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import {
   isNodesPopoutWindow,
+  NODES_POPOUT_NAME,
+  openNodesPopoutUrl,
   openThreadInNewWindow,
   openThreadInOwnerWindow,
   subscribeNodeGraphUpdated,
@@ -3065,11 +3067,40 @@ export function NodeGraphPage() {
               <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
             </button>
 
+            {!isPopout ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const graph = window.open(
+                    openNodesPopoutUrl(),
+                    NODES_POPOUT_NAME,
+                    "popup,width=1280,height=800",
+                  );
+                  if (graph) {
+                    graph.focus();
+                    closeModal();
+                  }
+                }}
+                title="Open Node Graph in new window"
+                aria-label="Pop out Node Graph"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <ExternalLinkIcon className="size-4" />
+              </button>
+            ) : null}
+
             <span className="mx-0.5 h-4 w-px bg-border/70" />
 
             <button
               type="button"
-              onClick={closeModal}
+              onClick={() => {
+                if (isPopout) {
+                  window.close();
+                  if (!window.closed) closeModal();
+                } else {
+                  closeModal();
+                }
+              }}
               title="Close Node Graph"
               aria-label="Close Node Graph"
               className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

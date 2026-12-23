@@ -4,17 +4,12 @@ import { activity, listedSessions } from "./sessionActivity";
 import { NetworkIcon } from "lucide-react";
 import { memo, useEffect, useMemo } from "react";
 
-import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { useDelegatedUnderParent, useVisibleThreadShells } from "~/state/entities";
 
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { nodeGraphApi } from "./nodeGraphApi";
-import {
-  NODES_POPOUT_NAME,
-  openNodesPopoutUrl,
-  subscribeNodeGraphUpdated,
-} from "./nodesPopoutBridge";
+import { subscribeNodeGraphUpdated } from "./nodesPopoutBridge";
 
 export const TopNodesButton = memo(function TopNodesButton(props: { readonly className?: string }) {
   const navigate = useNavigate();
@@ -23,9 +18,6 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
   const isGraphOpen = pathname === "/graph";
   const shells = useVisibleThreadShells();
   const delegatedUnderParent = useDelegatedUnderParent();
-  const isMobileViewport = useMediaQuery("max-md");
-  const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
-  const openInPageWindow = isMobileViewport || isCoarsePointer;
 
   useEffect(() => {
     void nodeGraphApi.get().catch(() => {});
@@ -50,17 +42,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
       closeModal();
       return;
     }
-    if (openInPageWindow) {
-      void navigate({ to: "/graph" });
-      return;
-    }
-    const graph = window.open(
-      openNodesPopoutUrl(),
-      NODES_POPOUT_NAME,
-      "popup,width=1280,height=800",
-    );
-    if (graph) graph.focus();
-    else void navigate({ to: "/graph" });
+    void navigate({ to: "/graph" });
   };
 
   return (
@@ -71,7 +53,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
         onClick={handleClick}
         aria-pressed={isGraphOpen}
         aria-label={`Open Node Graph, ${activeCount} working, ${attentionCount} need you`}
-        title={openInPageWindow ? "Node Graph" : "Node Graph (opens in window)"}
+        title="Node Graph"
         className={cn(
           "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-xs [-webkit-app-region:no-drag]",
           isGraphOpen

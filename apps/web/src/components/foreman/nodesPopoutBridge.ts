@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 export const NODES_POPOUT_NAME = "foreman-nodes";
+export const SYSTEMS_POPOUT_NAME = "foreman-systems";
 const CHANNEL_NAME = "foreman-nodes-control";
 const OWNER_STORAGE_KEY = "foreman:window-owner-id";
 
@@ -60,6 +61,13 @@ export function getNodesPopoutOwnerId(): string | null {
 export function openNodesPopoutUrl(): string {
   const ownerId = getT3WindowId();
   return `/graph?owner=${encodeURIComponent(ownerId)}`;
+}
+
+export function openSystemsPopout(): Window | null {
+  if (typeof window === "undefined") return null;
+  const win = window.open("/systems", SYSTEMS_POPOUT_NAME, "popup,width=760,height=780");
+  if (win) win.focus();
+  return win;
 }
 
 export function threadUrl(environmentId: string, threadId: string): string {

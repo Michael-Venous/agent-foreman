@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CpuIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { CpuIcon, ExternalLinkIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { deviceNames } from "./HardwarePolicy";
 import { requestJson } from "./nodeGraphApi";
+import { openSystemsPopout, SYSTEMS_POPOUT_NAME } from "./nodesPopoutBridge";
 import { useResources, type Device } from "./SessionOverview";
 
 type Reading = {
@@ -223,18 +225,20 @@ function DeviceRow({
   );
 }
 
-function SystemsDialog({ close }: { close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
+function SystemsContent({
+  onClose,
+  onPopout,
+  autoFocusClose = false,
+}: {
+  readonly onClose: () => void;
+  readonly onPopout?: (() => void) | undefined;
+  readonly autoFocusClose?: boolean;
+}) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [failure, setFailure] = useState(false);
   const [version, bump] = useState(0);
   const [stamp, setStamp] = useState(0);
   const resources = useResources(true, version, 5000);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
   useEffect(() => {
     let done = false;
     let pending = false;
@@ -263,6 +267,124 @@ function SystemsDialog({ close }: { close: () => void }) {
       document.removeEventListener("visibilitychange", load);
     };
   }, [version]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-1 border-b border-border px-4 py-3">
+        <h2 className="flex-1 text-base font-semibold">Systems</h2>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {stamp ? new Date(stamp).toLocaleTimeString() : "Checking…"}
+        </span>
+        <button
+          type="button"
+          title="Refresh systems"
+          aria-label="Refresh systems"
+          className="rounded-lg p-2 hover:bg-muted"
+          onClick={() => bump((n) => n + 1)}
+        >
+          <RefreshCwIcon className="size-4" />
+        </button>
+        {onPopout ? (
+          <button
+            type="button"
+            title="Open Systems in new window"
+            aria-label="Pop out Systems"
+            className="rounded-lg p-2 hover:bg-muted"
+            onClick={onPopout}
+          >
+            <ExternalLinkIcon className="size-4" />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          autoFocus={autoFocusClose}
+          title="Close systems"
+          aria-label="Close systems"
+          className="rounded-lg p-2 hover:bg-muted"
+          onClick={onClose}
+        >
+          <XIcon className="size-4" />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-3 text-xs">
+        <p className="mb-3 px-1 leading-5 text-muted-foreground">
+          Reserve blocks new agent jobs until you release. Stop asks the current holder to finish
+          safely.
+        </p>
+        {(failure || resources?.devices === null) && (
+          <p role="alert" className="mb-3 text-amber-500">
+            Some readings are unavailable. Refresh to retry.
+          </p>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2">
+          {machines.map((m) => {
+            const host = snapshot?.metrics?.[m.key];
+            return (
+              <section
+                key={m.key}
+                className="rounded-xl border border-border bg-background/60 px-3"
+              >
+                <div className="py-3">
+                  <h3 className="flex items-center gap-2 text-sm font-semibold">
+                    <span
+                      className={
+                        "size-2 rounded-full " +
+                        (host && !failure ? "bg-emerald-500" : "bg-muted-foreground")
+                      }
+                    />
+                    {m.name}
+                  </h3>
+                  <div className="mt-1 text-[11px] tabular-nums text-muted-foreground">
+                    {failure
+                      ? "Last reading unavailable"
+                      : !snapshot
+                        ? "Connecting…"
+                        : !host
+                          ? "Unreachable"
+                          : [
+                              host.cpu != null ? host.cpu + "% CPU" : "",
+                              host.capacity && host.ram != null
+                                ? gb(host.ram) + " / " + gb(host.capacity) + " GB RAM"
+                                : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                  </div>
+                </div>
+                {m.ids.map((id) => {
+                  const device = resources?.devices?.find((d) => d.id === id);
+                  if (!device) return null;
+                  const metric =
+                    m.key === "main"
+                      ? device
+                      : (host?.cards?.[id] ??
+                        (host?.gpu != null ? { utilization: host.gpu } : undefined));
+                  return (
+                    <DeviceRow
+                      key={id + ":" + device.holder?.lease}
+                      device={device}
+                      metric={metric}
+                      manage={!!snapshot?.canManage}
+                      refresh={() => bump((n) => n + 1)}
+                    />
+                  );
+                })}
+              </section>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SystemsDialog({ close }: { close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
   return createPortal(
     <dialog
       ref={ref}
@@ -279,99 +401,58 @@ function SystemsDialog({ close }: { close: () => void }) {
       className="fixed inset-0 m-auto max-h-[94dvh] w-[min(44rem,calc(100vw-1rem))] max-w-none rounded-2xl border border-border bg-popover p-0 text-popover-foreground shadow-2xl backdrop:bg-black/50"
     >
       <div className="flex max-h-[93dvh] flex-col">
-        <div className="flex items-center gap-1 border-b border-border px-4 py-3">
-          <h2 className="flex-1 text-base font-semibold">Systems</h2>
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {stamp ? new Date(stamp).toLocaleTimeString() : "Checking…"}
-          </span>
-          <button
-            type="button"
-            aria-label="Refresh systems"
-            className="rounded-lg p-2 hover:bg-muted"
-            onClick={() => bump((n) => n + 1)}
-          >
-            <RefreshCwIcon className="size-4" />
-          </button>
-          <button
-            type="button"
-            autoFocus
-            aria-label="Close systems"
-            className="rounded-lg p-2 hover:bg-muted"
-            onClick={close}
-          >
-            <XIcon className="size-4" />
-          </button>
-        </div>
-        <div className="min-h-0 overflow-auto overscroll-contain p-3 text-xs">
-          <p className="mb-3 px-1 leading-5 text-muted-foreground">
-            Reserve blocks new agent jobs until you release. Stop asks the current holder to finish
-            safely.
-          </p>
-          {(failure || resources?.devices === null) && (
-            <p role="alert" className="mb-3 text-amber-500">
-              Some readings are unavailable. Refresh to retry.
-            </p>
-          )}
-          <div className="grid gap-3 sm:grid-cols-2">
-            {machines.map((m) => {
-              const host = snapshot?.metrics?.[m.key];
-              return (
-                <section
-                  key={m.key}
-                  className="rounded-xl border border-border bg-background/60 px-3"
-                >
-                  <div className="py-3">
-                    <h3 className="flex items-center gap-2 text-sm font-semibold">
-                      <span
-                        className={
-                          "size-2 rounded-full " +
-                          (host && !failure ? "bg-emerald-500" : "bg-muted-foreground")
-                        }
-                      />
-                      {m.name}
-                    </h3>
-                    <div className="mt-1 text-[11px] tabular-nums text-muted-foreground">
-                      {failure
-                        ? "Last reading unavailable"
-                        : !snapshot
-                          ? "Connecting…"
-                          : !host
-                            ? "Unreachable"
-                            : [
-                                host.cpu != null ? host.cpu + "% CPU" : "",
-                                host.capacity && host.ram != null
-                                  ? gb(host.ram) + " / " + gb(host.capacity) + " GB RAM"
-                                  : "",
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                    </div>
-                  </div>
-                  {m.ids.map((id) => {
-                    const device = resources?.devices?.find((d) => d.id === id);
-                    if (!device) return null;
-                    const metric =
-                      m.key === "main"
-                        ? device
-                        : (host?.cards?.[id] ??
-                          (host?.gpu != null ? { utilization: host.gpu } : undefined));
-                    return (
-                      <DeviceRow
-                        key={id + ":" + device.holder?.lease}
-                        device={device}
-                        metric={metric}
-                        manage={!!snapshot?.canManage}
-                        refresh={() => bump((n) => n + 1)}
-                      />
-                    );
-                  })}
-                </section>
-              );
-            })}
-          </div>
-        </div>
+        <SystemsContent
+          autoFocusClose
+          onClose={close}
+          onPopout={() => {
+            const win = openSystemsPopout();
+            if (win) close();
+          }}
+        />
       </div>
     </dialog>,
+    document.body,
+  );
+}
+
+export function SystemsPage() {
+  const closeModal = useCloseAppModal();
+  const isPopout = typeof window !== "undefined" && window.name === SYSTEMS_POPOUT_NAME;
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = "Systems · T3 Code";
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
+  const handleClose = () => {
+    if (isPopout) {
+      window.close();
+      if (!window.closed) closeModal();
+    } else {
+      closeModal();
+    }
+  };
+
+  return createPortal(
+    <div
+      data-graph-ui
+      className="fixed inset-0 z-[200] flex flex-col bg-background text-foreground"
+    >
+      <SystemsContent
+        onClose={handleClose}
+        onPopout={
+          isPopout
+            ? undefined
+            : () => {
+                const win = openSystemsPopout();
+                if (win) closeModal();
+              }
+        }
+      />
+    </div>,
     document.body,
   );
 }
