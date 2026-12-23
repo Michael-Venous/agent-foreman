@@ -62,6 +62,21 @@ export function openNodesPopoutUrl(): string {
   return `/graph?owner=${encodeURIComponent(ownerId)}`;
 }
 
+export function threadUrl(environmentId: string, threadId: string): string {
+  return `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+}
+
+export function openThreadInNewWindow(environmentId: string, threadId: string): void {
+  if (typeof window === "undefined") return;
+  const url = threadUrl(environmentId, threadId);
+  const win = window.open(url, `foreman-chat-${threadId}`, "popup,width=1200,height=860");
+  if (win) {
+    win.focus();
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 /**
  * When called from the Nodes popout window, tells the exact owning chat window
  * to navigate to `(environmentId, threadId)` while keeping Nodes open.

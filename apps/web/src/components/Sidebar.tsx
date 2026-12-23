@@ -4,6 +4,7 @@ import {
   fetchNodeGraphSnapshotQuick,
   nodeGraphApi,
 } from "./foreman/nodeGraphApi";
+import { openThreadInNewWindow } from "./foreman/nodesPopoutBridge";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -3166,6 +3167,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               canRename: !fromSearch,
               canPopout: threadPopoutWindowsEnabled && threadPopoutsSupported,
               isPoppedOut: wasPoppedOut,
+              canOpenInNewWindow: !(threadPopoutWindowsEnabled && threadPopoutsSupported),
               supports: {
                 settlement: configLoaded,
                 autoSettleOptOut: supportsAutoSettleOptOut,
@@ -3300,6 +3302,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "popout":
             if (wasPoppedOut) closeThreadPopout(threadRef);
             else void openThreadPopout(threadRef);
+            return;
+          case "open-in-new-window":
+            openThreadInNewWindow(threadRef.environmentId, threadRef.threadId);
             return;
           case "settle":
             attemptSettle(threadRef);

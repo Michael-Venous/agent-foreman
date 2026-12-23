@@ -129,4 +129,18 @@ describe("buildThreadActionMenuItems", () => {
       ],
     });
   });
+
+  it("shows Open in new window when enabled and keeps it enabled without operate permission", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      canOpenInNewWindow: true,
+    });
+    expect(items.find((item) => item.id === "open-in-new-window")).toMatchObject({
+      id: "open-in-new-window",
+      label: "Open in new window",
+      icon: "square-arrow-out-up-right",
+    });
+    expect(items.find((item) => item.id === "open-in-new-window")?.disabled).toBeUndefined();
+  });
 });

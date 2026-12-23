@@ -37,6 +37,7 @@ import {
   getCachedNodeGraphSnapshot,
   nodeGraphApi,
 } from "../components/foreman/nodeGraphApi";
+import { openThreadInNewWindow } from "../components/foreman/nodesPopoutBridge";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -157,6 +158,7 @@ export function useThreadActionMenu(input: {
       canTriage: threadTriagePermitted(threadRef.environmentId),
       canFind: onFind !== undefined,
       canRename: onStartRename !== undefined,
+      canOpenInNewWindow: true,
       ...(thread.archivedAt == null
         ? { nodeGraph: buildNodeGraphMenuState(thread.id, graphSnapshot) }
         : {}),
@@ -272,6 +274,9 @@ export function useThreadActionMenu(input: {
           return;
         case "find":
           onFind?.(threadRef);
+          return;
+        case "open-in-new-window":
+          openThreadInNewWindow(threadRef.environmentId, threadRef.threadId);
           return;
         case "project-settings": {
           const project = projects.find(

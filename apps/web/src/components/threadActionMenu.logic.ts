@@ -7,6 +7,7 @@ import { m, type MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "popout"
+  | "open-in-new-window"
   | "add-to-node-graph"
   | `add-to-node-graph:${string}`
   | "remove-from-node-graph"
@@ -111,6 +112,8 @@ export interface ThreadActionMenuState {
   /** Labs pop-out windows are on and this surface can open one. */
   readonly canPopout?: boolean;
   readonly isPoppedOut?: boolean;
+  /** Web browser popout window fallback when native Electron popouts aren't active. */
+  readonly canOpenInNewWindow?: boolean;
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   readonly grouped?: boolean;
@@ -159,6 +162,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
   return ![
     "find",
     "popout",
+    "open-in-new-window",
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
@@ -321,7 +325,15 @@ export function buildThreadActionMenuItems(
                 icon: "square-arrow-out-up-right",
               },
         ]
-      : []),
+      : state.canOpenInNewWindow
+        ? [
+            {
+              id: "open-in-new-window" as const,
+              label: resolve(msg("Open in new window")),
+              icon: "square-arrow-out-up-right",
+            },
+          ]
+        : []),
     ...(state.branch
       ? [
           {

@@ -5,6 +5,7 @@ import {
   ChevronDownIcon,
   CopyIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   FolderIcon,
   GitBranchIcon,
   GridIcon,
@@ -56,6 +57,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import {
   isNodesPopoutWindow,
+  openThreadInNewWindow,
   openThreadInOwnerWindow,
   subscribeNodeGraphUpdated,
   subscribeOwnerActiveThread,
@@ -3553,6 +3555,17 @@ export function NodeGraphPage() {
                           >
                             Open chat ({liveShell.title.slice(0, 18)})
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              openThreadInNewWindow(liveShell.environmentId, liveShell.id);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            <ExternalLinkIcon className="size-3.5 text-muted-foreground" />
+                            <span>Open in new window</span>
+                          </button>
                         </>
                       ) : null}
                     </>
@@ -3586,27 +3599,53 @@ export function NodeGraphPage() {
                       })()}
 
                       {liveShell ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setContextMenu(null);
-                            openThreadTarget(liveShell.environmentId, liveShell.id);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
-                        >
-                          Open chat
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              openThreadTarget(liveShell.environmentId, liveShell.id);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            Open chat
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              openThreadInNewWindow(liveShell.environmentId, liveShell.id);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            <ExternalLinkIcon className="size-3.5 text-muted-foreground" />
+                            <span>Open in new window</span>
+                          </button>
+                        </>
                       ) : legacy?.threadId && defaultEnvironmentId ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setContextMenu(null);
-                            openThreadTarget(defaultEnvironmentId, legacy.threadId!);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
-                        >
-                          Open chat
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              openThreadTarget(defaultEnvironmentId, legacy.threadId!);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            Open chat
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              openThreadInNewWindow(defaultEnvironmentId, legacy.threadId!);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            <ExternalLinkIcon className="size-3.5 text-muted-foreground" />
+                            <span>Open in new window</span>
+                          </button>
+                        </>
                       ) : null}
 
                       {liveShell || (legacy?.threadId && defaultEnvironmentId) ? (
