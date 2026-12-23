@@ -62,3 +62,37 @@ export function planClaudeSkillDispatch(
     commandText: `/${last.name}${commandSeparator}${trailing}`.trimEnd(),
   };
 }
+
+/**
+ * Rewrites installed `$skill` mentions for a mid-turn Claude steer.
+ * Claude Code holds `/name` slash commands for a turn of their own, so steers keep
+ * plain text and point Claude directly at each skill's `SKILL.md` path instead.
+ */
+export function rewriteClaudeSkillMentionsForSteer(
+  prompt: string,
+  skills: ReadonlyMap<string, ClaudeSkillTarget>,
+): string {
+  const mentions = [...prompt.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => {
+    const name = match[2] ?? "";
+    const skill = skills.get(name);
+    const start = (match.index ?? 0) + (match[1]?.length ?? 0);
+    if (!skill) return [];
+    return [{ name, skill, start, end: (match.index ?? 0) + match[0].length }];
+  });
+  if (mentions.length === 0) {
+    return prompt;
+  }
+
+  const annotated = new Set<string>();
+  let out = "";
+  let cursor = 0;
+  for (const mention of mentions) {
+    out += `${prompt.slice(cursor, mention.start)}${mention.name}`;
+    if (!annotated.has(mention.name)) {
+      out += ` [The user invoked this skill mid-turn. Read and follow the instructions at: ${mention.skill.path}]`;
+      annotated.add(mention.name);
+    }
+    cursor = mention.end;
+  }
+  return `${out}${prompt.slice(cursor)}`;
+}

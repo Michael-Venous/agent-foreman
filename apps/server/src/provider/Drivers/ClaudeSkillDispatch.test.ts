@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { planClaudeSkillDispatch, type ClaudeSkillTarget } from "./ClaudeSkillDispatch.ts";
+import {
+  planClaudeSkillDispatch,
+  rewriteClaudeSkillMentionsForSteer,
+  type ClaudeSkillTarget,
+} from "./ClaudeSkillDispatch.ts";
 
 const skillPath = (name: string) => `/home/me/.claude/skills/${name}/SKILL.md`;
 
@@ -61,5 +65,25 @@ describe("planClaudeSkillDispatch", () => {
       leadingText: `/interrogate [The user invoked this skill. Follow the instructions at: ${skillPath("interrogate")}] then /interrogate then /implement and /implement the fixes`,
       commandText: "/implement the fixes",
     });
+  });
+});
+
+describe("rewriteClaudeSkillMentionsForSteer", () => {
+  it("leaves plain prompts and unknown shell variables untouched", () => {
+    expect(rewriteClaudeSkillMentionsForSteer("fix the build", SKILLS)).toBe("fix the build");
+    expect(rewriteClaudeSkillMentionsForSteer("echo $HOME then $unknown", SKILLS)).toBe(
+      "echo $HOME then $unknown",
+    );
+  });
+
+  it("inlines skill paths without a leading slash and deduplicates repeated mentions", () => {
+    expect(
+      rewriteClaudeSkillMentionsForSteer(
+        "$review work organized, then $review and $implement",
+        SKILLS,
+      ),
+    ).toBe(
+      `review [The user invoked this skill mid-turn. Read and follow the instructions at: ${skillPath("review")}] work organized, then review and implement [The user invoked this skill mid-turn. Read and follow the instructions at: ${skillPath("implement")}]`,
+    );
   });
 });

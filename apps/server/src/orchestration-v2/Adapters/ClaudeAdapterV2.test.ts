@@ -5157,17 +5157,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   // regression: #48542 Claude Code holds a steer's `/skill` block until the turn ends
-  it.effect("declines a steer that names an installed skill so it runs as the next turn", () =>
+  it.effect("rewrites installed skill mentions inline so a steer joins the running turn", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skill-steer-" });
       const directory = path.join(homePath, "skills", "full-send");
       yield* fs.makeDirectory(directory, { recursive: true });
-      yield* fs.writeFileString(
-        path.join(directory, "SKILL.md"),
-        "---\nname: full-send\n---\nShip it.\n",
-      );
+      const skillFile = path.join(directory, "SKILL.md");
+      yield* fs.writeFileString(skillFile, "---\nname: full-send\n---\nShip it.\n");
       const harness = yield* makeWakeHarnessWithOptions({
         settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
       });
@@ -5200,20 +5198,36 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           },
         });
 
-      // Promotion asks this before steering, from the skills the running turn loaded.
-      const needsOwnTurn = (text: string) =>
-        harness.adapter.needsOwnTurn!({ text, providerThreadId: harness.providerThread.id });
-      assert.isTrue(yield* needsOwnTurn("then fix it with $full-send . Ask it"));
-      assert.isFalse(yield* needsOwnTurn("also check $HOME/cache and $unknown-skill"));
+      assert.isUndefined(harness.adapter.needsOwnTurn);
 
-      const declined = yield* steer("skill-steer", "then fix it with $full-send . Ask it").pipe(
-        Effect.flip,
-      );
-      assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
-      assert.lengthOf(harness.offeredMessages, 1);
+      yield* steer("skill-steer", "then fix it with $full-send . Ask it");
+      assert.lengthOf(harness.offeredMessages, 2);
+      assert.equal(harness.offeredMessages[1]?.priority, "next");
+      const steeredContent = harness.offeredMessages[1]?.message.content;
+      const steeredText =
+        typeof steeredContent === "string"
+          ? steeredContent
+          : Array.isArray(steeredContent)
+            ? steeredContent
+                .filter(
+                  (block): block is { type: "text"; text: string } =>
+                    typeof block === "object" &&
+                    block !== null &&
+                    "type" in block &&
+                    block.type === "text" &&
+                    "text" in block &&
+                    typeof block.text === "string",
+                )
+                .map((block) => block.text)
+                .join("\n")
+            : "";
+      assert.include(steeredText, skillFile);
+      assert.include(steeredText, "full-send [The user invoked this skill mid-turn.");
+      assert.notInclude(steeredText, "with /full-send");
+      assert.notInclude(steeredText, "$full-send");
 
       yield* steer("plain-steer", "also check $HOME/cache and $unknown-skill");
-      assert.equal(harness.offeredMessages[1]?.priority, "next");
+      assert.equal(harness.offeredMessages[2]?.priority, "next");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
