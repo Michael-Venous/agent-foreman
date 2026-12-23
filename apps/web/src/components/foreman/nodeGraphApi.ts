@@ -2,6 +2,33 @@ import { broadcastNodeGraphUpdated } from "./nodesPopoutBridge";
 
 export type NodeAnnotationColor = "slate" | "blue" | "violet" | "green" | "amber";
 
+export type NodeEdgeReportMode = "on_assignment" | "always" | "off";
+
+export type NodeGraphAssignmentStatus =
+  | "active"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted"
+  | "blocked_frozen";
+
+export interface NodeGraphAssignment {
+  readonly id: string;
+  readonly batchId: string;
+  readonly workspaceId: string;
+  readonly ownerId: string;
+  readonly childId: string;
+  readonly childRunId: string | null;
+  readonly prompt: string;
+  readonly title: string | null;
+  readonly status: NodeGraphAssignmentStatus;
+  readonly resultSummary: string | null;
+  readonly error: string | null;
+  readonly deliveredAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 export interface NodeWorkspace {
   readonly id: string;
   readonly name: string;
@@ -21,6 +48,7 @@ export interface NodeEdge {
   readonly owner: string;
   readonly child: string;
   readonly via?: string | undefined;
+  readonly reportMode?: NodeEdgeReportMode | undefined;
   readonly createdAt: number;
   readonly createdBy: string;
 }
@@ -69,6 +97,7 @@ export interface NodeGraphSnapshot {
     Record<string, { readonly frozenAt: number; readonly reason: string | null }>
   >;
   readonly legacyMeta: Readonly<Record<string, NodeLegacyMeta>>;
+  readonly assignments?: readonly NodeGraphAssignment[] | undefined;
   readonly hapiDbAvailable: boolean;
 }
 
@@ -244,7 +273,30 @@ export const nodeGraphApi = {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/edges/remove", {
       method: "POST",
       body: JSON.stringify({ child, workspaceId }),
-    });
+    }).then((snapshot) => recordGraphSnapshot(snapshot, { broadcast: true }));
+  },
+  setEdgeReportMode(
+    child: string,
+    reportMode: NodeEdgeReportMode,
+    workspaceId?: string | null,
+  ) {
+    return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/edges/report-mode", {
+      method: "POST",
+      body: JSON.stringify({ child, reportMode, workspaceId }),
+    }).then((snapshot) => recordGraphSnapshot(snapshot, { broadcast: true }));
+  },
+  cancelAssignment(input: {
+    readonly assignmentId?: string;
+    readonly batchId?: string;
+    readonly childId?: string;
+    readonly workspaceId?: string | null;
+    readonly interrupt?: boolean;
+    readonly reason?: string;
+  }) {
+    return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/assignments/cancel", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }).then((snapshot) => recordGraphSnapshot(snapshot, { broadcast: true }));
   },
   upsertJunction(junction: NodeJunction, workspaceId?: string | null) {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/junctions", {

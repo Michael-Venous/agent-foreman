@@ -40,6 +40,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import { getPrimaryNodeGraphStore } from "../foreman/NodeGraphStore.ts";
+import { buildNodeGraphTeamRoster } from "../foreman/NodeGraphTeamContext.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -2739,7 +2741,16 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const teamRosterContext =
+            compact || slashCommand || bare || turnInput.resume || userText === ""
+              ? ""
+              : yield* buildNodeGraphTeamRoster({
+                  ownerId: String(projection.thread.id),
+                  store: getPrimaryNodeGraphStore(),
+                  loadRecords: (childThreadId) =>
+                    projectionStore.getThreadRecords(childThreadId, ["runs", "runtimeRequests"]),
+                });
+          const context = [delivery.context, sideChatContext, restartNote, teamRosterContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

@@ -160,4 +160,57 @@ describe("T3NodeGraphStore", () => {
       store.close();
     }
   });
+
+  it("persists edge report modes, batch assignments, and cancels active assignments on disconnect", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "graph.sqlite");
+    const store = new T3NodeGraphStore(dbPath, join(dir, "missing-hapi.db"));
+    try {
+      store.connectEdge("mgr", "worker-1");
+      store.connectEdge("mgr", "worker-2");
+      expect(store.getEdgeForChild("worker-1")?.reportMode).toBe("on_assignment");
+
+      store.setEdgeReportMode("worker-2", "always");
+      expect(store.getEdgeForChild("worker-2")?.reportMode).toBe("always");
+
+      const batch = store.createBatch({ ownerId: "mgr", barrier: true });
+      const a1 = store.createAssignment({
+        batchId: batch.id,
+        ownerId: "mgr",
+        childId: "worker-1",
+        childRunId: "run-1",
+        prompt: "Build mesh",
+        title: "Blender",
+      });
+      const a2 = store.createAssignment({
+        batchId: batch.id,
+        ownerId: "mgr",
+        childId: "worker-2",
+        childRunId: "run-2",
+        prompt: "Run tests",
+        title: "Testing",
+      });
+
+      expect(store.listActiveAssignments()).toHaveLength(2);
+      expect(store.getAssignmentForChildRun("worker-1", "run-1")?.id).toBe(a1.id);
+
+      store.recordAssignmentTerminal(a1.id, "completed", "Mesh built cleanly");
+      expect(store.listUnsettledAssignments().map((a) => a.id)).toEqual([a1.id, a2.id]);
+
+      store.disconnectEdge("worker-2");
+      expect(store.getAssignment(a2.id)?.status).toBe("cancelled");
+      expect(store.getAssignment(a1.id)?.status).toBe("completed");
+      expect(store.getSnapshot().edges.map((e) => e.child)).toEqual(["worker-1"]);
+    } finally {
+      store.close();
+    }
+
+    const reopened = new T3NodeGraphStore(dbPath, join(dir, "missing-hapi.db"));
+    try {
+      expect(reopened.listUnsettledAssignments()).toHaveLength(1);
+      expect(reopened.listUnsettledAssignments()[0]?.resultSummary).toBe("Mesh built cleanly");
+    } finally {
+      reopened.close();
+    }
+  });
 });

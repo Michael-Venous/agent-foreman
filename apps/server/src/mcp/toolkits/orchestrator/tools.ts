@@ -397,27 +397,120 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
+const NodeEdgeReportModeSchema = Schema.Literals(["on_assignment", "always", "off"]);
+
+const T3NodeGraphDispatchTarget = Schema.Struct({
+  childId: TrimmedNonEmptyString,
+  task: TrimmedNonEmptyString,
+  title: Schema.optional(TrimmedNonEmptyString),
+});
+
 const T3NodeGraphInput = Schema.Struct({
-  action: Schema.Literals(["snapshot", "subtree", "connect", "disconnect", "freeze", "unfreeze"]),
+  action: Schema.Literals([
+    "snapshot",
+    "subtree",
+    "status",
+    "dispatch",
+    "cancel_assignment",
+    "set_report_mode",
+    "connect",
+    "disconnect",
+    "freeze",
+    "unfreeze",
+  ]),
   workspaceId: Schema.optional(Schema.String),
   ownerId: Schema.optional(Schema.String),
   childId: Schema.optional(Schema.String),
+  childIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  junctionId: Schema.optional(Schema.String),
   nodeId: Schema.optional(Schema.String),
   reason: Schema.optional(Schema.String),
+  task: Schema.optional(TrimmedNonEmptyString),
+  title: Schema.optional(TrimmedNonEmptyString),
+  targets: Schema.optional(Schema.Array(T3NodeGraphDispatchTarget)),
+  barrier: Schema.optional(Schema.Boolean),
+  mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
+  reportMode: Schema.optional(NodeEdgeReportModeSchema),
+  assignmentId: Schema.optional(Schema.String),
+  batchId: Schema.optional(Schema.String),
+  interrupt: Schema.optional(Schema.Boolean),
+  includeSubtree: Schema.optional(Schema.Boolean),
+});
+
+const T3NodeGraphDispatchedItem = Schema.Struct({
+  assignmentId: Schema.String,
+  childId: Schema.String,
+  title: Schema.String,
+  runId: Schema.NullOr(Schema.String),
+  delivery: Schema.NullOr(Schema.Literals(["started", "queued", "steered", "restarted"])),
+  status: Schema.Literals(["active", "blocked_frozen", "failed"]),
+  error: Schema.optional(Schema.String),
+});
+
+const T3NodeGraphTeamMemberStatusSchema = Schema.Struct({
+  childId: Schema.String,
+  ownerId: Schema.String,
+  title: Schema.String,
+  provider: Schema.String,
+  model: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["working", "waiting", "idle", "frozen", "offline"]),
+  frozen: Schema.Boolean,
+  frozenReason: Schema.NullOr(Schema.String),
+  reportMode: NodeEdgeReportModeSchema,
+  activeAssignment: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      batchId: Schema.String,
+      elapsedMs: Schema.Number,
+      prompt: Schema.String,
+    }),
+  ),
+  objective: Schema.NullOr(Schema.String),
+  milestone: Schema.NullOr(Schema.String),
+  latestReply: Schema.NullOr(Schema.String),
+  pendingBlocker: Schema.NullOr(
+    Schema.Struct({
+      requestId: Schema.String,
+      kind: Schema.String,
+    }),
+  ),
 });
 
 const T3NodeGraphResult = Schema.Struct({
   workspaceId: Schema.String,
   activeWorkspaceId: Schema.String,
   nodes: Schema.Array(Schema.String),
-  edges: Schema.Array(Schema.Struct({ owner: Schema.String, child: Schema.String })),
+  edges: Schema.Array(
+    Schema.Struct({
+      owner: Schema.String,
+      child: Schema.String,
+      reportMode: NodeEdgeReportModeSchema,
+    }),
+  ),
   frozenIds: Schema.Array(Schema.String),
   subtreeIds: Schema.optional(Schema.Array(Schema.String)),
+  team: Schema.optional(Schema.Array(T3NodeGraphTeamMemberStatusSchema)),
+  batchId: Schema.optional(Schema.String),
+  barrier: Schema.optional(Schema.Boolean),
+  dispatched: Schema.optional(Schema.Array(T3NodeGraphDispatchedItem)),
+  cancelledAssignmentIds: Schema.optional(Schema.Array(Schema.String)),
+  activeAssignments: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        batchId: Schema.String,
+        ownerId: Schema.String,
+        childId: Schema.String,
+        status: Schema.String,
+      }),
+    ),
+  ),
+  note: Schema.optional(Schema.String),
 });
 
 const T3NodeGraphTool = Tool.make("foreman_node_graph", {
   description:
-    "Inspect or manage the T3 Code Node Graph (workspaces, parent->child oversight edges, subtrees, and frozen nodes). Frozen nodes reject peer and automated wakes.",
+    "Inspect or manage the T3 Code Node Graph and persistent wired teams. Actions: `status` (consolidated team state + briefs), `dispatch` (assign 1 or N wired workers with wait-for-all batch reporting; do not poll), `cancel_assignment`, `set_report_mode` (`on_assignment`|`always`|`off`), `snapshot`, `subtree`, `connect`, `disconnect`, `freeze`, `unfreeze`. Respects Freeze and preserves worker sessions.",
   parameters: T3NodeGraphInput,
   success: T3NodeGraphResult,
   failure: OrchestratorMcpFailure,
@@ -426,7 +519,7 @@ const T3NodeGraphTool = Tool.make("foreman_node_graph", {
 })
   .annotate(Tool.Title, "Inspect or manage T3 Code Node Graph")
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, false);
 
 const BriefTool = Tool.make("update_brief", {
   description:

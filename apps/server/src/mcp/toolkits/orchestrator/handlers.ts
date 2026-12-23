@@ -1,16 +1,28 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  OrchestratorMcpFailure,
+  ThreadId,
+} from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { updateBrief, resourceReport, resourceCommand } from "../../../foreman/SessionBrief.ts";
-import { getPrimaryNodeGraphStore } from "../../../foreman/NodeGraphStore.ts";
+import {
+  getPrimaryNodeGraphStore,
+  type NodeGraphAssignment,
+  type NodeGraphSnapshot,
+} from "../../../foreman/NodeGraphStore.ts";
+import { buildNodeGraphTeamStatus } from "../../../foreman/NodeGraphTeamContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
@@ -341,60 +353,479 @@ const handlers = {
         return yield* service.forceStopThread(scope, input);
       }),
   ),
-  foreman_node_graph: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const store = getPrimaryNodeGraphStore();
-      if (!store) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "T3 Code Node Graph store is not initialized.",
+  foreman_node_graph: McpToolAccess.either(
+    (input) =>
+      input.action === "snapshot" || input.action === "subtree" || input.action === "status",
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const store = getPrimaryNodeGraphStore();
+        if (!store) {
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "T3 Code Node Graph store is not initialized.",
+          });
+        }
+        const wsId = input.workspaceId ?? null;
+        const snap = store.getSnapshot(wsId);
+        const ownerId = input.ownerId ?? (scope.thread?.threadId ? String(scope.thread.threadId) : "");
+        const baseResult = (currentSnap: NodeGraphSnapshot) => ({
+          workspaceId: currentSnap.workspaceId,
+          activeWorkspaceId: currentSnap.activeWorkspaceId,
+          nodes: currentSnap.nodes.map((n) => n.nodeId),
+          edges: currentSnap.edges.map((e) => ({
+            owner: e.owner,
+            child: e.child,
+            reportMode: e.reportMode,
+          })),
+          frozenIds: Object.keys(currentSnap.frozen),
+          activeAssignments: currentSnap.assignments
+            .filter((a) => a.status === "active")
+            .map((a) => ({
+              id: a.id,
+              batchId: a.batchId,
+              ownerId: a.ownerId,
+              childId: a.childId,
+              status: a.status,
+            })),
         });
-      }
-      const wsId = input.workspaceId ?? null;
-      let snap = store.getSnapshot(wsId);
-      let subtreeIds: readonly string[] | undefined;
-      if (input.action === "subtree") {
-        const targetOwner = input.ownerId ?? scope.thread?.threadId ?? "";
-        subtreeIds = targetOwner ? store.getSubtree(targetOwner, wsId) : [];
-      } else if (input.action === "connect") {
-        const owner = input.ownerId ?? scope.thread?.threadId ?? "";
-        const child = input.childId ?? "";
-        if (!owner || !child) {
+
+        if (input.action === "subtree") {
+          const subtreeIds = ownerId ? [...store.getSubtree(ownerId, wsId)] : [];
+          return { ...baseResult(snap), subtreeIds };
+        }
+        if (input.action === "status") {
+          if (!ownerId) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "status requires ownerId when called outside a thread.",
+            });
+          }
+          const team = yield* buildNodeGraphTeamStatus({
+            ownerId,
+            workspaceId: wsId,
+            includeSubtree: input.includeSubtree === true,
+            store,
+            loadRecords: (childThreadId) =>
+              threadManagement.getThreadRecords(childThreadId, [
+                "runs",
+                "messages",
+                "runtimeRequests",
+              ]),
+          });
+          return {
+            ...baseResult(snap),
+            team: [...team],
+          };
+        }
+        return baseResult(snap);
+      }),
+    ),
+    McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const store = getPrimaryNodeGraphStore();
+        if (!store) {
           return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "connect requires ownerId and childId.",
+            code: "orchestration_error",
+            message: "T3 Code Node Graph store is not initialized.",
           });
         }
-        snap = store.connectEdge(owner, child, { workspaceId: wsId, createdBy: "agent" });
-      } else if (input.action === "disconnect") {
-        const child = input.childId ?? "";
-        if (!child) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "disconnect requires childId.",
+        const wsId = input.workspaceId ?? null;
+        const ownerId = input.ownerId ?? (scope.thread?.threadId ? String(scope.thread.threadId) : "");
+        const baseResult = (currentSnap: NodeGraphSnapshot) => ({
+          workspaceId: currentSnap.workspaceId,
+          activeWorkspaceId: currentSnap.activeWorkspaceId,
+          nodes: currentSnap.nodes.map((n) => n.nodeId),
+          edges: currentSnap.edges.map((e) => ({
+            owner: e.owner,
+            child: e.child,
+            reportMode: e.reportMode,
+          })),
+          frozenIds: Object.keys(currentSnap.frozen),
+          activeAssignments: currentSnap.assignments
+            .filter((a) => a.status === "active")
+            .map((a) => ({
+              id: a.id,
+              batchId: a.batchId,
+              ownerId: a.ownerId,
+              childId: a.childId,
+              status: a.status,
+            })),
+        });
+
+        if (input.action === "connect") {
+          const child = input.childId ?? "";
+          if (!ownerId || !child) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "connect requires ownerId and childId.",
+            });
+          }
+          const snap = store.connectEdge(ownerId, child, {
+            workspaceId: wsId,
+            ...(input.reportMode === undefined ? {} : { reportMode: input.reportMode }),
+            createdBy: "agent",
           });
+          return baseResult(snap);
         }
-        snap = store.disconnectEdge(child, wsId);
-      } else if (input.action === "freeze" || input.action === "unfreeze") {
-        const nodeId = input.nodeId ?? input.childId ?? "";
-        if (!nodeId) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: `${input.action} requires nodeId.`,
+
+        if (input.action === "disconnect") {
+          const child = input.childId ?? "";
+          if (!child) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "disconnect requires childId.",
+            });
+          }
+          const snap = store.disconnectEdge(child, wsId);
+          return baseResult(snap);
+        }
+
+        if (input.action === "set_report_mode") {
+          const child = input.childId ?? "";
+          if (!child || !input.reportMode) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "set_report_mode requires childId and reportMode.",
+            });
+          }
+          const snap = yield* Effect.try({
+            try: () => store.setEdgeReportMode(child, input.reportMode!, wsId),
+            catch: (error) =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error instanceof Error ? error.message : String(error),
+              }),
           });
+          return baseResult(snap);
         }
-        snap = store.setFrozen(nodeId, input.action === "freeze", input.reason ?? null);
-      }
-      return {
-        workspaceId: snap.workspaceId,
-        activeWorkspaceId: snap.activeWorkspaceId,
-        nodes: snap.nodes.map((n) => n.nodeId),
-        edges: snap.edges.map((e) => ({ owner: e.owner, child: e.child })),
-        frozenIds: Object.keys(snap.frozen),
-        ...(subtreeIds === undefined ? {} : { subtreeIds: [...subtreeIds] }),
-      };
-    }),
+
+        if (input.action === "freeze" || input.action === "unfreeze") {
+          const nodeId = input.nodeId ?? input.childId ?? "";
+          if (!nodeId) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `${input.action} requires nodeId.`,
+            });
+          }
+          const snap = store.setFrozen(nodeId, input.action === "freeze", input.reason ?? null);
+          return baseResult(snap);
+        }
+
+        if (input.action === "cancel_assignment") {
+          const cancelled: Array<NodeGraphAssignment> = [];
+          const reason = input.reason ?? "Cancelled by manager";
+          if (input.assignmentId) {
+            const item = store.cancelAssignment(input.assignmentId, reason);
+            if (item) cancelled.push(item);
+          } else if (input.batchId) {
+            cancelled.push(...store.cancelBatch(input.batchId, reason));
+          } else if (input.childId) {
+            cancelled.push(...store.cancelActiveAssignmentsForChild(input.childId, reason, wsId));
+          } else {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "cancel_assignment requires assignmentId, batchId, or childId.",
+            });
+          }
+          if (input.interrupt !== false) {
+            for (const item of cancelled) {
+              const childThreadId = ThreadId.make(item.childId);
+              const record = yield* threadManagement
+                .getThreadRecords(childThreadId, [])
+                .pipe(Effect.option);
+              if (Option.isNone(record) || record.value.thread.deletedAt !== null) continue;
+              yield* threadManagement
+                .interruptThread({
+                  projectId: record.value.thread.projectId,
+                  commandId: CommandId.make(`foreman-graph-cancel:${item.id}:${Date.now()}`),
+                  threadId: childThreadId,
+                  reason,
+                })
+                .pipe(Effect.ignore);
+            }
+          }
+          return {
+            ...baseResult(store.getSnapshot(wsId)),
+            cancelledAssignmentIds: cancelled.map((c) => c.id),
+          };
+        }
+
+        if (input.action === "dispatch") {
+          if (!ownerId) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "dispatch requires an owning thread (or explicit ownerId).",
+            });
+          }
+          const snap = store.getSnapshot(wsId);
+          const resolvedTargets: Array<{
+            readonly childId: string;
+            readonly task: string;
+            readonly title?: string | undefined;
+          }> = [];
+          if (input.targets && input.targets.length > 0) {
+            for (const t of input.targets) {
+              resolvedTargets.push({ childId: t.childId, task: t.task, title: t.title });
+            }
+          } else {
+            const sharedTask = input.task;
+            if (!sharedTask) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "dispatch requires `targets` or `task`.",
+              });
+            }
+            let ids: ReadonlyArray<string> = [];
+            if (input.childIds && input.childIds.length > 0) {
+              ids = input.childIds;
+            } else if (input.childId) {
+              ids = [input.childId];
+            } else if (input.junctionId) {
+              const routed = snap.edges
+                .filter((e) => e.owner === ownerId && e.via === input.junctionId)
+                .map((e) => e.child);
+              const junction = snap.junctions.find((j) => j.id === input.junctionId);
+              ids =
+                routed.length > 0
+                  ? routed
+                  : (junction?.targets ?? []).filter((t) =>
+                      snap.edges.some((e) => e.owner === ownerId && e.child === t),
+                    );
+            } else {
+              ids = store.getChildren(ownerId, snap.workspaceId).map((e) => e.child);
+            }
+            const uniqueIds = Array.from(new Set(ids));
+            for (const cid of uniqueIds) {
+              resolvedTargets.push({ childId: cid, task: sharedTask, title: input.title });
+            }
+          }
+
+          if (resolvedTargets.length === 0) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "No wired target children found for dispatch. Connect children in the Node Graph first or specify wired targets.",
+            });
+          }
+
+          const allowedSubtree = new Set(store.getSubtree(ownerId, snap.workspaceId));
+          const unwired = resolvedTargets
+            .map((t) => t.childId)
+            .filter((cid) => !allowedSubtree.has(cid));
+          if (unwired.length > 0) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Refused dispatch to unwired thread(s): ${unwired.join(", ")}. Connect them under ${ownerId} in the Node Graph first.`,
+            });
+          }
+
+          const ownerThreadId = ThreadId.make(ownerId);
+          const ownerRecord = yield* threadManagement
+            .getThreadRecords(ownerThreadId, [])
+            .pipe(Effect.option);
+          const ownerTitle =
+            Option.isSome(ownerRecord) && ownerRecord.value.thread.title?.trim()
+              ? ownerRecord.value.thread.title.trim()
+              : ownerId.slice(0, 8);
+
+          const barrier = input.barrier ?? resolvedTargets.length > 1;
+          const batch = store.createBatch({
+            workspaceId: snap.workspaceId,
+            ownerId,
+            barrier,
+          });
+          const sendMode = input.mode ?? "auto";
+          const dispatched: Array<{
+            readonly assignmentId: string;
+            readonly childId: string;
+            readonly title: string;
+            readonly runId: string | null;
+            readonly delivery: "started" | "queued" | "steered" | "restarted" | null;
+            readonly status: "active" | "blocked_frozen" | "failed";
+            readonly error?: string;
+          }> = [];
+
+          for (const target of resolvedTargets) {
+            const childThreadId = ThreadId.make(target.childId);
+            const frozen = store.getFrozen(target.childId);
+            const childRecordOpt = yield* threadManagement
+              .getThreadRecords(childThreadId, ["runtimeRequests"])
+              .pipe(Effect.option);
+            const childTitle =
+              target.title ??
+              (Option.isSome(childRecordOpt) && childRecordOpt.value.thread.title?.trim()
+                ? childRecordOpt.value.thread.title.trim()
+                : target.childId.slice(0, 8));
+
+            if (frozen !== null) {
+              const reason = `Frozen${frozen.reason ? ` (${frozen.reason})` : ""}`;
+              const blocked = store.createAssignment({
+                batchId: batch.id,
+                workspaceId: snap.workspaceId,
+                ownerId,
+                childId: target.childId,
+                prompt: target.task,
+                title: childTitle,
+                status: "blocked_frozen",
+                error: reason,
+              });
+              dispatched.push({
+                assignmentId: blocked.id,
+                childId: target.childId,
+                title: childTitle,
+                runId: null,
+                delivery: null,
+                status: "blocked_frozen",
+                error: reason,
+              });
+              continue;
+            }
+
+            if (
+              Option.isNone(childRecordOpt) ||
+              childRecordOpt.value.thread.deletedAt !== null ||
+              childRecordOpt.value.thread.archivedAt !== null
+            ) {
+              const failed = store.createAssignment({
+                batchId: batch.id,
+                workspaceId: snap.workspaceId,
+                ownerId,
+                childId: target.childId,
+                prompt: target.task,
+                title: childTitle,
+                status: "failed",
+                error: "Target thread is unavailable or archived.",
+              });
+              dispatched.push({
+                assignmentId: failed.id,
+                childId: target.childId,
+                title: childTitle,
+                runId: null,
+                delivery: null,
+                status: "failed",
+                error: "Target thread is unavailable or archived.",
+              });
+              continue;
+            }
+
+            const blockingQuestion = childRecordOpt.value.runtimeRequests.find(
+              (req) =>
+                req.status === "pending" &&
+                req.kind === "user_input" &&
+                req.responseCapability.type === "live",
+            );
+            if (blockingQuestion) {
+              const errMsg = `Child is waiting on a live question (requestId ${blockingQuestion.id}). Answer it via t3_pending_request before dispatching.`;
+              const failed = store.createAssignment({
+                batchId: batch.id,
+                workspaceId: snap.workspaceId,
+                ownerId,
+                childId: target.childId,
+                prompt: target.task,
+                title: childTitle,
+                status: "failed",
+                error: errMsg,
+              });
+              dispatched.push({
+                assignmentId: failed.id,
+                childId: target.childId,
+                title: childTitle,
+                runId: null,
+                delivery: null,
+                status: "failed",
+                error: errMsg,
+              });
+              continue;
+            }
+
+            const assignment = store.createAssignment({
+              batchId: batch.id,
+              workspaceId: snap.workspaceId,
+              ownerId,
+              childId: target.childId,
+              prompt: target.task,
+              title: childTitle,
+              status: "active",
+            });
+
+            const promptText = `[Manager assignment ${assignment.id} from ${ownerTitle}]\n${target.task}`;
+            const sendOutcome = yield* threadManagement
+              .sendToThread({
+                projectId: childRecordOpt.value.thread.projectId,
+                commandId: CommandId.make(`foreman-graph-dispatch:${assignment.id}`),
+                messageId: MessageId.make(`foreman-graph-dispatch:${assignment.id}`),
+                threadId: childThreadId,
+                senderThreadId: ownerThreadId,
+                text: promptText,
+                attachments: [],
+                mode: sendMode,
+                createdBy: "agent",
+                creationSource: "mcp",
+              })
+              .pipe(
+                Effect.map((res) => ({ ok: true as const, res })),
+                Effect.catch((cause) =>
+                  Effect.succeed({
+                    ok: false as const,
+                    error: cause instanceof Error ? cause.message : String(cause),
+                  }),
+                ),
+              );
+
+            if (sendOutcome.ok) {
+              store.updateAssignmentRun(assignment.id, String(sendOutcome.res.run.id));
+              dispatched.push({
+                assignmentId: assignment.id,
+                childId: target.childId,
+                title: childTitle,
+                runId: String(sendOutcome.res.run.id),
+                delivery: sendOutcome.res.delivery,
+                status: "active",
+              });
+            } else {
+              store.recordAssignmentTerminal(assignment.id, "failed", null, sendOutcome.error);
+              dispatched.push({
+                assignmentId: assignment.id,
+                childId: target.childId,
+                title: childTitle,
+                runId: null,
+                delivery: null,
+                status: "failed",
+                error: sendOutcome.error,
+              });
+            }
+          }
+
+          const activeDispatched = dispatched.filter((d) => d.status === "active").length;
+          if (activeDispatched === 0) {
+            store.markAssignmentsDelivered(
+              dispatched.map((d) => d.assignmentId),
+              batch.id,
+              true,
+            );
+          }
+
+          return {
+            ...baseResult(store.getSnapshot(snap.workspaceId)),
+            batchId: batch.id,
+            barrier,
+            dispatched,
+            note:
+              activeDispatched === 0
+                ? "No assignments started (see dispatched errors/frozen statuses)."
+                : barrier && activeDispatched > 1
+                  ? `Dispatched ${activeDispatched} assignments in wait-for-all batch ${batch.id}. One combined report will arrive automatically when all finish (failures and blockers escalate immediately). Do not poll.`
+                  : `Dispatched ${activeDispatched} assignment${activeDispatched === 1 ? "" : "s"} (batch ${batch.id}). Results will report back automatically when done. Do not poll.`,
+          };
+        }
+
+        return baseResult(store.getSnapshot(wsId));
+      }),
+    ),
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 

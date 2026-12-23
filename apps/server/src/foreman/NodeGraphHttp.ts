@@ -28,8 +28,11 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
   getNodeGraphStoreForStateDir,
+  isNodeEdgeReportMode,
   type T3NodeGraphStore,
   type NodeAnnotation,
+  type NodeEdgeReportMode,
+  type NodeGraphAssignment,
   type NodeJunction,
 } from "./NodeGraphStore.ts";
 import {
@@ -373,6 +376,76 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
         typeof body.workspaceId === "string" ? body.workspaceId : null,
       ),
     ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/node-graph/edges/report-mode",
+    handleRoute((store, body) => {
+      const mode: NodeEdgeReportMode = isNodeEdgeReportMode(body.reportMode)
+        ? body.reportMode
+        : "on_assignment";
+      return store.setEdgeReportMode(
+        String(body.child ?? ""),
+        mode,
+        typeof body.workspaceId === "string" ? body.workspaceId : null,
+      );
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/node-graph/assignments/cancel",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationOperateScope))
+        return jsonOk({ error: "Write access required" }, 403);
+      const config = yield* ServerConfig;
+      const orchestrator = yield* OrchestratorV2;
+      const body = yield* readJsonBody();
+      const store = getNodeGraphStoreForStateDir(config.stateDir);
+      const workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : null;
+      const reason =
+        typeof body.reason === "string" && body.reason.trim()
+          ? body.reason.trim()
+          : "Assignment cancelled from Node Graph";
+      const cancelled: Array<NodeGraphAssignment> = [];
+      if (typeof body.assignmentId === "string" && body.assignmentId.trim()) {
+        const item = store.cancelAssignment(body.assignmentId.trim(), reason);
+        if (item) cancelled.push(item);
+      } else if (typeof body.batchId === "string" && body.batchId.trim()) {
+        cancelled.push(...store.cancelBatch(body.batchId.trim(), reason));
+      } else if (typeof body.childId === "string" && body.childId.trim()) {
+        cancelled.push(...store.cancelActiveAssignmentsForChild(body.childId.trim(), reason, workspaceId));
+      } else {
+        return jsonOk({ error: "Provide assignmentId, batchId, or childId." }, 400);
+      }
+      if (body.interrupt !== false) {
+        const stamp = yield* Clock.currentTimeMillis;
+        for (const item of cancelled) {
+          const threadId = ThreadId.make(item.childId);
+          const existing = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
+          if (existing._tag === "Some" && existing.value.thread.deletedAt === null) {
+            yield* orchestrator
+              .dispatch({
+                type: "thread.stop",
+                commandId: CommandId.make(`foreman-assignment-cancel:${item.id}:${stamp}`),
+                threadId,
+                reason,
+                stopDelegatedTasks: false,
+              })
+              .pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("foreman.nodeGraph.cancelAssignmentStopFailed", {
+                    assignmentId: item.id,
+                    childId: item.childId,
+                    cause,
+                  }),
+                ),
+              );
+          }
+        }
+      }
+      return jsonOk(store.getSnapshot(workspaceId));
+    }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(
     "POST",

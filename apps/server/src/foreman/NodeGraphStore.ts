@@ -6,6 +6,54 @@ import { DatabaseSync } from "node:sqlite";
 
 export type NodeAnnotationColor = "slate" | "blue" | "violet" | "green" | "amber";
 
+export type NodeEdgeReportMode = "on_assignment" | "always" | "off";
+
+export type NodeGraphAssignmentStatus =
+  | "active"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted"
+  | "blocked_frozen";
+
+export type NodeGraphBatchStatus = "active" | "delivered" | "cancelled";
+
+export interface NodeGraphBatch {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly ownerId: string;
+  readonly ownerRunId: string | null;
+  readonly barrier: boolean;
+  readonly status: NodeGraphBatchStatus;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface NodeGraphAssignment {
+  readonly id: string;
+  readonly batchId: string;
+  readonly workspaceId: string;
+  readonly ownerId: string;
+  readonly childId: string;
+  readonly childRunId: string | null;
+  readonly prompt: string;
+  readonly title: string | null;
+  readonly status: NodeGraphAssignmentStatus;
+  readonly resultSummary: string | null;
+  readonly error: string | null;
+  readonly deliveredAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export function isNodeEdgeReportMode(value: unknown): value is NodeEdgeReportMode {
+  return value === "on_assignment" || value === "always" || value === "off";
+}
+
+function normalizeReportMode(value: unknown): NodeEdgeReportMode {
+  return isNodeEdgeReportMode(value) ? value : "on_assignment";
+}
+
 export interface NodeWorkspace {
   readonly id: string;
   readonly name: string;
@@ -25,6 +73,7 @@ export interface NodeEdge {
   readonly owner: string;
   readonly child: string;
   readonly via?: string | undefined;
+  readonly reportMode: NodeEdgeReportMode;
   readonly createdAt: number;
   readonly createdBy: string;
 }
@@ -71,6 +120,7 @@ export interface NodeGraphSnapshot {
   readonly annotations: readonly NodeAnnotation[];
   readonly frozen: Readonly<Record<string, { readonly frozenAt: number; readonly reason: string | null }>>;
   readonly legacyMeta: Readonly<Record<string, NodeLegacyMeta>>;
+  readonly assignments: readonly NodeGraphAssignment[];
   readonly hapiDbAvailable: boolean;
 }
 
@@ -165,11 +215,49 @@ export class T3NodeGraphStore {
         workspace_id TEXT NOT NULL,
         child_id TEXT NOT NULL,
         owner_id TEXT NOT NULL,
+        report_mode TEXT NOT NULL DEFAULT 'on_assignment',
         created_at INTEGER NOT NULL,
         created_by TEXT NOT NULL DEFAULT 'user',
         PRIMARY KEY (workspace_id, child_id),
         FOREIGN KEY (workspace_id) REFERENCES node_workspaces(id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS node_graph_batches (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        owner_run_id TEXT,
+        barrier INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_node_graph_batches_owner
+        ON node_graph_batches (owner_id, status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS node_graph_assignments (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        child_id TEXT NOT NULL,
+        child_run_id TEXT,
+        prompt TEXT NOT NULL,
+        title TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        result_summary TEXT,
+        error TEXT,
+        delivered_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (batch_id) REFERENCES node_graph_batches(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_node_graph_assignments_child
+        ON node_graph_assignments (child_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_node_graph_assignments_batch
+        ON node_graph_assignments (batch_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_node_graph_assignments_owner
+        ON node_graph_assignments (owner_id, workspace_id, status, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS node_junctions (
         workspace_id TEXT NOT NULL,
@@ -240,8 +328,20 @@ export class T3NodeGraphStore {
       );
     `);
 
+    this.ensureEdgeReportModeColumn();
     this.ensureDefaultWorkspace();
     this.autoImportHapiIfEmpty();
+  }
+
+  private ensureEdgeReportModeColumn(): void {
+    const cols = this.db.prepare("PRAGMA table_info(node_edges)").all() as Array<{
+      name?: string;
+    }>;
+    if (!cols.some((c) => c.name === "report_mode")) {
+      this.db.exec(
+        "ALTER TABLE node_edges ADD COLUMN report_mode TEXT NOT NULL DEFAULT 'on_assignment'",
+      );
+    }
   }
 
   getMeta(key: string): string | null {
@@ -270,6 +370,487 @@ export class T3NodeGraphStore {
       .prepare("SELECT owner_id FROM node_edges WHERE workspace_id = ? AND child_id = ?")
       .get(wsId, childId) as { owner_id: string } | undefined;
     return row?.owner_id ?? null;
+  }
+
+  getEdgeForChild(childId: string, workspaceId?: string | null): NodeEdge | null {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const row = this.db
+      .prepare(
+        `SELECT e.owner_id, e.child_id, e.report_mode, e.created_at, e.created_by, r.junction_id
+         FROM node_edges e
+         LEFT JOIN node_edge_routes r ON r.workspace_id = e.workspace_id AND r.child_id = e.child_id
+         WHERE e.workspace_id = ? AND e.child_id = ?`,
+      )
+      .get(wsId, childId) as
+      | {
+          owner_id: string;
+          child_id: string;
+          report_mode: string;
+          created_at: number;
+          created_by: string;
+          junction_id: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      owner: row.owner_id,
+      child: row.child_id,
+      ...(row.junction_id ? { via: row.junction_id } : {}),
+      reportMode: normalizeReportMode(row.report_mode),
+      createdAt: row.created_at,
+      createdBy: row.created_by,
+    };
+  }
+
+  getChildren(ownerId: string, workspaceId?: string | null): readonly NodeEdge[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const rows = this.db
+      .prepare(
+        `SELECT e.owner_id, e.child_id, e.report_mode, e.created_at, e.created_by, r.junction_id
+         FROM node_edges e
+         LEFT JOIN node_edge_routes r ON r.workspace_id = e.workspace_id AND r.child_id = e.child_id
+         WHERE e.workspace_id = ? AND e.owner_id = ?
+         ORDER BY e.created_at ASC`,
+      )
+      .all(wsId, ownerId) as Array<{
+      owner_id: string;
+      child_id: string;
+      report_mode: string;
+      created_at: number;
+      created_by: string;
+      junction_id: string | null;
+    }>;
+    return rows.map((row) => ({
+      owner: row.owner_id,
+      child: row.child_id,
+      ...(row.junction_id ? { via: row.junction_id } : {}),
+      reportMode: normalizeReportMode(row.report_mode),
+      createdAt: row.created_at,
+      createdBy: row.created_by,
+    }));
+  }
+
+  setEdgeReportMode(
+    childId: string,
+    reportMode: NodeEdgeReportMode,
+    workspaceId?: string | null,
+  ): NodeGraphSnapshot {
+    if (!isNodeEdgeReportMode(reportMode)) {
+      throw new Error(`Invalid report mode: ${String(reportMode)}`);
+    }
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const info = this.db
+      .prepare("UPDATE node_edges SET report_mode = ? WHERE workspace_id = ? AND child_id = ?")
+      .run(reportMode, ws, childId);
+    if (Number(info.changes) === 0) {
+      throw new Error(`No parent edge found for child ${childId}`);
+    }
+    this.touchWorkspace(ws);
+    return this.getSnapshot(ws);
+  }
+
+  private mapBatchRow(row: {
+    id: string;
+    workspace_id: string;
+    owner_id: string;
+    owner_run_id: string | null;
+    barrier: number;
+    status: string;
+    created_at: number;
+    updated_at: number;
+  }): NodeGraphBatch {
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      ownerId: row.owner_id,
+      ownerRunId: row.owner_run_id,
+      barrier: row.barrier !== 0,
+      status:
+        row.status === "delivered" || row.status === "cancelled" ? row.status : "active",
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private mapAssignmentRow(row: {
+    id: string;
+    batch_id: string;
+    workspace_id: string;
+    owner_id: string;
+    child_id: string;
+    child_run_id: string | null;
+    prompt: string;
+    title: string | null;
+    status: string;
+    result_summary: string | null;
+    error: string | null;
+    delivered_at: number | null;
+    created_at: number;
+    updated_at: number;
+  }): NodeGraphAssignment {
+    const validStatus: NodeGraphAssignmentStatus =
+      row.status === "completed" ||
+      row.status === "failed" ||
+      row.status === "cancelled" ||
+      row.status === "interrupted" ||
+      row.status === "blocked_frozen"
+        ? row.status
+        : "active";
+    return {
+      id: row.id,
+      batchId: row.batch_id,
+      workspaceId: row.workspace_id,
+      ownerId: row.owner_id,
+      childId: row.child_id,
+      childRunId: row.child_run_id,
+      prompt: row.prompt,
+      title: row.title,
+      status: validStatus,
+      resultSummary: row.result_summary,
+      error: row.error,
+      deliveredAt: row.delivered_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  public createBatch(input: {
+    readonly id?: string;
+    readonly workspaceId?: string | null;
+    readonly ownerId: string;
+    readonly ownerRunId?: string | null;
+    readonly barrier: boolean;
+  }): NodeGraphBatch {
+    const ws = this.resolveWorkspaceId(input.workspaceId);
+    const id = input.id?.trim() || `ngb_${randomUUID()}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO node_graph_batches (id, workspace_id, owner_id, owner_run_id, barrier, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+      )
+      .run(id, ws, input.ownerId, input.ownerRunId ?? null, input.barrier ? 1 : 0, now, now);
+    return {
+      id,
+      workspaceId: ws,
+      ownerId: input.ownerId,
+      ownerRunId: input.ownerRunId ?? null,
+      barrier: input.barrier,
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  public createAssignment(input: {
+    readonly id?: string;
+    readonly batchId: string;
+    readonly workspaceId?: string | null;
+    readonly ownerId: string;
+    readonly childId: string;
+    readonly childRunId?: string | null;
+    readonly prompt: string;
+    readonly title?: string | null;
+    readonly status?: NodeGraphAssignmentStatus;
+    readonly error?: string | null;
+  }): NodeGraphAssignment {
+    const ws = this.resolveWorkspaceId(input.workspaceId);
+    const id = input.id?.trim() || `nga_${randomUUID()}`;
+    const now = Date.now();
+    const status = input.status ?? "active";
+    this.db
+      .prepare(
+        `INSERT INTO node_graph_assignments
+         (id, batch_id, workspace_id, owner_id, child_id, child_run_id, prompt, title, status, result_summary, error, delivered_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)`,
+      )
+      .run(
+        id,
+        input.batchId,
+        ws,
+        input.ownerId,
+        input.childId,
+        input.childRunId ?? null,
+        input.prompt,
+        input.title ?? null,
+        status,
+        input.error ?? null,
+        now,
+        now,
+      );
+    return {
+      id,
+      batchId: input.batchId,
+      workspaceId: ws,
+      ownerId: input.ownerId,
+      childId: input.childId,
+      childRunId: input.childRunId ?? null,
+      prompt: input.prompt,
+      title: input.title ?? null,
+      status,
+      resultSummary: null,
+      error: input.error ?? null,
+      deliveredAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  public updateAssignmentRun(assignmentId: string, childRunId: string): void {
+    this.db
+      .prepare("UPDATE node_graph_assignments SET child_run_id = ?, updated_at = ? WHERE id = ?")
+      .run(childRunId, Date.now(), assignmentId);
+  }
+
+  public recordAssignmentTerminal(
+    assignmentId: string,
+    status: Exclude<NodeGraphAssignmentStatus, "active">,
+    resultSummary: string | null,
+    error: string | null = null,
+  ): NodeGraphAssignment | null {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE node_graph_assignments
+         SET status = ?, result_summary = COALESCE(?, result_summary), error = COALESCE(?, error), updated_at = ?
+         WHERE id = ? AND status = 'active'`,
+      )
+      .run(status, resultSummary, error, now, assignmentId);
+    return this.getAssignment(assignmentId);
+  }
+
+  public markAssignmentsDelivered(
+    assignmentIds: readonly string[],
+    batchId?: string | null,
+    markBatchDelivered = false,
+  ): void {
+    const now = Date.now();
+    const stmt = this.db.prepare(
+      "UPDATE node_graph_assignments SET delivered_at = COALESCE(delivered_at, ?), updated_at = ? WHERE id = ?",
+    );
+    for (const id of assignmentIds) {
+      stmt.run(now, now, id);
+    }
+    if (markBatchDelivered && batchId) {
+      this.db
+        .prepare(
+          "UPDATE node_graph_batches SET status = 'delivered', updated_at = ? WHERE id = ? AND status = 'active'",
+        )
+        .run(now, batchId);
+    }
+  }
+
+  public cancelAssignment(assignmentId: string, reason: string | null = null): NodeGraphAssignment | null {
+    const now = Date.now();
+    const existing = this.getAssignment(assignmentId);
+    if (!existing) return null;
+    this.db
+      .prepare(
+        `UPDATE node_graph_assignments
+         SET status = 'cancelled', error = COALESCE(?, error), delivered_at = COALESCE(delivered_at, ?), updated_at = ?
+         WHERE id = ? AND status = 'active'`,
+      )
+      .run(reason, now, now, assignmentId);
+    this.syncBatchStatusIfEmpty(existing.batchId, now);
+    return this.getAssignment(assignmentId);
+  }
+
+  public cancelBatch(batchId: string, reason: string | null = null): readonly NodeGraphAssignment[] {
+    const now = Date.now();
+    const before = this.getBatchWithAssignments(batchId);
+    if (!before) return [];
+    const active = before.assignments.filter((a) => a.status === "active");
+    this.db
+      .prepare(
+        `UPDATE node_graph_assignments
+         SET status = 'cancelled', error = COALESCE(?, error), delivered_at = COALESCE(delivered_at, ?), updated_at = ?
+         WHERE batch_id = ? AND status = 'active'`,
+      )
+      .run(reason, now, now, batchId);
+    this.db
+      .prepare(
+        "UPDATE node_graph_batches SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'active'",
+      )
+      .run(now, batchId);
+    return active.map((a) => ({
+      ...a,
+      status: "cancelled" as const,
+      error: reason ?? a.error,
+      deliveredAt: a.deliveredAt ?? now,
+      updatedAt: now,
+    }));
+  }
+
+  public cancelActiveAssignmentsForChild(
+    childId: string,
+    reason: string | null = null,
+    workspaceId?: string | null,
+  ): readonly NodeGraphAssignment[] {
+    const now = Date.now();
+    const rows = (
+      workspaceId
+        ? this.db
+            .prepare(
+              `SELECT * FROM node_graph_assignments WHERE workspace_id = ? AND child_id = ? AND status = 'active'`,
+            )
+            .all(this.resolveWorkspaceId(workspaceId), childId)
+        : this.db
+            .prepare(`SELECT * FROM node_graph_assignments WHERE child_id = ? AND status = 'active'`)
+            .all(childId)
+    ) as Array<Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0]>;
+    if (rows.length === 0) return [];
+    const mapped = rows.map((r) => this.mapAssignmentRow(r));
+    const stmt = this.db.prepare(
+      `UPDATE node_graph_assignments
+       SET status = 'cancelled', error = COALESCE(?, error), delivered_at = COALESCE(delivered_at, ?), updated_at = ?
+       WHERE id = ? AND status = 'active'`,
+    );
+    const touchedBatches = new Set<string>();
+    for (const item of mapped) {
+      stmt.run(reason, now, now, item.id);
+      touchedBatches.add(item.batchId);
+    }
+    for (const batchId of touchedBatches) {
+      this.syncBatchStatusIfEmpty(batchId, now);
+    }
+    return mapped.map((item) => ({
+      ...item,
+      status: "cancelled" as const,
+      error: reason ?? item.error,
+      deliveredAt: item.deliveredAt ?? now,
+      updatedAt: now,
+    }));
+  }
+
+  private syncBatchStatusIfEmpty(batchId: string, now = Date.now()): void {
+    const remaining = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM node_graph_assignments
+         WHERE batch_id = ? AND (status = 'active' OR delivered_at IS NULL)`,
+      )
+      .get(batchId) as { c: number };
+    if (remaining.c === 0) {
+      this.db
+        .prepare(
+          "UPDATE node_graph_batches SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'active'",
+        )
+        .run(now, batchId);
+    }
+  }
+
+  public getAssignment(assignmentId: string): NodeGraphAssignment | null {
+    const row = this.db
+      .prepare("SELECT * FROM node_graph_assignments WHERE id = ?")
+      .get(assignmentId) as Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0] | undefined;
+    return row ? this.mapAssignmentRow(row) : null;
+  }
+
+  public getAssignmentForChildRun(
+    childId: string,
+    childRunId: string | null,
+  ): NodeGraphAssignment | null {
+    if (childRunId) {
+      const exact = this.db
+        .prepare(
+          `SELECT * FROM node_graph_assignments
+           WHERE child_id = ? AND child_run_id = ? AND status = 'active'
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(childId, childRunId) as
+        | Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0]
+        | undefined;
+      if (exact) return this.mapAssignmentRow(exact);
+    }
+    const fallback = this.db
+      .prepare(
+        `SELECT * FROM node_graph_assignments
+         WHERE child_id = ? AND child_run_id IS NULL AND status = 'active'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(childId) as Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0] | undefined;
+    return fallback ? this.mapAssignmentRow(fallback) : null;
+  }
+
+  public getActiveAssignmentForChild(
+    childId: string,
+    ownerId?: string | null,
+  ): NodeGraphAssignment | null {
+    const row = (
+      ownerId
+        ? this.db
+            .prepare(
+              `SELECT * FROM node_graph_assignments
+               WHERE child_id = ? AND owner_id = ? AND status = 'active'
+               ORDER BY created_at DESC LIMIT 1`,
+            )
+            .get(childId, ownerId)
+        : this.db
+            .prepare(
+              `SELECT * FROM node_graph_assignments
+               WHERE child_id = ? AND status = 'active'
+               ORDER BY created_at DESC LIMIT 1`,
+            )
+            .get(childId)
+    ) as Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0] | undefined;
+    return row ? this.mapAssignmentRow(row) : null;
+  }
+
+  public getBatchWithAssignments(
+    batchId: string,
+  ): { readonly batch: NodeGraphBatch; readonly assignments: readonly NodeGraphAssignment[] } | null {
+    const batchRow = this.db
+      .prepare("SELECT * FROM node_graph_batches WHERE id = ?")
+      .get(batchId) as Parameters<T3NodeGraphStore["mapBatchRow"]>[0] | undefined;
+    if (!batchRow) return null;
+    const assignmentRows = this.db
+      .prepare("SELECT * FROM node_graph_assignments WHERE batch_id = ? ORDER BY created_at ASC")
+      .all(batchId) as Array<Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0]>;
+    return {
+      batch: this.mapBatchRow(batchRow),
+      assignments: assignmentRows.map((r) => this.mapAssignmentRow(r)),
+    };
+  }
+
+  public listActiveAssignments(workspaceId?: string | null): readonly NodeGraphAssignment[] {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM node_graph_assignments
+         WHERE workspace_id = ? AND status = 'active'
+         ORDER BY created_at ASC`,
+      )
+      .all(ws) as Array<Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0]>;
+    return rows.map((r) => this.mapAssignmentRow(r));
+  }
+
+  public listRecentVisibleAssignments(
+    workspaceId?: string | null,
+    recentWindowMs = 15_000,
+  ): readonly NodeGraphAssignment[] {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const cutoff = Date.now() - recentWindowMs;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM node_graph_assignments
+         WHERE workspace_id = ?
+           AND (status = 'active' OR (delivered_at IS NOT NULL AND delivered_at >= ?))
+         ORDER BY updated_at DESC`,
+      )
+      .all(ws, cutoff) as Array<Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0]>;
+    return rows.map((r) => this.mapAssignmentRow(r));
+  }
+
+  public listUnsettledAssignments(): readonly NodeGraphAssignment[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.* FROM node_graph_assignments a
+         JOIN node_graph_batches b ON b.id = a.batch_id
+         WHERE b.status = 'active'
+           AND (a.status = 'active' OR (a.delivered_at IS NULL AND a.status IN ('completed', 'failed', 'cancelled', 'interrupted')))
+         ORDER BY a.created_at ASC`,
+      )
+      .all() as Array<Parameters<T3NodeGraphStore["mapAssignmentRow"]>[0]>;
+    return rows.map((r) => this.mapAssignmentRow(r));
   }
 
   getSubtree(ownerId: string, workspaceId?: string | null): readonly string[] {
@@ -650,11 +1231,12 @@ export class T3NodeGraphStore {
     const edges = (
       this.db
         .prepare(
-          "SELECT owner_id, child_id, created_at, created_by FROM node_edges WHERE workspace_id = ? ORDER BY created_at ASC",
+          "SELECT owner_id, child_id, report_mode, created_at, created_by FROM node_edges WHERE workspace_id = ? ORDER BY created_at ASC",
         )
         .all(workspaceId) as Array<{
         owner_id: string;
         child_id: string;
+        report_mode: string;
         created_at: number;
         created_by: string;
       }>
@@ -662,6 +1244,7 @@ export class T3NodeGraphStore {
       owner: e.owner_id,
       child: e.child_id,
       ...(routeByChild.has(e.child_id) ? { via: routeByChild.get(e.child_id) } : {}),
+      reportMode: normalizeReportMode(e.report_mode),
       createdAt: e.created_at,
       createdBy: e.created_by,
     }));
@@ -724,6 +1307,7 @@ export class T3NodeGraphStore {
       annotations,
       frozen,
       legacyMeta,
+      assignments: this.listRecentVisibleAssignments(workspaceId),
       hapiDbAvailable: existsSync(this.defaultHapiDbPath),
     };
   }
@@ -769,6 +1353,7 @@ export class T3NodeGraphStore {
       removeMember.run(ws, id);
       removeEdges.run(ws, id, id);
       removeRoute.run(ws, id);
+      this.cancelActiveAssignmentsForChild(id, "Node removed from graph", ws);
     }
     this.touchWorkspace(ws);
     return this.getSnapshot(ws);
@@ -805,7 +1390,12 @@ export class T3NodeGraphStore {
   public connectEdge(
     owner: string,
     child: string,
-    options?: { readonly workspaceId?: string | null; readonly via?: string | null; readonly createdBy?: string },
+    options?: {
+      readonly workspaceId?: string | null;
+      readonly via?: string | null;
+      readonly reportMode?: NodeEdgeReportMode | null;
+      readonly createdBy?: string;
+    },
   ): NodeGraphSnapshot {
     if (!owner || !child || owner === child) {
       throw new Error("Cannot connect a node to itself");
@@ -837,16 +1427,26 @@ export class T3NodeGraphStore {
         `INSERT OR IGNORE INTO node_members (workspace_id, node_id, x, y, added_at) VALUES (?, ?, NULL, NULL, ?)`,
       )
       .run(ws, child, now);
+    const reportMode = normalizeReportMode(options?.reportMode);
     this.db
       .prepare(
-        `INSERT INTO node_edges (workspace_id, child_id, owner_id, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO node_edges (workspace_id, child_id, owner_id, report_mode, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(workspace_id, child_id) DO UPDATE SET
            owner_id = excluded.owner_id,
+           report_mode = COALESCE(?, node_edges.report_mode),
            created_at = excluded.created_at,
            created_by = excluded.created_by`,
       )
-      .run(ws, child, owner, now, options?.createdBy ?? "user");
+      .run(
+        ws,
+        child,
+        owner,
+        reportMode,
+        now,
+        options?.createdBy ?? "user",
+        options?.reportMode ? reportMode : null,
+      );
 
     if (options?.via) {
       this.db
@@ -872,6 +1472,7 @@ export class T3NodeGraphStore {
     this.db
       .prepare("DELETE FROM node_edge_routes WHERE workspace_id = ? AND child_id = ?")
       .run(ws, child);
+    this.cancelActiveAssignmentsForChild(child, "Edge disconnected", ws);
     this.touchWorkspace(ws);
     return this.getSnapshot(ws);
   }

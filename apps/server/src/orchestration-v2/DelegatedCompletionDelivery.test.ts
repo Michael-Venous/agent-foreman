@@ -4211,4 +4211,327 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         assert.notEqual(finished?.completionDelivery?.state, "disposed");
       }),
   );
+
+  it.effect(
+    "holds normal completions in an explicit completionBatchId until all siblings finish, then combines them into one delivery",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("batch-wait-parent");
+        const projectId = ProjectId.make("batch-wait-project");
+        const runId = RunId.make("batch-wait-parent-run");
+        const rootNodeId = NodeId.make("batch-wait-parent-root");
+        yield* seedParentWithTerminalTask({
+          threadId,
+          projectId,
+          runId,
+          rootNodeId,
+          taskId: NodeId.make("batch-wait-seed-task"),
+          deliveryState: "acknowledged",
+          now,
+        });
+        const parentBefore = yield* orchestrator.getThreadProjection(threadId);
+        const parentRun = parentBefore.runs.find((r) => r.id === runId)!;
+        // Re-open parent run briefly as running while dispatching both batch tasks, then mark completed.
+        yield* sink.write({
+          events: [
+            {
+              ...runEvent({ threadId, runId, ordinal: parentRun.ordinal, status: "running", now }),
+              payload: { ...parentRun, status: "running", completedAt: null },
+            },
+            {
+              id: EventId.make("event:batch-wait-parent-root-node"),
+              type: "node.updated",
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: rootNodeId,
+                threadId,
+                runId,
+                parentNodeId: null,
+                rootNodeId,
+                kind: "root_turn",
+                status: "running",
+                countsForRun: true,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+          ],
+        });
+
+        const dispatchBatchChild = (name: string) =>
+          Effect.gen(function* () {
+            const res = yield* orchestrator.dispatch({
+              type: "delegated_task.request",
+              createdBy: "agent",
+              creationSource: "mcp",
+              commandId: CommandId.make(`cmd:${name}`),
+              parentThreadId: threadId,
+              parentRunId: runId,
+              parentNodeId: rootNodeId,
+              task: `Task ${name}`,
+              title: name,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              completionWake: "always",
+              completionBatchId: "review-batch-1",
+              createdAt: now,
+            });
+            const taskEvent = res.storedEvents.find(
+              (stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.origin === "app_owned",
+            )!;
+            assert.equal(taskEvent.event.type, "subagent.updated");
+            const task = taskEvent.event.payload;
+            const childThreadId = task.childThreadId!;
+            const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+            return { task, childThreadId, childRun };
+          });
+
+        const first = yield* dispatchBatchChild("batch-child-1");
+        const second = yield* dispatchBatchChild("batch-child-2");
+
+        // Parent spawning turn finishes.
+        yield* sink.write({
+          events: [
+            {
+              ...runEvent({ threadId, runId, ordinal: parentRun.ordinal, status: "completed", now }),
+              payload: { ...parentRun, status: "completed", completedAt: now },
+            },
+          ],
+        });
+
+        const waitSubagentTerminal = (taskId: NodeId, afterSequence: number) =>
+          sink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.id === taskId &&
+                (stored.event.payload.status === "completed" ||
+                  stored.event.payload.status === "failed"),
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+
+        // First child finishes while second is still running -> held pending, no delivery reserved.
+        const seq1 = yield* sink.latestSequence();
+        yield* sink.write({
+          events: [
+            {
+              ...runEvent({
+                threadId: first.childThreadId,
+                runId: first.childRun.id,
+                ordinal: first.childRun.ordinal,
+                status: "completed",
+                now,
+              }),
+              payload: { ...first.childRun, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        yield* waitSubagentTerminal(first.task.id, seq1);
+        const afterFirst = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          afterFirst.subagents.find((t) => t.id === first.task.id)?.completionDelivery?.state,
+          "pending",
+        );
+        assert.isNull(
+          afterFirst.runs.find((r) => r.id === runId)?.delegatedCompletion?.delivery ?? null,
+        );
+
+        // Second child finishes -> BOTH claimed together into ONE delivery!
+        const seq2 = yield* sink.latestSequence();
+        yield* sink.write({
+          events: [
+            {
+              ...runEvent({
+                threadId: second.childThreadId,
+                runId: second.childRun.id,
+                ordinal: second.childRun.ordinal,
+                status: "completed",
+                now,
+              }),
+              payload: {
+                ...second.childRun,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        yield* waitSubagentTerminal(second.task.id, seq2);
+        const afterSecond = yield* orchestrator.getThreadProjection(threadId);
+        const delivery = afterSecond.runs.find((r) => r.id === runId)?.delegatedCompletion?.delivery;
+        assert.isNotNull(delivery);
+        assert.deepEqual(
+          [...(delivery?.taskIds ?? [])].sort(),
+          [first.task.id, second.task.id].sort(),
+        );
+        assert.equal(
+          afterSecond.subagents.find((t) => t.id === first.task.id)?.completionDelivery?.state,
+          "claimed",
+        );
+        assert.equal(
+          afterSecond.subagents.find((t) => t.id === second.task.id)?.completionDelivery?.state,
+          "claimed",
+        );
+      }),
+  );
+
+  it.effect(
+    "escalates a failed child immediately even when siblings in the same completionBatchId are still running",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("batch-fail-parent");
+        const projectId = ProjectId.make("batch-fail-project");
+        const runId = RunId.make("batch-fail-parent-run");
+        const rootNodeId = NodeId.make("batch-fail-parent-root");
+        yield* seedParentWithTerminalTask({
+          threadId,
+          projectId,
+          runId,
+          rootNodeId,
+          taskId: NodeId.make("batch-fail-seed-task"),
+          deliveryState: "acknowledged",
+          now,
+        });
+        const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (r) => r.id === runId,
+        )!;
+        yield* sink.write({
+          events: [
+            {
+              ...runEvent({ threadId, runId, ordinal: parentRun.ordinal, status: "running", now }),
+              payload: { ...parentRun, status: "running", completedAt: null },
+            },
+            {
+              id: EventId.make("event:batch-fail-parent-root-node"),
+              type: "node.updated",
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: rootNodeId,
+                threadId,
+                runId,
+                parentNodeId: null,
+                rootNodeId,
+                kind: "root_turn",
+                status: "running",
+                countsForRun: true,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+          ],
+        });
+
+        const dispatchBatchChild = (name: string) =>
+          Effect.gen(function* () {
+            const res = yield* orchestrator.dispatch({
+              type: "delegated_task.request",
+              createdBy: "agent",
+              creationSource: "mcp",
+              commandId: CommandId.make(`cmd:${name}`),
+              parentThreadId: threadId,
+              parentRunId: runId,
+              parentNodeId: rootNodeId,
+              task: `Task ${name}`,
+              title: name,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              completionWake: "always",
+              completionBatchId: "fail-batch-1",
+              createdAt: now,
+            });
+            const taskEvent = res.storedEvents.find(
+              (stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.origin === "app_owned",
+            )!;
+            assert.equal(taskEvent.event.type, "subagent.updated");
+            const task = taskEvent.event.payload;
+            const childThreadId = task.childThreadId!;
+            const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+            return { task, childThreadId, childRun };
+          });
+
+        const first = yield* dispatchBatchChild("batch-fail-child-1");
+        yield* dispatchBatchChild("batch-fail-child-2");
+
+        yield* sink.write({
+          events: [
+            {
+              ...runEvent({ threadId, runId, ordinal: parentRun.ordinal, status: "completed", now }),
+              payload: { ...parentRun, status: "completed", completedAt: now },
+            },
+          ],
+        });
+
+        const seq = yield* sink.latestSequence();
+        yield* sink.write({
+          events: [
+            {
+              ...runEvent({
+                threadId: first.childThreadId,
+                runId: first.childRun.id,
+                ordinal: first.childRun.ordinal,
+                status: "failed",
+                now,
+              }),
+              payload: {
+                ...first.childRun,
+                status: "failed",
+                error: "Crash",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        yield* sink.stream({ afterSequence: seq, eventType: "subagent.updated" }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "subagent.updated" &&
+              stored.event.payload.id === first.task.id &&
+              stored.event.payload.status === "failed",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+
+        const afterFail = yield* orchestrator.getThreadProjection(threadId);
+        const delivery = afterFail.runs.find((r) => r.id === runId)?.delegatedCompletion?.delivery;
+        assert.isNotNull(delivery);
+        assert.deepEqual(delivery?.taskIds, [first.task.id]);
+      }),
+  );
 });

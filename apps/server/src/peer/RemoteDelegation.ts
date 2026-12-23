@@ -415,6 +415,7 @@ const make = Effect.gen(function* () {
           modelSelection: launched.modelSelection,
           remoteChild,
           completionWake: input.mode === "wait" ? "settled_only" : "always",
+          ...(input.batchId === undefined ? {} : { completionBatchId: input.batchId }),
         })
         .pipe(
           // The cause goes to the log; the caller learns only that recording failed.

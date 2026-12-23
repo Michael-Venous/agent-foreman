@@ -716,6 +716,22 @@ export function NodeGraphPage() {
     });
   }, [selectedWorkspaceId]);
 
+  // Periodic lightweight refresh while visible so active/delivered assignment wires animate live.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible" || gestureRef.current) return;
+      void nodeGraphApi
+        .get(selectedWorkspaceId)
+        .then((data) => {
+          setSnapshot(data);
+        })
+        .catch(() => {
+          // Keep current snapshot on transient polling failures.
+        });
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [selectedWorkspaceId, setSnapshot]);
+
   // Compute resolved positions (base snapshot + live drag overrides)
   const positions = useMemo(() => {
     const out: Record<string, GraphPoint> = {};
@@ -3150,6 +3166,7 @@ export function NodeGraphPage() {
             className="pointer-events-none absolute top-0 left-0 overflow-visible"
             style={{ zIndex: 1 }}
           >
+            <style>{`@keyframes foremanWireFlow { from { stroke-dashoffset: 28; } to { stroke-dashoffset: 0; } }`}</style>
             {edges.map((edge) => {
               if (linkPreview?.movingChild === edge.child) return null;
               const from = positions[edge.owner];
@@ -3161,13 +3178,68 @@ export function NodeGraphPage() {
                 to.x + CARD_W / 2,
                 to.y,
               );
+              const edgeAssignments = (snapshot?.assignments ?? []).filter(
+                (a) => a.ownerId === edge.owner && a.childId === edge.child,
+              );
+              const isAssignedActive = edgeAssignments.some((a) => a.status === "active");
+              const isRecentlyDelivered =
+                !isAssignedActive &&
+                edgeAssignments.some(
+                  (a) => a.deliveredAt !== null && Date.now() - a.deliveredAt <= 12_000,
+                );
+              const reportMode = edge.reportMode ?? "on_assignment";
+              if (isAssignedActive) {
+                return (
+                  <g key={`${edge.owner}->${edge.child}`}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="rgba(52, 211, 153, 0.25)"
+                      strokeWidth={6}
+                    />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="#34d399"
+                      strokeWidth={2.5}
+                      strokeDasharray="8 6"
+                      style={{ animation: "foremanWireFlow 0.9s linear infinite" }}
+                    />
+                  </g>
+                );
+              }
+              if (isRecentlyDelivered) {
+                return (
+                  <g key={`${edge.owner}->${edge.child}`}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="rgba(74, 222, 128, 0.3)"
+                      strokeWidth={6}
+                    />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="#4ade80"
+                      strokeWidth={2.5}
+                    />
+                  </g>
+                );
+              }
+              const stroke =
+                reportMode === "off"
+                  ? "rgba(148, 163, 184, 0.42)"
+                  : reportMode === "always"
+                    ? "rgba(251, 191, 36, 0.78)"
+                    : "rgba(96, 165, 250, 0.72)";
               return (
                 <path
                   key={`${edge.owner}->${edge.child}`}
                   d={d}
                   fill="none"
-                  stroke="rgba(96, 165, 250, 0.72)"
+                  stroke={stroke}
                   strokeWidth={2}
+                  strokeDasharray={reportMode === "off" ? "4 4" : undefined}
                 />
               );
             })}
@@ -3299,6 +3371,9 @@ export function NodeGraphPage() {
               liveShell?.updatedAt ?? liveShell?.createdAt,
             );
             const hasOwner = ownerByChild.has(node.nodeId);
+            const activeAssignmentForNode = (snapshot?.assignments ?? []).find(
+              (a) => a.childId === node.nodeId && a.status === "active",
+            );
 
             return (
               <div
@@ -3411,14 +3486,24 @@ export function NodeGraphPage() {
                       </>
                     ) : null}
                   </button>
-                  <span
-                    className={cn(
-                      "shrink-0 rounded border px-1.5 py-[2px] text-[9.5px] font-medium leading-none",
-                      badge.className,
-                    )}
-                  >
-                    {badge.label}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {activeAssignmentForNode ? (
+                      <span
+                        title={`Active manager assignment (${activeAssignmentForNode.id})`}
+                        className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-[2px] text-[9.5px] font-medium leading-none text-emerald-300"
+                      >
+                        Assigned
+                      </span>
+                    ) : null}
+                    <span
+                      className={cn(
+                        "shrink-0 rounded border px-1.5 py-[2px] text-[9.5px] font-medium leading-none",
+                        badge.className,
+                      )}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Bottom output port (centered on x + 100, y + 80 = exact grid line) */}
@@ -3463,6 +3548,14 @@ export function NodeGraphPage() {
                 : undefined;
               const isFrozen = targetId ? Boolean(snapshot?.frozen[targetId]) : false;
               const hasOwner = targetId ? ownerByChild.has(targetId) : false;
+              const targetEdge = targetId
+                ? edges.find((e) => e.child === targetId) ?? null
+                : null;
+              const targetActiveAssignment = targetId
+                ? (snapshot?.assignments ?? []).find(
+                    (a) => a.childId === targetId && a.status === "active",
+                  ) ?? null
+                : null;
               const inFrame = targetId
                 ? annotations.some((a) => a.members?.includes(targetId))
                 : false;
@@ -3776,6 +3869,77 @@ export function NodeGraphPage() {
                         >
                           <SquareIcon className="size-3.5 text-slate-400" />
                           <span>Remove from frame</span>
+                        </button>
+                      ) : null}
+
+                      {hasOwner && targetEdge ? (
+                        <div className="my-1 rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5">
+                          <div className="mb-1 text-[10px] font-medium text-muted-foreground">
+                            Report to manager
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                { id: "on_assignment", label: "Assigned" },
+                                { id: "always", label: "Always" },
+                                { id: "off", label: "Off" },
+                              ] as const
+                            ).map((opt) => {
+                              const active = (targetEdge.reportMode ?? "on_assignment") === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setContextMenu(null);
+                                    void nodeGraphApi
+                                      .setEdgeReportMode(targetId, opt.id, selectedWorkspaceId)
+                                      .then((next) => {
+                                        setSnapshot(next);
+                                        setStatusNotice(`Reporting set to ${opt.label}`);
+                                      })
+                                      .catch((err) =>
+                                        setError(err instanceof Error ? err.message : String(err)),
+                                      );
+                                  }}
+                                  className={cn(
+                                    "rounded px-1.5 py-1 text-[10.5px] font-medium transition-colors",
+                                    active
+                                      ? "bg-primary text-primary-foreground"
+                                      : "bg-background/60 text-muted-foreground hover:bg-accent hover:text-foreground",
+                                  )}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {targetActiveAssignment ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null);
+                            void nodeGraphApi
+                              .cancelAssignment({
+                                assignmentId: targetActiveAssignment.id,
+                                workspaceId: selectedWorkspaceId,
+                                interrupt: true,
+                              })
+                              .then((next) => {
+                                setSnapshot(next);
+                                setStatusNotice("Assignment cancelled");
+                              })
+                              .catch((err) =>
+                                setError(err instanceof Error ? err.message : String(err)),
+                              );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-amber-400 hover:bg-amber-500/10"
+                        >
+                          <XIcon className="size-3.5" />
+                          <span>Cancel assignment</span>
                         </button>
                       ) : null}
 

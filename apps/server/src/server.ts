@@ -42,6 +42,7 @@ import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import * as ProviderSessionRuntime from "./persistence/ProviderSessionRuntime.ts";
 import * as HapiMigrationService from "./foreman/HapiMigrationService.ts";
+import * as NodeGraphOversightReactor from "./foreman/NodeGraphOversightReactor.ts";
 import { layerT3NodeGraphRoutes } from "./foreman/NodeGraphHttp.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
@@ -804,6 +805,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const service = yield* NodeGraphOversightReactor.NodeGraphOversightReactor;
+      yield* service.start();
+    }),
+  ).pipe(Layer.provide(NodeGraphOversightReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();

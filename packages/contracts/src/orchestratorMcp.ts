@@ -212,6 +212,10 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   timeoutMs: Schema.optional(Schema.Finite).annotate({
     description: "Mode 'wait' only. At most 45 s. A timeout does not cancel the child.",
   }),
+  batchId: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Optional wait-for-all batch group id. Tasks sharing the same batchId hold normal completion wakes until every sibling in the batch finishes, then deliver one combined report. Failures and questions still escalate immediately.",
+  }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   runtimeMode: Schema.optional(
     OrchestratorMcpRuntimeMode.annotate({
