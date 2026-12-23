@@ -163,6 +163,9 @@ type Job = {
   duration_s?: number;
   estimate_s?: number | null;
   job?: string;
+  auto_hold?: boolean;
+  hold_source?: string | null;
+  clears_at?: number | null;
 };
 type Device = {
   personal_since?: number;
@@ -203,6 +206,9 @@ function publicJob(job: Job) {
     duration: job.duration_s,
     waitSeconds: job.estimate_s,
     job: job.job,
+    ...(job.auto_hold ? { autoHold: true as const } : {}),
+    ...(job.hold_source ? { holdSource: job.hold_source } : {}),
+    ...(job.clears_at ? { clearsAt: job.clears_at } : {}),
   };
 }
 async function localDevices() {
@@ -225,21 +231,136 @@ async function localDevices() {
     busy: !!d.processes?.some((p) => p.process !== "kwin_wayland"),
   }));
 }
-async function renderDevice() {
+export type RenderRemoteStatus = {
+  readonly id: string;
+  readonly holder: PublicJob | null;
+  readonly waiting: PublicJob[];
+  readonly mode?: "auto" | "manual" | null;
+  readonly devices?: readonly string[] | null;
+  readonly ownerOnDesktop?: boolean;
+};
+
+export function parseRenderReservationStatus(stdout: string): RenderRemoteStatus {
+  const [rawHead, rawGuard] = stdout.split(/\nGuard:/);
+  const head = rawHead?.trim() ?? "";
+  const guardRaw = rawGuard?.trim() ?? "";
+  let data: {
+    owner?: string;
+    task?: string;
+    mode?: string;
+    source?: string;
+    devices?: unknown;
+    clears_at_utc?: string | null;
+  } | null = null;
+  if (head.startsWith("{")) {
+    try {
+      data = JSON.parse(head);
+    } catch {
+      data = null;
+    }
+  }
+  let guardData: {
+    owner_on_desktop?: boolean;
+    owner_gpu_devices?: unknown;
+  } | null = null;
+  if (guardRaw.startsWith("{")) {
+    try {
+      guardData = JSON.parse(guardRaw);
+    } catch {
+      guardData = null;
+    }
+  }
+  const mode =
+    data?.mode === "auto" || data?.task?.startsWith("automatic:")
+      ? ("auto" as const)
+      : data?.owner
+        ? ("manual" as const)
+        : null;
+  const rawDevices = Array.isArray(data?.devices)
+    ? data.devices
+    : Array.isArray(guardData?.owner_gpu_devices) && guardData.owner_gpu_devices.length > 0
+      ? guardData.owner_gpu_devices
+      : null;
+  const devices = rawDevices
+    ? rawDevices.filter((id): id is string => id === "3080" || id === "7600")
+    : null;
+  const clearsAtMs =
+    typeof data?.clears_at_utc === "string" && Number.isFinite(Date.parse(data.clears_at_utc))
+      ? Date.parse(data.clears_at_utc)
+      : null;
+  return {
+    id: devices && devices.length === 1 ? devices[0]! : "3080",
+    holder: data?.owner
+      ? publicJob({
+          session: data.owner,
+          label: data.task ?? "Render PC",
+          auto_hold: mode === "auto",
+          hold_source:
+            typeof data.source === "string"
+              ? data.source
+              : mode === "auto" && guardData?.owner_on_desktop
+                ? "desktop"
+                : null,
+          clears_at: clearsAtMs,
+        })
+      : null,
+    waiting: [],
+    mode,
+    devices: devices && devices.length > 0 ? devices : null,
+    ownerOnDesktop: guardData?.owner_on_desktop === true,
+  };
+}
+
+export function applyRenderRemoteHold(
+  devices: LocalDeviceStatus[],
+  remote: RenderRemoteStatus | null,
+): LocalDeviceStatus[] {
+  if (!remote?.holder) return devices;
+  const hasRenderLock = devices.some(
+    (d) => (d.id === "3080" || d.id === "7600") && (d.holder !== null || d.personal !== null),
+  );
+  if (hasRenderLock) return devices;
+
+  const isAutoHold = remote.mode === "auto" || remote.holder.autoHold === true;
+  const isFriendHold = remote.holder.session !== "" && remote.holder.session !== "mrbullcrap";
+  let targetIds: ReadonlySet<string>;
+  if (isFriendHold) {
+    targetIds = new Set(["3080", "7600"]);
+  } else if (remote.devices && remote.devices.length > 0) {
+    targetIds = new Set(remote.devices);
+  } else if (isAutoHold) {
+    if (remote.ownerOnDesktop) {
+      targetIds = new Set(["3080", "7600"]);
+    } else {
+      const busyRenderIds = devices
+        .filter(
+          (d) =>
+            (d.id === "3080" || d.id === "7600") &&
+            (d.busy || (d.utilization ?? 0) > 5),
+        )
+        .map((d) => d.id);
+      // Never falsely mark an idle RX 7600 as held during a non-desktop SSH auto-hold cooldown.
+      targetIds = new Set(busyRenderIds.length > 0 ? busyRenderIds : ["3080"]);
+    }
+  } else {
+    const task = remote.holder.task.toLowerCase();
+    const mentions3080 = /\b3080\b/.test(task);
+    const mentions7600 = /\b7600\b/.test(task);
+    if (mentions3080 && !mentions7600) targetIds = new Set(["3080"]);
+    else if (mentions7600 && !mentions3080) targetIds = new Set(["7600"]);
+    else targetIds = new Set(["3080", "7600"]);
+  }
+
+  return devices.map((d) =>
+    targetIds.has(d.id) ? { ...d, holder: remote.holder } : d,
+  );
+}
+
+async function renderDevice(): Promise<RenderRemoteStatus> {
   const { stdout } = await execute(join(homedir(), ".local/bin/gpu-reserve"), ["status"], {
     timeout: 3500,
   });
-  const head = stdout.split(/\nGuard:/)[0]?.trim() ?? "";
-  const data = head.startsWith("{")
-    ? (JSON.parse(head) as { owner?: string; task?: string })
-    : null;
-  return {
-    id: "3080",
-    holder: data?.owner
-      ? publicJob({ session: data.owner, label: data.task ?? "Render PC" })
-      : null,
-    waiting: [],
-  };
+  return parseRenderReservationStatus(stdout);
 }
 function cached<T>(load: () => Promise<T>, ttl: number) {
   let entry: { expires: number; result: Promise<T> } | undefined;
@@ -260,17 +381,10 @@ export async function resourceStatus() {
     render().catch(() => null),
   ]);
   if (devices && remote?.holder) {
-    const hasRenderLock = devices.some(
-      (d) => (d.id === "3080" || d.id === "7600") && (d.holder !== null || d.personal !== null),
-    );
-    if (!hasRenderLock) {
-      return {
-        devices: devices.map((d) =>
-          d.id === "3080" || d.id === "7600" ? { ...d, holder: remote.holder } : d,
-        ),
-        remote,
-      };
-    }
+    return {
+      devices: applyRenderRemoteHold(devices, remote),
+      remote,
+    };
   }
   return { devices, remote };
 }

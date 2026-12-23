@@ -1,6 +1,13 @@
 import { isHardwarePolicy } from "./HardwarePolicy.ts";
 import { describe, expect, it } from "vite-plus/test";
-import { resourceCommand, sessionMode, updateBrief } from "./SessionBrief.ts";
+import {
+  applyRenderRemoteHold,
+  parseRenderReservationStatus,
+  resourceCommand,
+  sessionMode,
+  updateBrief,
+  type LocalDeviceStatus,
+} from "./SessionBrief.ts";
 
 describe("session context", () => {
   it("keeps bare chats isolated, even with a saved personal preference", () => {
@@ -57,5 +64,70 @@ describe("session hardware", () => {
     expect(resourceCommand("root", "cpu", "pass", "2m", true, true)).toBe(
       "gpu submit cpu --profile --contact 'root' -l 'pass' --eta 2m --",
     );
+  });
+});
+
+describe("render PC auto-hold display", () => {
+  const idleDevices = (): LocalDeviceStatus[] => [
+    { id: "3080", personal: null, temperature: 34, holder: null, waiting: [], used: 300, total: 12288, utilization: 0, busy: false },
+    { id: "7600", personal: null, temperature: 39, holder: null, waiting: [], used: 0, total: 8192, utilization: 0, busy: false },
+  ];
+
+  it("marks SSH auto-hold only on the active GPU and distinguishes it from manual reservations", () => {
+    const raw =
+      JSON.stringify({
+        owner: "mrbullcrap",
+        task: "automatic: GPU in use over SSH (blender) — clears ~3 min after last use",
+        mode: "auto",
+        source: "ssh",
+        devices: ["3080"],
+        clears_at_utc: "2026-12-23T20:45:00+00:00",
+      }) +
+      "\nGuard: " +
+      JSON.stringify({ owner_on_desktop: false, owner_gpu_devices: ["3080"] });
+    const parsed = parseRenderReservationStatus(raw);
+    expect(parsed.mode).toBe("auto");
+    expect(parsed.holder?.autoHold).toBe(true);
+    expect(parsed.holder?.clearsAt).toBe(Date.parse("2026-12-23T20:45:00+00:00"));
+
+    const applied = applyRenderRemoteHold(idleDevices(), parsed);
+    expect(applied.find((d) => d.id === "3080")?.holder?.autoHold).toBe(true);
+    expect(applied.find((d) => d.id === "7600")?.holder).toBeNull();
+  });
+
+  it("keeps idle RX 7600 unreserved on legacy guard auto-holds when desktop is not active", () => {
+    const raw =
+      JSON.stringify({
+        owner: "mrbullcrap",
+        task: "automatic: owner is using the PC",
+        mode: "auto",
+      }) +
+      "\nGuard: " +
+      JSON.stringify({ owner_on_desktop: false, owner_gpu_processes: [] });
+    const parsed = parseRenderReservationStatus(raw);
+    const applied = applyRenderRemoteHold(idleDevices(), parsed);
+    expect(applied.find((d) => d.id === "3080")?.holder?.autoHold).toBe(true);
+    expect(applied.find((d) => d.id === "7600")?.holder).toBeNull();
+  });
+
+  it("applies desktop auto-holds and Nick manual reservations to both Render PC cards", () => {
+    const deskRaw =
+      JSON.stringify({
+        owner: "mrbullcrap",
+        task: "automatic: owner on desktop (seat0)",
+        mode: "auto",
+        source: "desktop",
+        devices: ["3080", "7600"],
+      }) +
+      "\nGuard: " +
+      JSON.stringify({ owner_on_desktop: true });
+    const deskApplied = applyRenderRemoteHold(idleDevices(), parseRenderReservationStatus(deskRaw));
+    expect(deskApplied.find((d) => d.id === "3080")?.holder?.autoHold).toBe(true);
+    expect(deskApplied.find((d) => d.id === "7600")?.holder?.autoHold).toBe(true);
+
+    const nickRaw = JSON.stringify({ owner: "Nick", task: "Blender render", mode: "manual" });
+    const nickApplied = applyRenderRemoteHold(idleDevices(), parseRenderReservationStatus(nickRaw));
+    expect(nickApplied.find((d) => d.id === "3080")?.holder?.autoHold).toBeUndefined();
+    expect(nickApplied.find((d) => d.id === "7600")?.holder?.session).toBe("Nick");
   });
 });

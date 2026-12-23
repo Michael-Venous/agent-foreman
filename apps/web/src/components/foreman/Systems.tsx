@@ -67,6 +67,7 @@ function DeviceRow({
         ? "Intel Arc 140V"
         : (deviceNames[device.id] ?? device.id);
   const busy = device.busy || (metric?.utilization ?? 0) > 5;
+  const isAutoHold = holder?.autoHold === true;
   const state = mine
     ? holder
       ? "Waiting for handoff"
@@ -74,7 +75,9 @@ function DeviceRow({
         ? "Yours · In use"
         : "Yours"
     : holder
-      ? "Reserved"
+      ? isAutoHold
+        ? "Auto-hold"
+        : "Reserved"
       : busy
         ? "In use"
         : "Unreserved";
@@ -112,7 +115,15 @@ function DeviceRow({
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="font-semibold">{name}</span>
         <span
-          className={mine ? "text-sky-500" : holder ? "text-violet-400" : "text-muted-foreground"}
+          className={
+            mine
+              ? "text-sky-500"
+              : holder
+                ? isAutoHold
+                  ? "text-amber-400"
+                  : "text-violet-400"
+                : "text-muted-foreground"
+          }
         >
           {state}
         </span>
@@ -150,6 +161,17 @@ function DeviceRow({
                 ? "Over ETA"
                 : "ETA " +
                   new Date(holder.eta).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+            </div>
+          )}
+          {holder.autoHold && holder.clearsAt && (
+            <div className="text-xs text-muted-foreground">
+              {holder.clearsAt <= Date.now()
+                ? "Clearing soon"
+                : "Clears ~" +
+                  new Date(holder.clearsAt).toLocaleTimeString([], {
                     hour: "numeric",
                     minute: "2-digit",
                   })}

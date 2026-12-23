@@ -48,6 +48,9 @@ type Job = {
   queued?: number;
   root?: string;
   job?: string;
+  autoHold?: boolean;
+  holdSource?: string | null;
+  clearsAt?: number | null;
 };
 export type Device = {
   personal?: number | null;
@@ -195,7 +198,9 @@ function Hardware({
                   ? "Handoff pending"
                   : "Yours"
                 : d.holder
-                  ? "Reserved"
+                  ? d.holder.autoHold
+                    ? "Auto-hold"
+                    : "Reserved"
                   : d.busy
                     ? "In use"
                     : "Free"}
