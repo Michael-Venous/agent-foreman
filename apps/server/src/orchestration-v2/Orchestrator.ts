@@ -8794,16 +8794,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection = queueTailModelSelection(projection);
     }
     yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
-    // Client messages resume held queues; server continuations and scheduled tasks do not.
+    // Client messages, MCP/agent sends, and usage-limit auto-resumes release held queues;
+    // restart continuations, provider wakes, and scheduled tasks do not.
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
-    const sentByUserFromClient =
+    const resumesHeldQueue =
       command.steerFollowUpOfRunId === undefined &&
-      command.createdBy === "user" &&
-      (command.creationSource === "web" || command.creationSource === "mobile") &&
-      command.scheduledTaskId === undefined;
+      command.scheduledTaskId === undefined &&
+      ((command.createdBy === "user" &&
+        (command.creationSource === "web" || command.creationSource === "mobile")) ||
+        (command.createdBy === "agent" && command.creationSource === "mcp") ||
+        command.usageLimitContinuationOfRunId !== undefined);
     const heldRunsToRelease =
-      sentByUserFromClient && startsOrQueuesRun && !worktreeSetupUnresolved
+      resumesHeldQueue && startsOrQueuesRun && !worktreeSetupUnresolved
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
         : [];
     const releasedAt = yield* DateTime.now;

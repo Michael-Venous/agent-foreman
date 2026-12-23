@@ -13283,7 +13283,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       if (scenario === "queued-resume") {
         const held = after.runs[1]!;
         assert.equal(held.status, "queued");
-        assert.isTrue(held.queueHeld);
+        assert.isFalse(held.queueHeld);
         const continuation = after.runs[2]!;
         const completedAt = yield* DateTime.now;
         yield* events.write({
@@ -13298,11 +13298,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             },
           ],
         });
-        yield* orchestrator.dispatch({
-          type: "queue.resume",
-          commandId: CommandId.make("recovery:resume-held-after-limit:queued-resume"),
-          threadId,
-        });
+        assert.equal(yield* orchestrator.resumeQueuedRuns, 1);
         const resumed = yield* orchestrator.getThreadProjection(threadId);
         assert.deepEqual(
           resumed.runs.map((run) => run.id),
@@ -13312,6 +13308,157 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.isFalse(resumed.runs[2]?.queueHeld);
       }
     }),
+  );
+
+  it.effect(
+    "releases held queued user messages behind a resumed turn when sent via MCP agent",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("mcp-resume-releases-held-queue");
+        const projectId = ProjectId.make("project:mcp-resume-releases-held-queue");
+        yield* seedProject({
+          projectId,
+          title: "MCP resume project",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+        });
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title: "MCP resume releases held queue",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:active`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:active`),
+          text: "Original task",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:queued:1`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:queued:1`),
+          text: "/compact",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:queued:2`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:queued:2`),
+          text: "Run review after current task",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const [activeRun, firstQueued, secondQueued] = before.runs;
+        assert.isDefined(activeRun);
+        assert.isDefined(firstQueued);
+        assert.isDefined(secondQueued);
+        const stoppedAt = yield* DateTime.now;
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:interrupted`),
+              type: "run.updated",
+              threadId,
+              runId: activeRun!.id,
+              occurredAt: stoppedAt,
+              payload: { ...activeRun!, status: "interrupted", completedAt: stoppedAt },
+            },
+            {
+              id: EventId.make(`${threadId}:hold:1`),
+              type: "run.updated",
+              threadId,
+              runId: firstQueued!.id,
+              occurredAt: stoppedAt,
+              payload: { ...firstQueued!, queueHeld: true },
+            },
+            {
+              id: EventId.make(`${threadId}:hold:2`),
+              type: "run.updated",
+              threadId,
+              runId: secondQueued!.id,
+              occurredAt: stoppedAt,
+              payload: { ...secondQueued!, queueHeld: true },
+            },
+          ],
+        });
+
+        // An MCP agent send resumes immediately ahead of the held queue and unholds both items.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make(`${threadId}:mcp-resume`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:mcp-resume`),
+          text: "Continue where you left off.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "auto",
+        });
+
+        const afterResume = yield* orchestrator.getThreadProjection(threadId);
+        const resumedRun = afterResume.runs.find(
+          (run) => run.userMessageId === MessageId.make(`${threadId}:mcp-resume`),
+        );
+        assert.equal(resumedRun?.status, "starting");
+        assert.equal(
+          afterResume.runs.find((run) => run.id === firstQueued!.id)?.status,
+          "queued",
+        );
+        assert.isFalse(afterResume.runs.find((run) => run.id === firstQueued!.id)?.queueHeld);
+        assert.equal(
+          afterResume.runs.find((run) => run.id === secondQueued!.id)?.status,
+          "queued",
+        );
+        assert.isFalse(afterResume.runs.find((run) => run.id === secondQueued!.id)?.queueHeld);
+
+        // Once the resumed turn completes, the previously held messages drain automatically in order.
+        const completedAt = yield* DateTime.now;
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:resumed-completed`),
+              type: "run.updated",
+              threadId,
+              runId: resumedRun!.id,
+              occurredAt: completedAt,
+              payload: { ...resumedRun!, status: "completed", completedAt },
+            },
+          ],
+        });
+        assert.equal(yield* orchestrator.resumeQueuedRuns, 1);
+        const drained = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(drained.runs.find((run) => run.id === firstQueued!.id)?.status, "starting");
+        assert.equal(drained.runs.find((run) => run.id === secondQueued!.id)?.status, "queued");
+        assert.isFalse(drained.runs.find((run) => run.id === secondQueued!.id)?.queueHeld);
+      }),
   );
 });
 
