@@ -1,10 +1,58 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export const NODES_POPOUT_NAME = "foreman-nodes";
 export const SYSTEMS_POPOUT_NAME = "foreman-systems";
+export const CHAT_POPOUT_PREFIX = "foreman-chat-";
 const CHANNEL_NAME = "foreman-nodes-control";
 const OWNER_STORAGE_KEY = "foreman:window-owner-id";
+const WINDOW_PIN_STORAGE_KEY = "foreman:window-pinned";
+
+const pinListeners = new Set<() => void>();
+
+export function isChatPopoutWindow(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.name.startsWith(CHAT_POPOUT_PREFIX)) return true;
+  try {
+    return new URLSearchParams(window.location.search).get("pinned") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function readWindowPinned(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const stored = sessionStorage.getItem(WINDOW_PIN_STORAGE_KEY);
+    if (stored === "1") return true;
+    if (stored === "0") return false;
+  } catch {
+    // Ignore storage restrictions.
+  }
+  return isChatPopoutWindow();
+}
+
+export function setWindowPinned(pinned: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    sessionStorage.setItem(WINDOW_PIN_STORAGE_KEY, pinned ? "1" : "0");
+  } catch {
+    // Ignore storage restrictions.
+  }
+  for (const listener of pinListeners) listener();
+}
+
+function subscribeWindowPinned(listener: () => void): () => void {
+  pinListeners.add(listener);
+  return () => {
+    pinListeners.delete(listener);
+  };
+}
+
+export function useWindowPinned(): readonly [boolean, (pinned: boolean) => void] {
+  const pinned = useSyncExternalStore(subscribeWindowPinned, readWindowPinned, () => false);
+  return [pinned, setWindowPinned] as const;
+}
 
 export interface OpenThreadMessage {
   readonly type: "foreman:open-thread";
@@ -76,8 +124,8 @@ export function threadUrl(environmentId: string, threadId: string): string {
 
 export function openThreadInNewWindow(environmentId: string, threadId: string): void {
   if (typeof window === "undefined") return;
-  const url = threadUrl(environmentId, threadId);
-  const win = window.open(url, `foreman-chat-${threadId}`, "popup,width=1200,height=860");
+  const url = `${threadUrl(environmentId, threadId)}?pinned=1`;
+  const win = window.open(url, `${CHAT_POPOUT_PREFIX}${threadId}`, "popup,width=1200,height=860");
   if (win) {
     win.focus();
     return;
@@ -105,7 +153,6 @@ export function openThreadInOwnerWindow(environmentId: string, threadId: string)
   try {
     if (window.opener && !window.opener.closed) {
       window.opener.postMessage(payload, window.location.origin);
-      window.opener.focus();
       sentToOpener = true;
     }
   } catch {
@@ -140,6 +187,7 @@ export function useNodesPopoutController(activeThreadId: string | null) {
     const seenNonces = new Set<string>();
 
     const handlePayload = (data: unknown) => {
+      if (readWindowPinned()) return;
       if (!data || typeof data !== "object") return;
       const msg = data as Partial<OpenThreadMessage>;
       if (msg.type !== "foreman:open-thread") return;
@@ -191,7 +239,7 @@ export function useNodesPopoutController(activeThreadId: string | null) {
 
   // Broadcast active thread to Nodes popout so it can highlight the currently open chat.
   useEffect(() => {
-    if (isNodesPopoutWindow()) return;
+    if (isNodesPopoutWindow() || readWindowPinned()) return;
     const ownerId = getT3WindowId();
     try {
       if (typeof BroadcastChannel !== "undefined") {

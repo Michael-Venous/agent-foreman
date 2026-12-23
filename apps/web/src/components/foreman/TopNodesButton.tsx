@@ -1,7 +1,7 @@
 import { SystemsButton } from "./Systems";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { activity, listedSessions } from "./sessionActivity";
-import { NetworkIcon } from "lucide-react";
+import { NetworkIcon, PinIcon } from "lucide-react";
 import { memo, useEffect, useMemo } from "react";
 
 import { cn } from "~/lib/utils";
@@ -9,7 +9,7 @@ import { useDelegatedUnderParent, useVisibleThreadShells } from "~/state/entitie
 
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { nodeGraphApi } from "./nodeGraphApi";
-import { subscribeNodeGraphUpdated } from "./nodesPopoutBridge";
+import { subscribeNodeGraphUpdated, useWindowPinned } from "./nodesPopoutBridge";
 
 export const TopNodesButton = memo(function TopNodesButton(props: { readonly className?: string }) {
   const navigate = useNavigate();
@@ -18,6 +18,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
   const isGraphOpen = pathname === "/graph";
   const shells = useVisibleThreadShells();
   const delegatedUnderParent = useDelegatedUnderParent();
+  const [windowPinned, setWindowPinned] = useWindowPinned();
 
   useEffect(() => {
     void nodeGraphApi.get().catch(() => {});
@@ -47,6 +48,30 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
 
   return (
     <>
+      <button
+        type="button"
+        onClick={() => setWindowPinned(!windowPinned)}
+        aria-pressed={windowPinned}
+        aria-label={
+          windowPinned
+            ? "Unpin window (allow Node Graph to switch this chat)"
+            : "Pin window (keep this chat independent of Node Graph)"
+        }
+        title={
+          windowPinned
+            ? "Window pinned — Node Graph won't change this session (click to unpin)"
+            : "Pin window so Node Graph won't change this session"
+        }
+        className={cn(
+          "inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:text-xs [-webkit-app-region:no-drag]",
+          windowPinned
+            ? "border-primary/50 bg-primary/15 text-primary hover:bg-primary/20"
+            : "border-border/70 bg-background/80 text-muted-foreground hover:bg-accent hover:text-foreground",
+        )}
+      >
+        <PinIcon className={cn("size-3.5 shrink-0", windowPinned && "fill-current")} />
+        {windowPinned ? <span className="hidden lg:inline">Pinned</span> : null}
+      </button>
       <SystemsButton />
       <button
         type="button"
