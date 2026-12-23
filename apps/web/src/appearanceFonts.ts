@@ -69,11 +69,18 @@ export interface AppearanceFontPreferences {
   readonly separate: boolean;
 }
 
+function formatScaledPx(basePx: number, zoom: number): string {
+  const scaled = Number((basePx * zoom).toFixed(2));
+  return `${scaled}px`;
+}
+
 /** Interface size sets the root; prompt and code use pixels to avoid double scaling. */
 export function applyAppearanceFontVariables(
   root: HTMLElement,
   preferences: AppearanceFontPreferences,
+  zoom = 1,
 ): void {
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const families: ReadonlyArray<readonly [variable: string, custom: string, fallback: string]> = [
     ["--font-sans", preferences.sans, DEFAULT_SANS_FONT_STACK],
     ["--font-mono", preferences.code, DEFAULT_CODE_FONT_STACK],
@@ -98,14 +105,16 @@ export function applyAppearanceFontVariables(
     root.style.setProperty("--list-marker-sans", `${(markerWidth / PROBE_FONT_SIZE).toFixed(3)}em`);
   }
 
-  root.style.fontSize = `${clampInterfaceFontSize(preferences.sizeInterface)}px`;
+  root.style.fontSize = formatScaledPx(clampInterfaceFontSize(preferences.sizeInterface), scale);
   root.style.setProperty(
     "--font-size-prompt",
-    preferences.separate ? `${clampPromptFontSize(preferences.sizePrompt)}px` : "var(--text-sm)",
+    preferences.separate
+      ? formatScaledPx(clampPromptFontSize(preferences.sizePrompt), scale)
+      : "var(--text-sm)",
   );
   const code = clampCodeFontSize(preferences.sizeCode);
-  root.style.setProperty("--font-size-code", `${code}px`);
-  root.style.setProperty("--diffs-font-size", `${code}px`);
+  root.style.setProperty("--font-size-code", formatScaledPx(code, scale));
+  root.style.setProperty("--diffs-font-size", formatScaledPx(code, scale));
 
   if (preferences.smoothing) {
     root.style.setProperty("-webkit-font-smoothing", "antialiased");
