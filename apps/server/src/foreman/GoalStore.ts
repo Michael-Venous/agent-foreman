@@ -58,6 +58,61 @@ export interface Goal {
   readonly accepted: boolean;
 }
 
+/** How a task is judged. `measure` alone is enough; the rest is what the manager knows. */
+export interface GoalJudge {
+  readonly measure: string;
+  /** A picture or clip that shows what good looks like. */
+  readonly reference?: string | undefined;
+  /** What customers have now. */
+  readonly now?: string | undefined;
+  readonly target?: string | undefined;
+  readonly minimum?: string | undefined;
+  /** Time limit in hours of work; waiting for a device doesn't count. */
+  readonly hours?: number | undefined;
+  /** What ships if it misses the minimum. */
+  readonly fallback?: string | undefined;
+  /** Lower numbers are better. */
+  readonly lower?: boolean | undefined;
+}
+
+export interface GoalRound {
+  readonly at: number;
+  /** Null for proof without a number, and for a new plan. */
+  readonly value: number | null;
+  readonly text: string;
+  readonly files: readonly string[];
+  readonly plan?: true;
+}
+
+/** What code keeps about a task's measured rounds. `GoalRounds.ts` reads and changes it. */
+export interface GoalProgress {
+  readonly rounds: readonly GoalRound[];
+  /** Milliseconds in a turn or with an own job on a device. */
+  readonly worked: number;
+  /** Measured rounds when a fresh reader last looked. */
+  readonly read: number;
+  readonly half: boolean;
+  /** Its session was asked for a measure. */
+  readonly asked: boolean;
+  /** The manager heard that the time limit passed. */
+  readonly over: boolean;
+  /** The reader said to change, and the session has not answered yet. */
+  readonly due: boolean;
+  readonly verdict: string | null;
+  readonly final: number | null;
+}
+export const noProgress: GoalProgress = {
+  rounds: [],
+  worked: 0,
+  read: 0,
+  half: false,
+  asked: false,
+  over: false,
+  due: false,
+  verdict: null,
+  final: null,
+};
+
 export interface GoalTask {
   readonly id: string;
   readonly goalId: string;
@@ -104,6 +159,10 @@ export interface GoalTask {
   readonly round: number;
   readonly summary: string | null;
   readonly files: readonly string[];
+  /** The commit or version of its result, and where that is installed. */
+  readonly build: string | null;
+  readonly judge: GoalJudge | null;
+  readonly progress: GoalProgress;
   readonly startedAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -120,6 +179,13 @@ export interface GoalItem {
   readonly forManager: boolean;
   /** The task that settles this question; its result is the answer. */
   readonly fixId: string | null;
+  /** What a look shows, so that a newer look on the same thing replaces it. */
+  readonly about: string | null;
+  /** The picture or clip to compare it with. */
+  readonly reference: string | null;
+  readonly build: string | null;
+  /** The next task waits for the owner's answer until then. */
+  readonly holdUntil: number | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;
@@ -129,6 +195,23 @@ export interface GoalWake {
   readonly id: number;
   readonly managerId: string;
   readonly text: string;
+  readonly createdAt: number;
+}
+
+/** What the owner or manager said about a result, for "accepted the first time". */
+export interface GoalVerdict {
+  readonly subject: string;
+  readonly kind: "look" | "task" | "goal";
+  readonly accepted: boolean;
+  readonly by: "owner" | "manager";
+  readonly text: string;
+}
+
+/** A session that continues once these `gpu submit` jobs have ended. It survives a restart. */
+export interface GoalJobWait {
+  readonly id: number;
+  readonly threadId: string;
+  readonly jobs: readonly string[];
   readonly createdAt: number;
 }
 
@@ -204,6 +287,9 @@ const toTask = (r: Row): GoalTask => ({
   round: Number(r.round),
   summary: nullable(r.summary),
   files: parse<string[]>(r.files_json, []),
+  build: nullable(r.build),
+  judge: parse<GoalJudge | null>(r.judge_json, null),
+  progress: { ...noProgress, ...parse<Partial<GoalProgress>>(r.progress_json, {}) },
   startedAt: r.started_at === null ? null : Number(r.started_at),
   createdAt: Number(r.created_at),
   updatedAt: Number(r.updated_at),
@@ -218,6 +304,10 @@ const toItem = (r: Row): GoalItem => ({
   files: parse<string[]>(r.files_json, []),
   forManager: r.for_manager === 1,
   fixId: nullable(r.fix_id),
+  about: nullable(r.about),
+  reference: nullable(r.reference),
+  build: nullable(r.build),
+  holdUntil: r.hold_until === null ? null : Number(r.hold_until),
   status: r.status as GoalItem["status"],
   answer: nullable(r.answer),
   createdAt: Number(r.created_at),
@@ -279,6 +369,9 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
   round: ["round", (v) => v],
   summary: ["summary", (v) => v],
   files: ["files_json", (v) => JSON.stringify(v)],
+  build: ["build", (v) => v],
+  judge: ["judge_json", (v) => (v === null ? null : JSON.stringify(v))],
+  progress: ["progress_json", (v) => JSON.stringify(v)],
   startedAt: ["started_at", (v) => v],
 };
 
@@ -324,6 +417,14 @@ export class GoalStore {
         id INTEGER PRIMARY KEY AUTOINCREMENT, manager_id TEXT NOT NULL, text TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS goal_verdicts (
+        at INTEGER NOT NULL, subject TEXT NOT NULL, kind TEXT NOT NULL, accepted INTEGER NOT NULL,
+        by_whom TEXT NOT NULL, text TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS goal_job_waits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, jobs_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS goal_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
     this.addColumn("goals", "after_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -339,6 +440,13 @@ export class GoalStore {
     this.addColumn("goal_tasks", "announced", "TEXT");
     this.addColumn("goals", "seen", "INTEGER NOT NULL DEFAULT 1");
     this.addColumn("goals", "accepted", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("goal_tasks", "build", "TEXT");
+    this.addColumn("goal_tasks", "judge_json", "TEXT");
+    this.addColumn("goal_tasks", "progress_json", "TEXT NOT NULL DEFAULT '{}'");
+    this.addColumn("goal_items", "about", "TEXT");
+    this.addColumn("goal_items", "reference", "TEXT");
+    this.addColumn("goal_items", "build", "TEXT");
+    this.addColumn("goal_items", "hold_until", "INTEGER");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
       if (this.columns("goal_tasks").includes("device"))
@@ -501,6 +609,15 @@ export class GoalStore {
     );
   }
 
+  /** Kept apart from `updateTask`, because counted minutes are no change to the task. */
+  setProgress(taskId: string, patch: Partial<GoalProgress>): void {
+    const task = this.getTask(taskId);
+    if (task)
+      this.db
+        .prepare("UPDATE goal_tasks SET progress_json = ? WHERE id = ?")
+        .run(JSON.stringify({ ...task.progress, ...patch }), taskId);
+  }
+
   private patch(
     table: "goals" | "goal_tasks",
     rowId: string,
@@ -536,12 +653,17 @@ export class GoalStore {
     readonly files?: readonly string[];
     readonly forManager?: boolean;
     readonly status?: GoalItem["status"];
+    readonly about?: string | null;
+    readonly reference?: string | null;
+    readonly build?: string | null;
+    readonly holdUntil?: number | null;
   }): GoalItem {
     const itemId = id("i-");
     this.db
       .prepare(
-        `INSERT INTO goal_items (id, goal_id, task_id, kind, text, files_json, for_manager, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO goal_items (id, goal_id, task_id, kind, text, files_json, for_manager, status, created_at,
+           about, reference, build, hold_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         itemId,
@@ -553,12 +675,72 @@ export class GoalStore {
         input.forManager ? 1 : 0,
         input.status ?? "open",
         Date.now(),
+        input.about ?? null,
+        input.reference ?? null,
+        input.build ?? null,
+        input.holdUntil ?? null,
       );
     return this.getItem(itemId)!;
   }
 
   setFix(itemId: string, taskId: string | null): void {
     this.db.prepare("UPDATE goal_items SET fix_id = ? WHERE id = ?").run(taskId, itemId);
+  }
+
+  /** The time went by, so nothing waits for this look any more. */
+  endHold(itemId: string): void {
+    this.db.prepare("UPDATE goal_items SET hold_until = NULL WHERE id = ?").run(itemId);
+  }
+
+  addVerdict(verdict: GoalVerdict): void {
+    this.db
+      .prepare(
+        "INSERT INTO goal_verdicts (at, subject, kind, accepted, by_whom, text) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        Date.now(),
+        verdict.subject,
+        verdict.kind,
+        verdict.accepted ? 1 : 0,
+        verdict.by,
+        verdict.text,
+      );
+  }
+
+  /** One wait per session: a new one adds its jobs to those it already waits for. */
+  addJobWait(threadId: string, jobs: readonly string[]): void {
+    const before = this.jobWaitsOf(threadId);
+    this.dropJobWaits(threadId);
+    this.db
+      .prepare("INSERT INTO goal_job_waits (thread_id, jobs_json, created_at) VALUES (?, ?, ?)")
+      .run(threadId, JSON.stringify([...new Set([...before, ...jobs])]), Date.now());
+  }
+
+  listJobWaits(): readonly GoalJobWait[] {
+    return (this.db.prepare("SELECT * FROM goal_job_waits ORDER BY id").all() as Row[]).map(
+      (r) => ({
+        id: Number(r.id),
+        threadId: text(r.thread_id),
+        jobs: parse<string[]>(r.jobs_json, []),
+        createdAt: Number(r.created_at),
+      }),
+    );
+  }
+
+  jobWaitsOf(threadId: string): readonly string[] {
+    return this.listJobWaits().flatMap((w) => (w.threadId === threadId ? w.jobs : []));
+  }
+
+  /** Forgets some of the jobs a session waits for, or all of them. Returns how many are left. */
+  dropJobWaits(threadId: string, jobs?: readonly string[]): number {
+    const left = jobs ? this.jobWaitsOf(threadId).filter((job) => !jobs.includes(job)) : [];
+    if (left.length === 0)
+      this.db.prepare("DELETE FROM goal_job_waits WHERE thread_id = ?").run(threadId);
+    else
+      this.db
+        .prepare("UPDATE goal_job_waits SET jobs_json = ? WHERE thread_id = ?")
+        .run(JSON.stringify(left), threadId);
+    return left.length;
   }
 
   closeItem(itemId: string, answer: string | null): void {

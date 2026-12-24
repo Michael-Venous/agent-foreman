@@ -36,6 +36,20 @@ export interface GoalTask {
   readonly wait: string | null;
   readonly summary: string | null;
   readonly files: readonly string[];
+  /** The commit or version of its result, and where that is installed. */
+  readonly build?: string | null;
+  /** How it is judged, when the manager said so. */
+  readonly judge?: {
+    readonly measure: string;
+    readonly reference?: string;
+    readonly now?: string;
+    readonly target?: string;
+    readonly minimum?: string;
+    readonly hours?: number;
+    readonly fallback?: string;
+  } | null;
+  /** Its best measured round, or the final number and what that reaches. */
+  readonly standing?: string | null;
   readonly startedAt: number | null;
 }
 
@@ -48,6 +62,11 @@ export interface GoalItem {
   readonly forManager: boolean;
   /** The task whose result answers this question. */
   readonly fixId: string | null;
+  /** The picture or clip to compare a look with. */
+  readonly reference?: string | null;
+  readonly build?: string | null;
+  /** The next task waits for the owner until then. */
+  readonly holdUntil?: number | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;

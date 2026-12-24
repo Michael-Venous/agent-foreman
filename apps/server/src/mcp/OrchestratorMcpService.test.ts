@@ -1250,6 +1250,28 @@ describe("OrchestratorMcpService provider resolution", () => {
     skills: [],
   });
 
+  it("runs a helper on Opus 5.6 unless the caller names a model or another provider", () => {
+    const { helperTarget } = OrchestratorMcpService;
+    const claude = ProviderInstanceId.make("claudeAgent");
+    const offered = [
+      providerSnapshot({
+        instanceId: claude,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        model: "claude-opus-5-6",
+      }),
+    ];
+    const opus = { providerInstanceId: claude, model: "claude-opus-5-6" };
+    assert.deepEqual(helperTarget(undefined, offered), opus);
+    assert.deepEqual(helperTarget({ providerInstanceId: claude }, offered), opus);
+    for (const named of [
+      { providerInstanceId: claude, model: "claude-haiku-5-5" },
+      { providerInstanceId: codexInstanceId },
+      { driverKind: ProviderDriverKind.make("codex") },
+    ])
+      assert.deepEqual(helperTarget(named, offered), named);
+    assert.isUndefined(helperTarget(undefined, []));
+  });
+
   const providerRegistryLayer = (providers: ReadonlyArray<ServerProvider>) =>
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(providers),

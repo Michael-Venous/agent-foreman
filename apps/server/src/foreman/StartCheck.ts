@@ -38,7 +38,7 @@ const run = (command: string, timeout: number) =>
 
 /**
  * Runs the check, so a quiet period costs no model turn. What it prints goes to the session. A check
- * that breaks starts the session too: a loop that stopped silently would look like a quiet one.
+ * that breaks starts the session too: one that stopped silently would look like a quiet one.
  */
 export async function runStartCheck(
   check: { readonly command: string; readonly prompt: string },

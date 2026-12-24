@@ -1,3 +1,5 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowUpIcon,
@@ -42,7 +44,9 @@ import {
   looseEnds,
   ownerNeeds,
   taskHardware,
+  toCheck,
   type GoalTone,
+  type OwnerNeed,
 } from "./goalStatus";
 import { goalsBefore } from "./goalMap";
 import { requestJson } from "./nodeGraphApi";
@@ -106,8 +110,8 @@ function useSessions() {
 
 export function GoalsButton({ className }: { className?: string }) {
   const { open, board } = useGoals();
-  const needs = (board?.goals ?? []).reduce((sum, goal) => sum + ownerNeeds(goal).length, 0);
-  const label = needs > 0 ? `Goals, ${needs} need you` : "Goals";
+  const needs = toCheck(board?.goals ?? []).length;
+  const label = needs > 0 ? `Goals, ${needs} to check` : "Goals";
   return (
     <button
       type="button"
@@ -160,14 +164,21 @@ function SessionLink({ threadId, children }: { threadId: string; children?: Reac
 
 const MEDIA = /\.(png|jpe?g|webp|gif|avif|mp4|webm|mov)$/i;
 
-/** Stills and videos show in place; other files open from a link. */
-function Files({ files }: { files: readonly string[] }) {
+/** Stills and videos show in place; other files open from a link. The chat's viewer wants a session. */
+function Files({ files, threadId }: { files: readonly string[]; threadId: string | null }) {
   const environmentId = usePrimaryEnvironmentId();
   if (files.length === 0 || !environmentId) return null;
   const text = files
     .map((path) => `${MEDIA.test(path) ? "!" : ""}[${path.split("/").at(-1)}](<${path}>)`)
     .join("\n\n");
-  return <ChatMarkdown text={text} cwd={undefined} environmentId={environmentId} className="text-xs" />;
+  return (
+    <ChatMarkdown
+      text={text}
+      cwd={undefined}
+      threadRef={scopeThreadRef(environmentId, ThreadId.make(threadId ?? "goals"))}
+      className="text-xs"
+    />
+  );
 }
 
 /** Text plus a button, used for answers and change requests. */
@@ -209,71 +220,153 @@ function Reply(props: {
   );
 }
 
-function Needs({ goal }: { goal: Goal }) {
-  const { busy, error, act } = useAction();
-  const [changing, setChanging] = useState<string | null>(null);
-  const needs = ownerNeeds(goal);
-  if (needs.length === 0) return null;
+const KINDS: Record<OwnerNeed["kind"], string> = {
+  review: "Result",
+  result: "Result",
+  gate: "Result",
+  look: "Early look",
+  question: "Question",
+  session: "Session",
+};
+const clock = (at: number) =>
+  new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** What was asked, beside what the work reached. */
+function Judged({ task }: { task: GoalTask }) {
+  const { judge } = task;
+  if (!judge) return null;
+  const rows = [
+    ["Judged on", judge.measure],
+    ["Customers have now", judge.now],
+    ["Target", judge.target],
+    ["Minimum", judge.minimum],
+    ["Reached", task.standing],
+  ].filter((row): row is [string, string] => !!row[1]);
   return (
-    <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5">
-      {needs.map((need) => {
-        const task = need.task ? { taskId: need.task.id } : {};
-        return (
-          <div key={need.key} className="space-y-2">
-            <p className="text-sm whitespace-pre-wrap">{plain(need.text)}</p>
-            <Files files={need.item?.files ?? need.task?.files ?? lastFiles(goal)} />
-            {need.kind === "question" ? (
-              <Reply
-                placeholder="Your answer"
-                send="Answer"
-                busy={busy}
-                onSend={(text) => act({ action: "answer", itemId: need.item!.id, text })}
-              />
-            ) : need.kind === "session" ? (
-              <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
-            ) : changing === need.key ? (
-              <Reply
-                placeholder="What should change?"
-                send="Send back"
-                busy={busy}
-                onCancel={() => setChanging(null)}
-                onSend={async (text) => {
-                  const sent = await act({ action: "redo", goalId: goal.id, ...task, text });
-                  if (sent) setChanging(null);
-                  return sent;
-                }}
-              />
-            ) : (
-              <div className="flex gap-1.5">
-                <Button
-                  size="xs"
-                  disabled={busy}
-                  onClick={() =>
-                    void act(
-                      need.kind === "gate"
-                        ? { action: "accept", ...task }
-                        : { action: "finish", goalId: goal.id },
-                    )
-                  }
-                >
-                  <CheckIcon />
-                  Approve
-                </Button>
-                <Button size="xs" variant="outline" onClick={() => setChanging(need.key)}>
-                  Ask for changes
-                </Button>
-              </div>
-            )}
-          </div>
-        );
-      })}
-      <Failure text={error} />
-    </div>
+    <table className="w-full text-xs">
+      <tbody>
+        {rows.map(([name, value]) => (
+          <tr key={name} className="border-t border-border align-top first:border-t-0">
+            <th scope="row" className="w-32 py-1 pr-2 text-left font-normal text-muted-foreground">
+              {name}
+            </th>
+            <td className={cn("py-1", name === "Reached" && "font-medium")}>{value}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
-const lastFiles = (goal: Goal) =>
-  liveTasks(goal).findLast((t) => t.kind === "work" && t.files.length > 0)?.files ?? [];
+function DoneWhen({ goal }: { goal: Goal }) {
+  return (
+    <ul className="space-y-1">
+      {goal.doneWhen.map((line) => (
+        <li key={line.text} className="flex items-start gap-2 text-sm">
+          {line.met ? (
+            <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Met" />
+          ) : (
+            <CircleIcon
+              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+              aria-label="Not checked yet"
+            />
+          )}
+          <span className="min-w-0">
+            {line.text}
+            {line.evidence ? (
+              <span className="line-clamp-2 text-xs text-muted-foreground" title={line.evidence}>
+                {plain(line.evidence)}
+              </span>
+            ) : null}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** One claim with its proof, the build it is about, and the owner's answer. */
+function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
+  const { busy, error, act } = useAction();
+  const [replying, setReplying] = useState(false);
+  const { goal, item, kind, reference } = need;
+  const task = need.task ? { taskId: need.task.id } : {};
+  const threadId = need.task?.threadId ?? goal.managerId;
+  const finished = kind === "review" || kind === "result";
+  const judged = need.task ? [need.task] : finished ? liveTasks(goal) : [];
+  // The files of a comparison often include the reference itself.
+  const files = need.files.filter((file) => file !== reference);
+  const accept = item
+    ? { action: "answer", itemId: item.id, accepted: true }
+    : kind === "gate"
+      ? { action: "accept", ...task }
+      : { action: kind === "review" ? "finish" : "seen", goalId: goal.id };
+  return (
+    <li className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
+      <div className="text-[11px] font-medium text-muted-foreground">
+        {KINDS[kind]}
+        {named ? ` · ${goal.title}` : null}
+      </div>
+      <p className="text-sm whitespace-pre-wrap">{plain(need.text)}</p>
+      {judged.map((t) => (
+        <Judged key={t.id} task={t} />
+      ))}
+      {finished && goal.doneWhen.length > 0 ? <DoneWhen goal={goal} /> : null}
+      {reference ? (
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="This one">
+            <Files files={files.slice(0, 1)} threadId={threadId} />
+          </Field>
+          <Field label="Reference">
+            <Files files={[reference]} threadId={threadId} />
+          </Field>
+        </div>
+      ) : null}
+      <Files files={reference ? files.slice(1) : files} threadId={threadId} />
+      {need.build ? <p className="text-xs text-muted-foreground">Build: {need.build}</p> : null}
+      {item?.holdUntil ? (
+        <p className="text-xs text-amber-500">
+          The next task waits for you until {clock(item.holdUntil)}
+        </p>
+      ) : null}
+      {kind === "session" ? (
+        <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
+      ) : kind === "question" ? (
+        <Reply
+          placeholder="Your answer"
+          send="Answer"
+          busy={busy}
+          onSend={(text) => act({ action: "answer", itemId: item!.id, text })}
+        />
+      ) : replying ? (
+        <Reply
+          placeholder="What is missing?"
+          send="Send back"
+          busy={busy}
+          onCancel={() => setReplying(false)}
+          onSend={(text) =>
+            act(
+              item
+                ? { action: "answer", itemId: item.id, accepted: false, text }
+                : { action: "redo", goalId: goal.id, ...task, text },
+            )
+          }
+        />
+      ) : (
+        <div className="flex gap-1.5">
+          <Button size="xs" disabled={busy} onClick={() => void act(accept)}>
+            <CheckIcon />
+            Accept
+          </Button>
+          <Button size="xs" variant="outline" onClick={() => setReplying(true)}>
+            Not yet
+          </Button>
+        </div>
+      )}
+      <Failure text={error} />
+    </li>
+  );
+}
 
 function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
   const { busy, error, act } = useAction();
@@ -305,6 +398,12 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="text-sm leading-tight">{task.title}</div>
         {task.wait ? <div className="text-xs text-muted-foreground">{task.wait}</div> : null}
+        {task.standing ? (
+          <div className="text-xs text-muted-foreground" title={task.judge?.measure}>
+            {task.judge ? `${task.judge.measure}: ` : ""}
+            {task.standing}
+          </div>
+        ) : null}
         {/* A task that waits for a device already names it. */}
         {hardware && !task.wait?.startsWith("Waiting for the") ? (
           <div className="text-xs text-muted-foreground first-letter:uppercase">{hardware}</div>
@@ -542,19 +641,20 @@ function Extras({ goal }: { goal: Goal }) {
   const extras = open("extra");
   const loose = looseEnds(goal);
   const settled = goal.items.filter((i) => i.kind === "leftover" && i.status === "closed");
-  const offers = [...open("look"), ...open("idea")];
+  const ideas = open("idea");
   return (
     <>
-      {offers.map((item) => (
+      {ideas.map((item) => (
         <div key={item.id} className="space-y-1.5 rounded-lg border border-border p-2">
-          <div className="text-[11px] font-medium text-muted-foreground">
-            {item.kind === "look" ? "Early look" : "Idea"}
-          </div>
+          <div className="text-[11px] font-medium text-muted-foreground">Idea</div>
           <p className="text-sm whitespace-pre-wrap">{plain(item.text)}</p>
-          <Files files={item.files} />
+          <Files
+            files={item.files}
+            threadId={goal.tasks.find((t) => t.id === item.taskId)?.threadId ?? goal.managerId}
+          />
           {replying === item.id ? (
             <Reply
-              placeholder={item.kind === "look" ? "Your feedback" : "What should happen with it?"}
+              placeholder="What should happen with it?"
               send="Send"
               busy={busy}
               onCancel={() => setReplying(null)}
@@ -567,14 +667,10 @@ function Extras({ goal }: { goal: Goal }) {
                 variant="outline"
                 disabled={busy}
                 onClick={() =>
-                  void act({
-                    action: "answer",
-                    itemId: item.id,
-                    text: item.kind === "look" ? "Looks good, go on." : "Yes, do it.",
-                  })
+                  void act({ action: "answer", itemId: item.id, text: "Yes, do it." })
                 }
               >
-                {item.kind === "look" ? "Looks good" : "Do it"}
+                Do it
               </Button>
               <Button size="xs" variant="ghost" onClick={() => setReplying(item.id)}>
                 Reply
@@ -672,12 +768,19 @@ export function GoalDetails({
   if (mode === "edit") return <GoalForm goal={goal} onDone={() => setMode("view")} />;
   const open = goal.status !== "done";
   const tasks = liveTasks(goal);
+  const needs = ownerNeeds(goal);
   const peers = goals.filter((g) => g.status === goal.status).toSorted((a, b) => a.rank - b.rank);
   const index = peers.findIndex((g) => g.id === goal.id);
   const above = peers[index - 1];
   return (
     <div className="space-y-3">
-      <Needs goal={goal} />
+      {needs.length > 0 ? (
+        <ul className="space-y-2">
+          {needs.map((need) => (
+            <Check key={need.key} need={need} named={false} />
+          ))}
+        </ul>
+      ) : null}
       {mode === "task" && addFor ? (
         <AddTask goal={goal} goals={goals} session={addFor} onDone={() => setMode("view")} />
       ) : null}
@@ -686,31 +789,7 @@ export function GoalDetails({
       </Field>
       {goal.doneWhen.length > 0 ? (
         <Field label="Done when">
-          <ul className="space-y-1">
-            {goal.doneWhen.map((line) => (
-              <li key={line.text} className="flex items-start gap-2 text-sm">
-                {line.met ? (
-                  <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Met" />
-                ) : (
-                  <CircleIcon
-                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-                    aria-label="Not checked yet"
-                  />
-                )}
-                <span className="min-w-0">
-                  {line.text}
-                  {line.evidence ? (
-                    <span
-                      className="line-clamp-2 text-xs text-muted-foreground"
-                      title={line.evidence}
-                    >
-                      {plain(line.evidence)}
-                    </span>
-                  ) : null}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <DoneWhen goal={goal} />
         </Field>
       ) : null}
       {goal.boundaries ? (
@@ -838,20 +917,14 @@ export function GoalDetails({
 
 function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
   const { tone, label } = goalStatus(goal);
-  const [open, setOpen] = useState(tone === "attention");
-  const { act } = useAction();
+  const [open, setOpen] = useState(false);
   const { done, total } = goalProgress(goal);
   return (
     <article className="rounded-xl border border-border bg-card text-card-foreground">
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => {
-          setOpen(!open);
-          // Marked when it closes, so a new result doesn't move away while it is being read.
-          if (open && goal.seen === false && goal.status === "done")
-            void act({ action: "seen", goalId: goal.id });
-        }}
+        onClick={() => setOpen(!open)}
         className="flex w-full items-start gap-2 rounded-xl p-3 text-left hover:bg-accent/40"
       >
         <ChevronRightIcon
@@ -1028,6 +1101,7 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
   if (!open) return null;
   const goals = board?.goals ?? [];
   const drafts = goals.filter((g) => g.status === "draft");
+  const checks = toCheck(goals);
   const panel = (
     <aside
       aria-label="Goals"
@@ -1069,6 +1143,18 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
           <p className="px-1 text-sm text-muted-foreground">
             No goals yet. Tell the manager what you want done, or add one here.
           </p>
+        ) : null}
+        {checks.length > 0 ? (
+          <section className="space-y-2">
+            <h3 className="px-1 text-xs font-medium text-muted-foreground">
+              To check · {checks.length}
+            </h3>
+            <ul className="space-y-2">
+              {checks.map((need) => (
+                <Check key={need.key} need={need} named />
+              ))}
+            </ul>
+          </section>
         ) : null}
         {goalSections(goals).map((section) => {
           const cards = section.goals.map((goal) => (

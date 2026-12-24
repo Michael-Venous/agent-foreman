@@ -43,6 +43,8 @@ import {
   type GoalTask,
   type GoalView,
 } from "./GoalStore.ts";
+import { judgeLine, readSheet, standing } from "./GoalRounds.ts";
+import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
 import { getNodeGraphStoreForStateDir, type T3NodeGraphStore } from "./NodeGraphStore.ts";
 import { hardwareState, readComputer } from "./SessionBrief.ts";
@@ -60,6 +62,13 @@ const ms = (value: DateTime.Utc | null | undefined) =>
   value === null || value === undefined ? null : DateTime.toEpochMillis(value);
 
 const BACKGROUND = "Background work";
+const WORKING = "Working";
+
+/** A session whose submitted jobs still run is not idle, though nothing of its own runs here. */
+const withJobs = (state: SessionState, jobs: readonly string[]): SessionState =>
+  jobs.length === 0 || !state.exists || !(state.idle || state.background)
+    ? state
+    : { ...state, idle: false, background: true, busy: `Waiting for ${jobNames(jobs)}` };
 
 /** Reads a session the way the owner would: is it free, and if not, what holds it. */
 export function sessionState(
@@ -85,13 +94,15 @@ export function sessionState(
       : limited
         ? "Usage limit, continues after the reset"
         : shell.activeRunId !== null || RUNNING.has(shell.status)
-          ? "Working"
+          ? WORKING
           : (shell.runningSubagentCount ?? 0) > 0 ||
               backgroundWorkHoldsCompletion(tasks) ||
               monitorHoldsWakeCompletion(shell)
             ? BACKGROUND
             : null;
   return {
+    working: busy === WORKING || (busy === BACKGROUND && (shell.runningSubagentCount ?? 0) > 0),
+    frozen,
     exists: shell.deletedAt === null && shell.archivedAt === null,
     idle: busy === null,
     busy,
@@ -138,6 +149,7 @@ const makeRuntime = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const graph = getNodeGraphStoreForStateDir(config.stateDir);
+  const store = getGoalStoreForStateDir(config.stateDir);
   const asError = (cause: unknown) => (cause instanceof Error ? cause : new Error(String(cause)));
   const shellOf = (threadId: string) =>
     threads
@@ -154,7 +166,10 @@ const makeRuntime = Effect.gen(function* () {
     session: (threadId) =>
       shellOf(threadId).pipe(
         Effect.map((shell) =>
-          sessionState(shell, graph.getFrozen(threadId) !== null, Date.now()),
+          withJobs(
+            sessionState(shell, graph.getFrozen(threadId) !== null, Date.now()),
+            store.jobWaitsOf(threadId),
+          ),
         ),
         Effect.option,
         Effect.map(
@@ -248,6 +263,8 @@ const makeRuntime = Effect.gen(function* () {
       ),
     hardware: () =>
       Effect.promise(() => hardwareState().catch(() => unknownHardware)),
+    read: readSheet,
+    jobsEnded,
   };
   return runtime;
 });
@@ -308,6 +325,21 @@ export const goalActionFields = {
   heavy: Schema.optional(Schema.Boolean).annotate({
     description: "Takes much of the main PC's memory. One such task runs at a time.",
   }),
+  judge: Schema.optional(
+    Schema.Struct({
+      measure: Schema.String,
+      reference: text,
+      now: text,
+      target: text,
+      minimum: text,
+      hours: Schema.optional(Schema.Finite),
+      fallback: text,
+      lower: Schema.optional(Schema.Boolean),
+    }),
+  ).annotate({
+    description:
+      "How it is judged; give it for work over an hour. measure or a reference picture's path, what customers have now, target, minimum, time limit in hours of work, and fallback: what ships if it misses.",
+  }),
   provider: text,
   model: text,
   text,
@@ -334,6 +366,8 @@ export const GoalActionInput = Schema.Struct({
   place: Schema.optional(
     Schema.NullOr(Schema.Struct({ dx: Schema.Finite, dy: Schema.Finite })),
   ),
+  /** The owner's Accept or Not yet on a look. */
+  accepted: Schema.optional(Schema.Boolean),
 });
 export type GoalActionInput = typeof GoalActionInput.Type;
 
@@ -371,6 +405,7 @@ const RUNNING_FIELDS = new Set([
   "allDevices",
   "shared",
   "heavy",
+  "judge",
 ]);
 
 /** Another task's devices that a running task would have to wait for while it keeps its own. */
@@ -440,6 +475,14 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
   if (!manages && !(input.action === "save_goal" && target === null))
     return yield* refuse("Only the goals manager can do that. Save a new goal to suggest one.");
 
+  // What the manager does here on its own is no verdict of the owner; quoted words are.
+  const verdict = (
+    kind: "look" | "task" | "goal",
+    subject: string,
+    accepted: boolean,
+    said = input.text?.trim() ?? "",
+  ) =>
+    store.addVerdict({ kind, subject, accepted, by: owner ? "owner" : "manager", text: said });
   let touched = target;
   let taskId = task?.id ?? null;
   switch (input.action) {
@@ -450,6 +493,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     }
     case "seen": {
       if (!owner || !target) return yield* refuse("Choose a goal.");
+      if (!target.seen) verdict("goal", target.id, true);
       store.updateGoal(target.id, { seen: true });
       return { goalId: target.id, taskId };
     }
@@ -505,7 +549,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           Object.entries(input).some(([k, v]) => v !== undefined && !RUNNING_FIELDS.has(k)))
       )
         return yield* refuse(
-          "It already started, so only its brief and hardware can change. Use redo with a note, or remove it.",
+          "It already started, so only its brief, judge and hardware can change. Use redo with a note, or remove it.",
         );
       const missing = input.after?.find((ref) => !store.getTask(ref) && !store.getGoal(ref));
       if (missing) return yield* refuse(`No task or goal ${missing}.`);
@@ -577,11 +621,21 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         allDevices: input.allDevices,
         shared: input.shared,
         heavy: input.heavy,
+        judge: input.judge,
         model: input.provider
           ? { instanceId: input.provider, model: input.model! }
           : undefined,
       } as Parameters<GoalStore["updateTask"]>[1]);
       taskId = saved.id;
+      if (
+        task &&
+        ((input.brief !== undefined && input.brief !== task.brief) ||
+          (input.judge && JSON.stringify(input.judge) !== JSON.stringify(task.judge)))
+      )
+        yield* engine.announcePart(target, store.getTask(saved.id)!);
+      // A new time limit is a new chance to notice it.
+      if (task && input.judge && input.judge.hours !== task.judge?.hours)
+        store.setProgress(saved.id, { over: false });
       // The reply says who has it, so nobody is woken when its session stops for that.
       if (input.devices && waitsBehind(store, store.getTask(saved.id)!).length > 0)
         expectPause(store, saved.id);
@@ -630,6 +684,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     case "accept": {
       if (task?.status !== "gate") return yield* refuse("That task is not waiting for an OK.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
+      verdict("task", task.id, true);
       store.updateTask(task.id, { status: "done", wait: null });
       break;
     }
@@ -637,6 +692,10 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!target) return yield* refuse("Choose a goal.");
       if (target.status !== "review" && !owner) return yield* refuse("It is not ready for review yet.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
+      if (target.status === "review") verdict("goal", target.id, true);
+      // Looks on the way here are settled with it.
+      for (const item of store.listItems(target.id))
+        if (item.kind === "look" && item.status === "open") store.closeItem(item.id, null);
       yield* engine.finish(target, true);
       break;
     }
@@ -647,6 +706,9 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!again) return yield* refuse("Nothing has run yet. Edit the goal instead.");
       if (again.status === "working" || again.status === "preparing")
         return yield* refuse("It is still working. Message its session instead.");
+      if (again.status === "gate") verdict("task", again.id, false);
+      else if (target.status === "review" || target.status === "done")
+        verdict("goal", target.id, false);
       reopenTask(store, again, note);
       store.updateGoal(target.id, {
         status: "active",
@@ -676,7 +738,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         );
         break;
       }
-      yield* engine.answer(item.id, input.text?.trim() ?? "");
+      const reply = input.text?.trim() ?? "";
+      const accepted = input.accepted ?? !reply;
+      yield* engine.answer(
+        item.id,
+        item.kind === "look" && !accepted ? `Not yet. ${reply}` : reply,
+        input.accepted,
+      );
+      if (item.kind === "look" && owner)
+        verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted);
       break;
     }
     case "remove": {
@@ -768,6 +838,8 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
   const facts = [
     ...hardware,
     ...(task.ownerGate ? ["owner gate"] : []),
+    ...(standing(task) ? [standing(task)!] : []),
+    ...(task.progress.due ? ["reader says change"] : []),
     ...(task.model ? [`${task.model.instanceId}/${task.model.model}`] : []),
     ...(task.after.length > 0 ? [`after ${task.after.join(", ")}`] : []),
   ];
@@ -811,6 +883,8 @@ export function describeGoals(
             ...(full && t.brief && !FINISHED.has(t.status)
               ? [`    Brief: ${t.brief.replaceAll("\n", "\n    ")}`]
               : []),
+            ...(full && t.judge ? [`    Judged on: ${judgeLine(t.judge)}`] : []),
+            ...(full && t.progress.verdict ? [`    Fresh reader: ${t.progress.verdict}`] : []),
             ...(full && t.note ? [`    Change requested: ${t.note}`] : []),
           ]),
         ...view.items
@@ -829,7 +903,7 @@ export function describeChange(store: GoalStore, change: Change, names: Names = 
   if (task)
     return `${taskLine(task, names)}${
       task.brief && !FINISHED.has(task.status)
-        ? `\n  Brief, ${task.brief.length} characters: ${cut(task.brief.replace(/\s+/g, " "), 80)}`
+        ? `${task.judge || task.kind === "check" ? "" : "\n  No judge yet: add one if it is over an hour of work."}\n  Brief, ${task.brief.length} characters: ${cut(task.brief.replace(/\s+/g, " "), 80)}`
         : ""
     }${waitsBehind(store, task)
       .map(
@@ -934,7 +1008,7 @@ export const layer = Layer.effect(
           if (problem)
             store.addWake(
               manager!,
-              `the improvement loops are stopped: ${problem}. Only the owner changes that. Put it back from Git and find out who changed it.`,
+              `the daily review is stopped: ${problem}. Only the owner changes that. Put it back from Git and find out who changed it.`,
             );
         }),
         Effect.andThen(Effect.sleep("10 minutes")),

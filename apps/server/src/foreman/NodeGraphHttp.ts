@@ -25,6 +25,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { getPrimaryGoals, goalAction, GoalActionInput, type Goals } from "./GoalService.ts";
+import { standing } from "./GoalRounds.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
   getNodeGraphStoreForStateDir,
@@ -107,7 +108,13 @@ const runningGoals = Effect.suspend(() => {
     : Effect.fail(new BriefReadError({ message: "The goal board is not running." }));
 });
 const goalBoard = (goals: Goals) => ({
-  goals: goals.store.listGoals({ finished: 30 }),
+  goals: goals.store.listGoals({ finished: 30 }).map((goal) => ({
+    ...goal,
+    tasks: goal.tasks.map(({ progress, ...task }) => ({
+      ...task,
+      standing: standing({ judge: task.judge, progress }),
+    })),
+  })),
   managerId: goals.store.getMeta("manager"),
   cleanup: {
     approved: goals.store.getMeta(CLEANUP_APPROVED_KEY) !== null,

@@ -5,12 +5,14 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   MessageId,
+  type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Run,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -18,6 +20,9 @@ import type {
   ProjectionRuntimeRecoveryState,
 } from "./ProjectionStore.ts";
 
+import { ServerConfig } from "../config.ts";
+import { getGoalStoreForStateDir } from "../foreman/GoalStore.ts";
+import { jobsOnlyWaitedFor } from "../foreman/SubmittedJobs.ts";
 import { isThreadFrozenAnywhere } from "../foreman/NodeGraphStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
@@ -41,7 +46,34 @@ const CONTINUE_PROMPT =
   "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
 const MAX_CONTINUATION_CHAIN = 3;
+/** A wait usually started in the last few turns, and a long thread holds thousands of commands. */
+const COMMAND_RUNS = 5;
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
+
+/** The commands behind waits that are named by a description, such as "Wait for the bake (id b1)". */
+const commandsOf = Effect.fnUntraced(function* (
+  threads: Pick<ThreadManagementService.ThreadManagementService["Service"], "getThreadRecords">,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  work: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>,
+) {
+  if (work.length === 0) return [];
+  const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+    turnItemTypes: ["command_execution"],
+    turnItemRunIds: runs
+      .toSorted((a, b) => b.ordinal - a.ordinal)
+      .slice(0, COMMAND_RUNS)
+      .map((run) => run.id),
+  });
+  return work.map(({ id, label }) => {
+    const item = turnItems.find(
+      (item) =>
+        item.type === "command_execution" &&
+        (item.id === id || (id !== undefined && item.output?.includes(`with ID: ${id}.`))),
+    );
+    return item?.type === "command_execution" ? item.input : label;
+  });
+});
 
 export function restartContinuationBlocked(
   projection: Pick<
@@ -326,6 +358,22 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       projection.providerTurns,
       projection.attempts,
     );
+    // Submitted jobs outlive the restart, so their session continues when they end, not twice.
+    const jobs =
+      note.settled && input.cause !== "provider_exit"
+        ? jobsOnlyWaitedFor(
+            yield* commandsOf(threads, input.threadId, projection.runs, note.work.filter(isAwaitedWork)),
+          )
+        : null;
+    const config = yield* Effect.serviceOption(ServerConfig);
+    if (jobs !== null && Option.isSome(config)) {
+      getGoalStoreForStateDir(config.value.stateDir).addJobWait(input.threadId, jobs);
+      yield* Effect.logInfo("orchestration-v2.restart-continuation.waits-for-jobs", {
+        threadId: input.threadId,
+        jobs,
+      });
+      return;
+    }
     const noteText =
       note.work.length === 0
         ? undefined

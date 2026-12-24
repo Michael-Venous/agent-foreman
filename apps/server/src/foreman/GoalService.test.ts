@@ -29,12 +29,20 @@ let dir: string;
 let store: GoalStore;
 let goals: Goals;
 let kicks = 0;
+let sent: string[] = [];
 
 const act = (input: GoalActionInput, actor: GoalActor = owner) =>
   Effect.runPromise(goalAction(goals, input, actor));
 const only = () => store.listGoals()[0]!;
+const verdicts = () => {
+  const db = new DatabaseSync(join(dir, "goals.sqlite"), { readOnly: true });
+  const rows = db.prepare("SELECT subject, kind, accepted, by_whom, text FROM goal_verdicts").all();
+  db.close();
+  return rows.map((row) => Object.values(row));
+};
 
 beforeEach(async () => {
+  sent = [];
   dir = mkdtempSync(join(tmpdir(), "goal-service-"));
   store = new GoalStore(join(dir, "goals.sqlite"));
   store.setMeta("manager", "manager");
@@ -42,11 +50,13 @@ beforeEach(async () => {
     now: () => Date.now(),
     bootedAt: 0,
     session: () => Effect.die("unused"),
-    send: () => Effect.succeed("run"),
+    send: ({ text }) => Effect.sync(() => (sent.push(text), "run")),
     spawn: () => Effect.die("unused"),
     place: () => Effect.void,
     retire: () => Effect.void,
     hardware: () => Effect.succeed(unknownHardware),
+    read: () => Promise.reject(new Error("unused")),
+    jobsEnded: () => null,
   });
   goals = {
     store,
@@ -382,6 +392,7 @@ describe("goal actions", () => {
     await expect(act({ action: "seen", goalId }, manager)).rejects.toThrow();
     await act({ action: "seen", goalId });
     expect(store.getGoal(goalId)!.seen).toBe(true);
+    expect(verdicts()).toEqual([[goalId, "goal", 1, "owner", ""]]);
     await act({ action: "redo", goalId, text: "brighter" });
     expect(store.getGoal(goalId)).toMatchObject({ status: "active", finishedAt: null });
     expect(only().tasks[0]).toMatchObject({ status: "waiting", note: "brighter" });
@@ -397,6 +408,50 @@ describe("goal actions", () => {
     db.close();
     store = new GoalStore(path);
     expect(store.getTask("t-old")).toMatchObject({ has: ["3090"], told: ["3090"] });
+  });
+
+  it("tells a running session about a changed brief or judge, and says when a judge is missing", async () => {
+    const goalId = only().id;
+    const plain = await act({ action: "save_task", goalId, title: "one", brief: "Do it", sessionId: "worker" });
+    expect(describeChange(store, plain)).toContain("No judge yet");
+    const taskId = only().tasks[0]!.id;
+    await act({ action: "save_task", taskId, judge: { measure: "seconds", target: "10", now: "40" } });
+    expect(sent).toEqual([]);
+    store.updateTask(taskId, { status: "working", startedAt: 1 });
+    store.setProgress(taskId, { over: true });
+    await act({ action: "save_task", taskId, brief: "Do it well" });
+    await act({ action: "save_task", taskId, brief: "Do it well" });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("Do it well");
+    await act({ action: "save_task", taskId, judge: { measure: "seconds", target: "5", now: "40", hours: 2 } });
+    expect(sent[1]).toContain("target: 5");
+    expect(store.getTask(taskId)!.progress.over).toBe(false);
+    applyReport(store, "worker", { state: "round", text: "first", value: 12 });
+    expect(describeGoals(store.listGoals(), new Map(), true)).toMatch(
+      /best 12 after 1 round[^]*Judged on: seconds \(lower is better\)/,
+    );
+  });
+
+  it("passes the owner's answer to a look on, and counts only the owner's own", async () => {
+    await act({ action: "save_task", goalId: only().id, title: "one", sessionId: "worker" });
+    const taskId = only().tasks[0]!.id;
+    store.updateTask(taskId, { status: "working", startedAt: 1 });
+    const look = () => {
+      applyReport(store, "worker", { state: "look", text: "Smoke", about: "smoke" });
+      return only().items.findLast((i) => i.kind === "look" && i.status === "open")!.id;
+    };
+    await act({ action: "answer", itemId: look(), text: "darker", accepted: false });
+    await act({ action: "answer", itemId: look(), accepted: true });
+    await act({ action: "answer", itemId: look(), text: "The owner said: nice" }, manager);
+    expect(sent.map((text) => text.split(": ").slice(1).join(": "))).toEqual([
+      "Not yet. darker",
+      "accepted. Carry on.",
+      "Not yet. The owner said: nice",
+    ]);
+    expect(verdicts()).toEqual([
+      [`${taskId}:smoke`, "look", 0, "owner", "darker"],
+      [`${taskId}:smoke`, "look", 1, "owner", ""],
+    ]);
   });
 
   it("puts a draft aside without approving it", async () => {

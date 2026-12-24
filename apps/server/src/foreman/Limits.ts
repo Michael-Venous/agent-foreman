@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /**
- * What the improvement loops may never change, kept here because they can edit the files that say it.
+ * What the daily review may never change, kept here because it can edit the file that says it.
  * Only the owner changes these. Change the file and this copy in one commit, quoting them.
  */
 export const LIMITS: ReadonlyArray<{
@@ -17,17 +17,12 @@ export const LIMITS: ReadonlyArray<{
     text: `Only the owner changes these.
 
 - The system can't widen its own permissions. Publishing, spending, prices, contacting people and restricted places keep their rules.
-- What the owner decided stays decided, including the 90-minute audit and its auditors. The review may recommend a change with evidence.
+- What the owner decided stays decided. The review may recommend a change with evidence.
+- Agreed on 2026-12-24 ("go ahead with the plan"): one daily review by one Claude Opus 5.6 and one Gemini Neon, starting from what the owner had to correct, instead of the 90-minute audits. Its measures are owner step-ins a day and results accepted the first time. The audit scores stay as history.
+- A lesson becomes a shared rule only after two separate cases, when code can't hold it, and when a test it wasn't written from fails without it. A rule without a repeat goes after 14 days.
 - Nobody marks their own work: whoever made a fix doesn't decide that it held, and scoring never changes to make a score look better. Date every scoring change.
 - Checks for safety, accuracy or product quality aren't removed to save time or tokens.
 - It doesn't interrupt working sessions or take a device.`,
-  },
-  {
-    file: "research/manager-audits/README.md",
-    heading: "## Set by the owner",
-    text: `- An audit every 90 minutes when something was managed (2026-12-24: "audit you every 90 minutes for efficiency and effective management ... keep track of those scores to see if we are improving over time").
-- Four independent auditors: three Claude Opus 5.6 and one Gemini Neon (2026-12-24: "add gemini neon to the sub agent review list").
-- The scores stay in [scores.csv](scores.csv).`,
   },
 ];
 

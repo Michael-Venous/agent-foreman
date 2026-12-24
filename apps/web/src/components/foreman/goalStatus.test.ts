@@ -8,6 +8,7 @@ import {
   looseEnds,
   ownerNeeds,
   taskHardware,
+  toCheck,
 } from "./goalStatus";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
 
@@ -66,7 +67,6 @@ describe("goal status", () => {
     for (const quiet of [
       item({ forManager: true }),
       item({ status: "closed" }),
-      item({ kind: "look" }),
       item({ kind: "idea" }),
     ])
       expect(ownerNeeds(goal({ tasks: [task()], items: [quiet] }))).toEqual([]);
@@ -90,7 +90,10 @@ describe("goal status", () => {
       goal({ id: "b", status: "review" }),
       goal({ id: "c", tasks: [task()] }),
     ]);
-    expect(sections.map((s) => s.name)).toEqual(["Needs you", "In progress", "Drafts"]);
+    expect(sections.map((s) => [s.name, s.goals.map((g) => g.id)])).toEqual([
+      ["In progress", ["b", "c"]],
+      ["Drafts", ["a"]],
+    ]);
   });
 
   it("asks nothing of the owner while only the manager has loose ends to settle", () => {
@@ -101,12 +104,33 @@ describe("goal status", () => {
     expect(goalSections([loose]).map((s) => s.name)).toEqual(["In progress"]);
   });
 
-  it("shows a goal that closed by itself as new, without asking for anything", () => {
-    const closed = goal({ status: "done", seen: false });
-    expect(ownerNeeds(closed)).toEqual([]);
-    expect(goalStatus(closed)).toEqual({ tone: "done", label: "Done, new" });
-    const sections = goalSections([goal({ id: "a", status: "done", seen: true }), closed]);
-    expect(sections.map((s) => s.name)).toEqual(["New results", "Done"]);
+  it("lists every claim once, what holds up work first, also from closed goals", () => {
+    const look = (id: string, patch: Partial<GoalItem> = {}) => item({ id, kind: "look", ...patch });
+    const list = toCheck([
+      goal({
+        id: "a",
+        tasks: [task({ judge: { measure: "seconds", reference: "/ref.png" } })],
+        items: [
+          look("late", { createdAt: 5, build: "1.2 on the main PC", reference: "/new.png" }),
+          look("early", { createdAt: 2 }),
+          look("held", { createdAt: 9, holdUntil: 100 }),
+          look("answered", { status: "closed" }),
+        ],
+      }),
+      goal({ id: "b", status: "done", seen: false, finishedAt: 7, items: [look("left")] }),
+      goal({ id: "c", status: "done", seen: true }),
+      goal({ id: "d", tasks: [task({ status: "gate", files: ["/p.png"], build: "f41" })] }),
+    ]);
+    expect(list.map((n) => n.key)).toEqual(["t", "held", "left", "early", "late", "b"]);
+    expect(list[0]).toMatchObject({ kind: "gate", files: ["/p.png"], build: "f41" });
+    expect(list[3]!.reference).toBe("/ref.png");
+    expect(list[4]).toMatchObject({ reference: "/new.png", build: "1.2 on the main PC" });
+  });
+
+  it("keeps a goal at work while an early look is open, unless the look holds it", () => {
+    const at = (holdUntil: number | null) =>
+      goalStatus(goal({ tasks: [task()], items: [item({ kind: "look", holdUntil })] })).label;
+    expect([at(null), at(100)]).toEqual(["Working", "Needs you"]);
   });
 
   it("names a session's goal only while it works on it", () => {

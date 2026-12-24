@@ -1,4 +1,6 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   MessageId,
   NodeId,
@@ -21,6 +23,8 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { ServerConfig } from "../config.ts";
+import { getGoalStoreForStateDir } from "../foreman/GoalStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { restartContinuationRun, continueRestartedRun } from "./RestartContinuation.ts";
 import { continuationStartRetryDelayMs } from "./RestartBackgroundNote.ts";
@@ -31,6 +35,13 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+
+// Only this one is known as a submitted job that still runs.
+const JOB = "aaaaaaaaaaaaaaaa";
+vi.mock("../foreman/SubmittedJobs.ts", () => ({
+  jobsOnlyWaitedFor: (commands: readonly string[]) =>
+    commands.length > 0 && commands.every((command) => command.includes(JOB)) ? [JOB] : null,
+}));
 
 const threadId = ThreadId.make("thread:restart");
 const runId = RunId.make("run:restart");
@@ -868,6 +879,54 @@ it.effect("continues a cut run past queued follow-ups, which stay held", () =>
       "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.",
     ]);
   }),
+);
+
+it.effect("leaves a session that only waited for submitted jobs until they end", () =>
+  Effect.gen(function* () {
+    const { stateDir } = yield* ServerConfig;
+    const waited = (...labels: readonly string[]) => {
+      const base = makeProjection();
+      return {
+        ...base,
+        runs: [
+          {
+            ...base.runs[0]!,
+            status: "completed",
+            completedAt: now,
+            userMessageId: MessageId.make("message:user"),
+            restartCancelledBackgroundWork: labels.map((label) => ({
+              kind: "shell",
+              label,
+              id: /\(id (\w+)\)/.exec(label)?.[1] ?? `item:${label}`,
+              awaited: true,
+            })),
+          },
+        ],
+        providerTurns: [{ ...base.providerTurns[0]!, status: "completed" }],
+        turnItems: [
+          {
+            id: "item:wait",
+            type: "command_execution",
+            input: `gpu wait ${JOB} | tail -3`,
+            output: "Command running in background with ID: b1. Output is being written to: x",
+          },
+        ],
+      } as unknown as OrchestrationV2ThreadProjection;
+    };
+    const wait = "Wait for the bake (id b1)";
+    const mixed = yield* continuationDispatches(waited(wait, "bash chain.sh"));
+    assert.lengthOf(mixed, 1);
+    const store = getGoalStoreForStateDir(stateDir);
+    assert.deepEqual(store.jobWaitsOf(threadId), []);
+    assert.lengthOf(yield* continuationDispatches(waited(wait)), 0);
+    assert.deepEqual(store.jobWaitsOf(threadId), [JOB]);
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-restart-jobs-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
 );
 
 it("backs off twice from a continuation the provider never took, then lets it fail", () => {

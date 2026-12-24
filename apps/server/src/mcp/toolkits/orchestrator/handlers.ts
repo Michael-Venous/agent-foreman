@@ -25,6 +25,7 @@ import {
   type NodeGraphSnapshot,
 } from "../../../foreman/NodeGraphStore.ts";
 import { STARTED, applyReport } from "../../../foreman/GoalEngine.ts";
+import { isJob } from "../../../foreman/SubmittedJobs.ts";
 import { hardwareLine } from "../../../foreman/GoalHardware.ts";
 import {
   describeChange,
@@ -219,14 +220,24 @@ const handlers = {
     Effect.gen(function* () {
       const { scope, threads } = yield* readCaller();
       const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_background_wait");
+      const awaited = input.waiting ?? true;
+      const store = getPrimaryGoals()?.store;
+      const jobs = store ? input.taskIds.filter((id) => isJob(id)) : [];
+      if (jobs.length > 0) {
+        if (awaited) store!.addJobWait(caller.thread.threadId, jobs);
+        else store!.dropJobWaits(caller.thread.threadId, jobs);
+      }
+      const taskIds = input.taskIds.filter((id) => !jobs.includes(id));
+      if (taskIds.length === 0) return { matched: jobs, unmatched: [] };
       return yield* threads
         .awaitBackgroundTasks({
           threadId: caller.thread.threadId,
-          taskIds: input.taskIds,
-          awaited: input.waiting ?? true,
+          taskIds,
+          awaited,
           needsUserAction: input.needsUserAction === true,
         })
         .pipe(
+          Effect.map((found) => ({ ...found, matched: [...jobs, ...found.matched] })),
           Effect.mapError(
             (cause) =>
               new OrchestratorMcpFailure({

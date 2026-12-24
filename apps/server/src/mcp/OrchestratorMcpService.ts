@@ -54,6 +54,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  ProviderInstanceId,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -159,6 +160,24 @@ import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
 // Return recoverable handles before common MCP client timeouts expire.
+const HELPER = {
+  providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-opus-5-6",
+};
+/** The owner's helpers run on Opus unless the caller names a model, whatever the caller runs on. */
+export function helperTarget(
+  target: OrchestratorMcpTarget | undefined,
+  providers: ReadonlyArray<ServerProvider>,
+): OrchestratorMcpTarget | undefined {
+  const other =
+    target?.driverKind !== undefined ||
+    (target?.providerInstanceId ?? HELPER.providerInstanceId) !== HELPER.providerInstanceId;
+  const offered = providers
+    .find((provider) => provider.instanceId === HELPER.providerInstanceId)
+    ?.models.some((model) => model.slug === HELPER.model);
+  return target?.model !== undefined || other || !offered ? target : { ...target, ...HELPER };
+}
+
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const MAX_WAIT_TIMEOUT_MS = 45_000;
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -3182,7 +3201,7 @@ const make = Effect.gen(function* () {
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target: helperTarget(input.target, providers),
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,

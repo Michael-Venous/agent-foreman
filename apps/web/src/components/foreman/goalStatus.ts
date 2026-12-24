@@ -51,57 +51,84 @@ export const looseEnds = (goal: Goal) =>
 
 export interface OwnerNeed {
   readonly key: string;
-  readonly kind: "review" | "gate" | "question" | "session";
+  readonly kind: "review" | "gate" | "question" | "session" | "look" | "result";
+  readonly goal: Goal;
   readonly text: string;
   readonly task: GoalTask | null;
   readonly item: GoalItem | null;
+  readonly files: readonly string[];
+  readonly reference: string | null;
+  /** The version the claim is about, and where it is installed. */
+  readonly build: string | null;
 }
 
-/** Everything in a goal that waits for the owner, and nothing else. It drives the badge. */
+/** Everything in a goal that waits for the owner's eyes or word. It drives the badge. */
 export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
-  if (goal.status === "draft" || goal.status === "done") return [];
+  if (goal.status === "draft") return [];
   const needs: OwnerNeed[] = [];
-  for (const item of goal.items)
-    if (item.kind === "question" && item.status === "open" && !item.forManager)
-      needs.push({
-        key: item.id,
-        kind: "question",
-        text: item.text,
-        task: goal.tasks.find((t) => t.id === item.taskId) ?? null,
-        item,
-      });
-  for (const task of goal.tasks) {
-    if (task.status === "gate")
-      needs.push({
-        key: task.id,
-        kind: "gate",
-        text: task.summary ?? `“${task.title}” is ready`,
-        task,
-        item: null,
-      });
-    else if (running(task) && task.wait && OWNER_WAITS.has(task.wait))
-      needs.push({ key: task.id, kind: "session", text: task.wait, task, item: null });
+  const open = goal.status !== "done";
+  const add = (kind: OwnerNeed["kind"], text: string, task: GoalTask | null, item?: GoalItem) =>
+    needs.push({
+      key: item?.id ?? task?.id ?? goal.id,
+      kind,
+      goal,
+      text,
+      task,
+      item: item ?? null,
+      files: (item ?? task)?.files ?? [],
+      reference: item?.reference ?? task?.judge?.reference ?? null,
+      build: (item ? item.build : task?.build) ?? null,
+    });
+  for (const item of goal.items) {
+    if (item.status !== "open" || item.forManager) continue;
+    if (item.kind === "look" || (open && item.kind === "question"))
+      add(item.kind, item.text, goal.tasks.find((t) => t.id === item.taskId) ?? null, item);
   }
-  if (goal.status === "review" && !goal.accepted)
+  if (open)
+    for (const task of goal.tasks) {
+      if (task.status === "gate") add("gate", task.summary ?? `“${task.title}” is ready`, task);
+      else if (running(task) && task.wait && OWNER_WAITS.has(task.wait))
+        add("session", task.wait, task);
+    }
+  const passed = goal.status === "review" && !goal.accepted;
+  if (passed || (!open && goal.seen === false)) {
+    const work = liveTasks(goal).filter((t) => t.kind === "work");
     needs.push({
       key: goal.id,
-      kind: "review",
+      kind: passed ? "review" : "result",
+      goal,
       text: goal.summary ?? "Finished and checked",
       task: null,
       item: null,
+      files: work.findLast((t) => t.files.length > 0)?.files ?? [],
+      reference: null,
+      build: work.findLast((t) => t.build)?.build ?? null,
     });
+  }
   return needs;
+}
+
+/** Work stands still until the owner answers. An early look or a finished result can wait. */
+export const blocks = (need: OwnerNeed) =>
+  need.kind === "look" ? !!need.item?.holdUntil : need.kind !== "result";
+
+/** The one list of what the owner has to check: what holds up work first, then oldest first. */
+export function toCheck(goals: readonly Goal[]): readonly OwnerNeed[] {
+  const since = (need: OwnerNeed) =>
+    need.item?.createdAt ?? need.task?.startedAt ?? need.goal.finishedAt ?? 0;
+  return goals
+    .flatMap(ownerNeeds)
+    .toSorted((a, b) => Number(blocks(b)) - Number(blocks(a)) || since(a) - since(b));
 }
 
 export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly label: string } {
   if (goal.status === "draft") return { tone: "draft", label: "Draft" };
-  if (goal.status === "done")
-    return { tone: "done", label: goal.seen === false ? "Done, new" : "Done" };
+  if (goal.status === "done") return { tone: "done", label: "Done" };
   if (goal.status === "review")
     return goal.accepted
       ? { tone: "waiting", label: "Settling loose ends" }
       : { tone: "attention", label: "Ready for you" };
-  if (ownerNeeds(goal).length > 0) return { tone: "attention", label: "Needs you" };
+  if (ownerNeeds(goal).some(blocks)) return { tone: "attention", label: "Needs you" };
   if (goal.status === "paused") return { tone: "waiting", label: "Paused" };
   const tasks = liveTasks(goal);
   const tones = tasks.map((t) => taskTone(goal, t));
@@ -115,7 +142,7 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
 export function goalNow(goal: Goal): string {
   if (goal.status === "draft") return goal.result;
   if (goal.status === "done" || goal.status === "review") return goal.summary ?? goal.result;
-  const need = ownerNeeds(goal)[0];
+  const need = ownerNeeds(goal).find(blocks);
   if (need) return need.text;
   const tasks = liveTasks(goal);
   const current =
@@ -140,21 +167,19 @@ export const ORDER: Record<GoalTone, number> = {
   done: 5,
 };
 
-/** Sections in reading order: what needs the owner, what runs, what is planned, what is finished. */
+/** Goals in reading order: what runs, what is planned, what is finished. */
 export function goalSections(goals: readonly Goal[]) {
   const of = (test: (goal: Goal) => boolean) => goals.filter(test);
   const tone = (goal: Goal) => goalStatus(goal).tone;
   return [
-    { name: "Needs you", goals: of((g) => tone(g) === "attention") },
-    { name: "New results", goals: of((g) => g.status === "done" && g.seen === false) },
     {
       name: "In progress",
-      goals: of((g) => ["problem", "working", "waiting"].includes(tone(g))).toSorted(
+      goals: of((g) => g.status !== "draft" && g.status !== "done").toSorted(
         (a, b) => ORDER[tone(a)] - ORDER[tone(b)] || a.rank - b.rank,
       ),
     },
     { name: "Drafts", goals: of((g) => g.status === "draft") },
-    { name: "Done", goals: of((g) => g.status === "done" && g.seen !== false) },
+    { name: "Done", goals: of((g) => g.status === "done") },
   ].filter((section) => section.goals.length > 0);
 }
 

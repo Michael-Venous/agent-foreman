@@ -3,6 +3,9 @@ import * as DocumentText from "../../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+
+import { GoalStore } from "../../foreman/GoalStore.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
   ChatImageAttachment,
@@ -889,6 +892,17 @@ it.effect.each([
     ),
 );
 
+const JOB = "aaaaaaaaaaaaaaaa";
+const board = vi.hoisted(() => ({ store: null as unknown }));
+vi.mock("../../foreman/GoalService.ts", async (original) => ({
+  ...(await original<typeof import("../../foreman/GoalService.ts")>()),
+  getPrimaryGoals: () => board.store && board,
+}));
+vi.mock("../../foreman/SubmittedJobs.ts", async (original) => ({
+  ...(await original<typeof import("../../foreman/SubmittedJobs.ts")>()),
+  isJob: (id: string) => id === JOB,
+}));
+
 it.effect(
   "t3_background_wait marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
   () =>
@@ -909,6 +923,13 @@ it.effect(
       expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
       const missing = yield* callWait(["missing"]);
       expect(declaredFailure(missing)).toMatchObject({ code: "task_not_found" });
+
+      // Submitted jobs belong to no provider, so the goal board keeps the wait.
+      const store = new GoalStore(":memory:");
+      board.store = store;
+      const both = yield* callWait([JOB, "checks"]);
+      expect(both.structuredContent).toEqual({ matched: [JOB, "checks"], unmatched: [] });
+      expect(store.jobWaitsOf(scope.thread.threadId)).toEqual([JOB]);
     }).pipe(
       Effect.provide(
         layerOrchestratorToolkit.pipe(

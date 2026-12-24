@@ -38,6 +38,9 @@ let failSends: boolean;
 let bootedAt: number;
 let devices: Map<string, { held: boolean; user: string | null; queue: string[] }>;
 let computers: Map<string, { at: number; memory: number | null; disk: number | null }>;
+let sheets: string[];
+let verdict: string | Error;
+let liveJobs: Set<string>;
 let engine: ReturnType<typeof makeGoalEngine>;
 
 const runtime: GoalRuntime = {
@@ -70,6 +73,11 @@ const runtime: GoalRuntime = {
   place: (id, under) => Effect.sync(() => void placed.push([id, under])),
   retire: (ids) => Effect.sync(() => void retired.push(...ids)),
   hardware: () => Effect.sync(() => ({ devices, computers })),
+  read: (sheet) => {
+    sheets.push(sheet);
+    return verdict instanceof Error ? Promise.reject(verdict) : Promise.resolve(verdict);
+  },
+  jobsEnded: (ids) => (ids.some((id) => liveJobs.has(id)) ? null : ids.map((id) => `${id}: done`)),
 };
 
 const tick = () => Effect.runPromise(engine.tick);
@@ -114,6 +122,9 @@ beforeEach(() => {
   bootedAt = 0;
   devices = new Map(goalDevices.map((d) => [d, { held: false, user: null, queue: [] }]));
   computers = new Map();
+  sheets = [];
+  verdict = "Still improving.\nVERDICT: CONTINUE";
+  liveJobs = new Set();
   engine = makeGoalEngine(store, runtime);
 });
 afterEach(() => {
@@ -1261,5 +1272,271 @@ describe("hardware", () => {
     await read(0.5, 0.5);
     await read(0.5, 0.05);
     expect(wakes()).toHaveLength(3);
+  });
+});
+
+describe("measured rounds", () => {
+  const judge = { measure: "realism score", now: "4.5", target: "9", minimum: "8", hours: 10 };
+  const score = (value: number, text = "critic") =>
+    applyReport(store, "a", { state: "round", value, text }, now);
+  const told = (id: string) => sent.filter((s) => s.threadId === id).map((s) => s.text);
+  const wakes = () => store.listWakes().map((w) => w.text);
+  /** Works for some minutes in one turn, looking every half minute. */
+  const work = async (minutes: number) => {
+    sessions.set("a", { ...sessions.get("a")!, idle: false, busy: "Working", working: true });
+    for (let i = 0; i < minutes * 2; i++) {
+      now += MINUTE / 2;
+      await tick();
+    }
+  };
+  const begin = async (patch: GoalTaskPatch = { judge }) => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    const made = task(goal(), "shot", { threadId: "a", ...patch });
+    await tick();
+    return made.id;
+  };
+
+  it("shows the numbers to a fresh reader after two rounds without a new best", async () => {
+    const id = await begin();
+    for (const value of [6, 6.5, 6.5]) score(value);
+    await work(1);
+    expect(sheets).toEqual([]);
+    expect(score(6.4)).toBe("Recorded. Round 2 is still the best, with 6.5.");
+    verdict = "Flat at 6.5.\nVERDICT: CHANGE";
+    await work(1);
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0]).toContain("target: 9; minimum: 8; time limit: 10 h of work");
+    expect(sheets[0]).toMatch(/6: critic\n.*6.5: critic\n.*6.5: critic\n.*6.4: critic/);
+    expect(told("a").at(-1)).toContain("says to change the approach:\n\nFlat at 6.5.\n\n");
+    expect(status(id)).toBe("working");
+    // It is asked once, and reminded until it answers.
+    expect(score(6.3)).toContain("still waits for your answer");
+    await work(5);
+    expect(sheets).toHaveLength(1);
+    end("a");
+    now += 2 * MINUTE;
+    await tick();
+    expect(told("a").at(-1)).toContain('goal_report "plan"');
+    applyReport(store, "a", { state: "plan", text: "a new eruption" }, now);
+    score(6.2);
+    await work(2);
+    expect(sheets).toHaveLength(1);
+    score(6.1);
+    await work(2);
+    expect(sheets).toHaveLength(2);
+    expect(sheets[1]).toContain("New plan: a new eruption");
+  });
+
+  it("lets a new best answer the reader, even one that comes in while it reads", async () => {
+    const id = await begin();
+    for (const value of [6, 6, 6]) score(value);
+    verdict = "Flat.\nVERDICT: CHANGE";
+    await tick();
+    expect(sheets).toHaveLength(1);
+    score(7);
+    const before = told("a").length;
+    await work(1);
+    expect(told("a")).toHaveLength(before);
+    for (const value of [6, 6]) score(value);
+    await work(1);
+    expect(store.getTask(id)!.progress.due).toBe(true);
+    expect(score(7.5)).toBe("Recorded. The best so far.");
+    expect(store.getTask(id)!.progress.due).toBe(false);
+  });
+
+  it("sends “stop” to the manager only, and stops nothing", async () => {
+    const id = await begin();
+    for (const value of [9, 9, 9]) score(value);
+    verdict = "Good enough.\nVERDICT: STOP";
+    const before = told("a").length;
+    await work(1);
+    expect(told("a")).toHaveLength(before);
+    expect(status(id)).toBe("working");
+    expect(wakes()).toEqual([expect.stringContaining("says to stop: Good enough.")]);
+    await work(30);
+    expect(wakes()).toHaveLength(1);
+  });
+
+  it("asks for a measure at half time when there is none, and counts only work", async () => {
+    await begin({ judge: { ...judge, hours: 2 }, devices: ["3090"] });
+    // Neither an idle session nor one queueing for a device works.
+    const working = sessions.get("a")!;
+    applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    end("a");
+    for (let i = 0; i < 180; i++) {
+      now += MINUTE;
+      await tick();
+    }
+    sessions.set("a", { ...working, lastOwnerMessageAt: now });
+    devices.get("3090")!.queue.push("a");
+    await work(90);
+    expect(told("a").filter((t) => t.includes("Half the time"))).toEqual([]);
+    devices.get("3090")!.queue.pop();
+    await work(62);
+    expect(told("a").filter((t) => t.includes("Half the time"))).toHaveLength(1);
+    expect(sheets).toEqual([]);
+    applyReport(store, "a", { state: "round", text: "all 14 presets pass" }, now);
+    await work(2);
+    expect(sheets).toHaveLength(1);
+    await work(70);
+    expect(sheets).toHaveLength(1);
+    expect(wakes()).toEqual([expect.stringContaining("used its 2 hours of work")]);
+  });
+
+  it("goes on without a reader that can't be reached", async () => {
+    const id = await begin();
+    for (const value of [6, 6, 6]) score(value);
+    verdict = new Error("offline");
+    await work(10);
+    expect(sheets).toHaveLength(3);
+    expect(store.getTask(id)!.progress).toMatchObject({ read: 3, due: false });
+  });
+
+  it("wants the final number and says what ships when it misses the minimum", async () => {
+    const g = goal("Film", true);
+    const made = task(g, "shot", { threadId: "a", judge: { ...judge, fallback: "the 2.2 clip" } });
+    await tick();
+    const report = { state: "done", text: "did it" } as const;
+    expect(() => applyReport(store, "a", report, now)).toThrow("final value");
+    expect(applyReport(store, "a", { ...report, value: 7, build: "abc123" }, now)).toContain(
+      "below the minimum, so this ships instead: the 2.2 clip",
+    );
+    expect(store.getTask(made.id)!.progress.final).toBe(7);
+    end("a");
+    await tick();
+    const check = store.listTasks(g.id).find((t) => t.kind === "check")!;
+    const prompt = told(check.threadId!)[0];
+    expect(prompt).toContain("Reported: 7, below the minimum");
+    expect(prompt).toContain("Build: abc123");
+  });
+});
+
+describe("looks", () => {
+  const told = (id: string) => sent.filter((s) => s.threadId === id).map((s) => s.text);
+  const open = (g: Goal) => store.listItems(g.id).filter((i) => i.status === "open");
+
+  it("keeps only the newest look at the same thing", async () => {
+    const g = goal();
+    task(g, "film", { threadId: "a" });
+    await tick();
+    const look = (text: string, about?: string) =>
+      applyReport(store, "a", { state: "look", text, about, files: ["/x.png"] }, now);
+    look("first");
+    look("cliffs one", "cliffs");
+    look("second");
+    look("cliffs two", "cliffs");
+    expect(open(g).map((i) => i.text)).toEqual(["second", "cliffs two"]);
+  });
+
+  it("holds the session and the next task until the owner answers", async () => {
+    const g = goal();
+    const film = task(g, "stills", { threadId: "a" });
+    const render = task(g, "render", { threadId: "b", after: [film.id] });
+    await tick();
+    applyReport(store, "a", { state: "look", text: "the light", hold: true }, now);
+    end("a");
+    now += 30 * MINUTE;
+    await tick();
+    expect(store.getTask(film.id)).toMatchObject({ status: "working", wait: "Waiting for your look" });
+    expect(told("a")).toHaveLength(1);
+    done("a");
+    await tick();
+    expect(store.getTask(render.id)!.wait).toBe("Waiting for your look at “stills”");
+    await Effect.runPromise(engine.answer(open(g)[0]!.id, ""));
+    await tick();
+    expect(status(render.id)).toBe("working");
+  });
+
+  it("gives the manager the owner's word on a look when its session is gone", async () => {
+    const g = goal();
+    task(g, "film", { threadId: "a" });
+    await tick();
+    applyReport(store, "a", { state: "look", text: "the light" }, now);
+    failSends = true;
+    await Effect.runPromise(engine.answer(open(g)[0]!.id, "Not yet. darker"));
+    expect(open(g)).toEqual([]);
+    expect(store.listWakes().map((w) => w.text)).toEqual([
+      expect.stringContaining("the owner on look “the light”: Not yet. darker"),
+    ]);
+  });
+
+  it("carries on after four hours, and passes an acceptance on", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    applyReport(store, "a", { state: "look", text: "the light", hold: true }, now);
+    end("a");
+    now += 241 * MINUTE;
+    await tick();
+    expect(told("a").at(-1)).toContain("in 4 hours. Carry on without it");
+    // The owner can still answer it.
+    expect(open(g)).toHaveLength(1);
+    applyReport(store, "a", { state: "look", text: "new light", hold: true }, now);
+    expect(open(g)).toHaveLength(1);
+    await Effect.runPromise(engine.answer(open(g)[0]!.id, ""));
+    expect(told("a").at(-1)).toContain("“new light”: accepted. Carry on.");
+    expect(status(film.id)).toBe("working");
+  });
+});
+
+describe("facts and waits", () => {
+  it("gives the next task the files and build of the one before it", async () => {
+    const g = goal();
+    const fix = task(g, "fix", { threadId: "a" });
+    task(g, "ship", { threadId: "b", after: [fix.id] });
+    await tick();
+    const files = ["/a.png", "/b.md"];
+    applyReport(store, "a", { state: "done", text: "fixed", files, build: "f416bf3 in Blender" }, now);
+    end("a");
+    await tick();
+    expect(sent.at(-1)!.text).toContain(
+      "- fix: fixed\n  Build: f416bf3 in Blender\n  Files: /a.png, /b.md",
+    );
+  });
+
+  it("continues a session when its submitted jobs end, also after a restart", async () => {
+    store.addJobWait("c", ["one"]);
+    store.addJobWait("c", ["two"]);
+    liveJobs = new Set(["one", "two"]);
+    await tick();
+    liveJobs.delete("one");
+    engine = makeGoalEngine(store, runtime);
+    await tick();
+    expect(sent).toEqual([]);
+    liveJobs.delete("two");
+    sessions.set("c", { ...idle, idle: false, busy: "Session is frozen", frozen: true });
+    await tick();
+    expect(sent).toEqual([]);
+    sessions.set("c", idle);
+    await tick();
+    await tick();
+    expect(sent.map((s) => s.text)).toEqual([
+      "[Jobs] What you waited for has ended:\n- one: done\n- two: done",
+    ]);
+  });
+
+  it("wakes the manager once about a long queue behind one session", async () => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    const film = task(goal("Film"), "film", { threadId: "a", devices: ["3090"] });
+    await tick();
+    devices.get("3090")!.user = "a";
+    task(goal("Two"), "two", { threadId: "b", devices: ["3090"] });
+    const wakes = () => store.listWakes().map((w) => w.text);
+    const wait = async (minutes: number) => {
+      for (let i = 0; i < minutes; i++) {
+        now += MINUTE;
+        await tick();
+      }
+    };
+    await wait(40);
+    expect(wakes()).toEqual([]);
+    task(goal("Three"), "three", { threadId: "c", devices: ["3090"] });
+    await wait(29);
+    expect(wakes()).toEqual([]);
+    await wait(5);
+    expect(wakes()).toEqual([expect.stringContaining(`the 3090 of “film” (${film.id})`)]);
+    engine = makeGoalEngine(store, runtime);
+    await wait(60);
+    expect(wakes()).toHaveLength(1);
   });
 });

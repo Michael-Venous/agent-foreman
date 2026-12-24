@@ -231,7 +231,7 @@ export function makeComputerWatch() {
             key,
             text: `the ${name} is low on ${kind}: ${Math.round(free * 100)}% free. ${
               kind === "disk"
-                ? "Have old bakes and caches cleaned up before more bakes start."
+                ? "`python3 ~/Assistant/scripts/bakes.py` lists old bakes nobody uses. Have those and old caches cleaned up before more bakes start."
                 : "Hold or move heavy work before jobs fail."
             }`,
           });

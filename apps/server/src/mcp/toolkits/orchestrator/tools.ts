@@ -94,7 +94,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "Start one child agent with only `task`, on Claude Opus 5.6 unless `target` names a model. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -151,7 +151,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep thread Working for background shells/Monitors (not subagents, dev servers). `waiting=false` clears.",
+    "Keep thread Working for background shells/Monitors (not subagents, dev servers). For `gpu submit` jobs give the job IDs and end your turn: you're messaged when all end, even after an app restart. `waiting=false` clears.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
@@ -561,7 +561,7 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They and `brief` can change while it runs; only a change of devices messages its session. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId; for a loose end, give the taskId that has it or the reason to drop it in text.",
+    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They, `brief` and `judge` can change while it runs; its session is told. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId; for a look, only pass on what the owner said; for a loose end, give the taskId that has it or the reason to drop it in text.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
@@ -594,10 +594,12 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "Report on your goal task. `done`: finished and tested. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
+    "Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when a fresh reader says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
   parameters: Schema.Struct({
     state: Schema.Literals([
       "done",
+      "round",
+      "plan",
       "question",
       "look",
       "idea",
@@ -620,6 +622,25 @@ const GoalReportTool = Tool.make("goal_report", {
     leftovers: Schema.optional(Schema.Array(Schema.String)).annotate({
       description:
         "What still has to be done, outside the done-when list. A `pass` needs it, [] for nothing. The goal closes once each has an owner or a reason to drop it.",
+    }),
+    value: Schema.optional(Schema.Finite).annotate({
+      description: "The measured number of a round, or the final one with done.",
+    }),
+    measure: Schema.optional(Schema.String).annotate({
+      description: "What value measures, when the task names no measure.",
+    }),
+    lower: Schema.optional(Schema.Boolean).annotate({ description: "Lower values are better." }),
+    build: Schema.optional(Schema.String).annotate({
+      description: "Commit or version of the result, and where it is installed.",
+    }),
+    about: Schema.optional(Schema.String).annotate({
+      description: "What a look shows, such as a scene. A newer look about the same replaces it.",
+    }),
+    reference: Schema.optional(Schema.String).annotate({
+      description: "Path of the picture or clip to compare a look with.",
+    }),
+    hold: Schema.optional(Schema.Boolean).annotate({
+      description: "Before a render over an hour: wait up to 4 hours for the owner's answer.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])),
     minutes: Schema.optional(Schema.Finite),

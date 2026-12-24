@@ -52,12 +52,12 @@ it("hands over what it found, and says so when it broke or hung", async () => {
   expect(await check("sleep 5", { timeoutMs: 50 })).toMatchObject({ start: true });
 });
 
-it("stops the loops when what only the owner changes was changed", async () => {
+it("stops the review when what only the owner changes was changed", async () => {
   expect(await limitsProblem(hub)).toBeNull();
   write((text) => text.replace(/ /g, "\n"));
   expect(await limitsProblem(hub)).toBeNull();
   write((text) => `${text}\n- Except on Sundays.`);
   expect(await check("exit 0")).toMatchObject({ start: false });
-  rmSync(join(hub, LIMITS[1]!.file));
+  rmSync(join(hub, LIMITS[0]!.file));
   expect(await limitsProblem(hub)).toContain("Limits");
 });
