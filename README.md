@@ -33,9 +33,9 @@ Set `T3CODE_WORK_ROOT` to an absolute local directory with an existing parent to
 
 Built on MIT-licensed open-source foundations; see [THIRD_PARTY_MIT_T3CODE.txt](./THIRD_PARTY_MIT_T3CODE.txt) and [LICENSE](./LICENSE).
 
-## Session overview
+## Session brief
 
-In Nodes, select **Overview** for all workspaces or tap a card's status for one session. The sidebar menu also offers **Session brief**. Open a brief to mark updates seen on this browser, pin an objective, read recent notes or jump to chat. Resource reservations use the host's `gpu` and `gpu-reserve` commands. Agents can request a scoped lock command with `t3_resources` and save meaningful milestones with `update_brief`. Reading the overview never starts model turns.
+Right-click or hold a session in the sidebar and select **Session brief** to mark updates seen on this browser, pin an objective, read recent notes or jump to chat. Resource reservations use the host's `gpu` and `gpu-reserve` commands. Agents can request a scoped lock command with `t3_resources` and save meaningful milestones with `update_brief`. Reading a brief never starts model turns.
 
 Choose context before the first message. **Personal** includes T3 Code tools. **Lean** omits T3 Code tools and retains the provider's own project and user configuration. All agent providers default to Personal unless the user selected Lean. For **Qwen · Bare**, use a new conversation. It sends only text turns to the local router on port 8100, and keeps its conversation files under the T3 Code state directory. To register it on this host, use a local ACP provider with instance ID `qwen-bare`, command `/usr/bin/node` and the absolute path to `scripts/qwen-bare.mjs` as its only argument.
 
@@ -51,7 +51,7 @@ Nodes draws each goal as a dot between its manager and its sessions. Violet move
 
 ## Hardware reservations
 
-Open **Nodes → Overview → session → Hardware**. Choose **Only** for a pin, exclude individual devices, or rank each device from Shared to P3. Apply changes once. A pin limits that session and its workers. Priority is for ready work, so other sessions can borrow idle devices. The profiling switch limits backlog and requires short ETAs.
+Open **Session brief → Hardware** from the session's sidebar menu. Choose **Only** for a pin, exclude individual devices, or rank each device from Shared to P3. Apply changes once. A pin limits that session and its workers. Priority is for ready work, so other sessions can borrow idle devices. The profiling switch limits backlog and requires short ETAs.
 
 The main PC's `gpu` command owns the queue and per-device locks. Manager stores policy in `foreman_meta` keyed by session and provides scoped command prefixes through `t3_resources`. Use `gpu submit` for detached work, `gpu wait ID` for its exit status. See the [owner's hardware guide](/home/mrbcftw/Assistant/GPU.md) for remote commands and queue rules.
 

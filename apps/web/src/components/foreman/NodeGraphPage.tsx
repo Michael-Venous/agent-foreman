@@ -16,7 +16,6 @@ import {
   GridIcon,
   InfoIcon,
   LayoutGridIcon,
-  ListChecksIcon,
   Link2OffIcon,
   Maximize2Icon,
   MessageSquarePlusIcon,
@@ -54,7 +53,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { activity } from "./sessionActivity";
-import { SessionOverview, useResources, devicesOf } from "./SessionOverview";
+import { useResources, devicesOf } from "./SessionOverview";
 
 import { cn } from "~/lib/utils";
 import { useProjects, useThreadShells } from "~/state/entities";
@@ -74,6 +73,7 @@ import { ANNOTATION_HEX, GraphAnnotationLayer } from "./GraphAnnotations";
 import { NewGraphSessionModal } from "./NewGraphSessionModal";
 import {
   DEFAULT_NODE_GRID_SIZE,
+  NODE_INSET,
   NODE_SIZE,
   fitFrames,
   fitNodeFrame,
@@ -473,7 +473,6 @@ export function NodeGraphPage() {
   }, [returnToChat]);
   const shells = useThreadShells();
 
-  const [overview,setOverview]=useState<string|null>(null);
   const resources=useResources();
   const deviceMap=new Map<string,string>();
   for(const device of devicesOf(resources)) {
@@ -1567,8 +1566,8 @@ export function NodeGraphPage() {
     const p = positionsRef.current[id];
     if (!p) return null;
     return direction === "input"
-      ? { x: p.x + CARD_W / 2, y: p.y }
-      : { x: p.x + CARD_W / 2, y: p.y + CARD_H };
+      ? { x: p.x + CARD_W / 2, y: p.y + NODE_INSET }
+      : { x: p.x + CARD_W / 2, y: p.y + CARD_H - NODE_INSET };
   }, []);
 
   const nodeAtPoint = useCallback((point: GraphPoint): string | null => {
@@ -2940,7 +2939,6 @@ export function NodeGraphPage() {
           !isPopout && "max-w-[1440px] rounded-2xl border border-border/90 shadow-2xl",
         )}
       >
-      {overview!==null&&<SessionOverview initial={overview||undefined} onClose={()=>setOverview(null)} onOpen={openThreadTarget} resources={resources}/>}
       {/* Interactive Infinite Canvas (edge-to-edge, HAPI-style floating controls overlaid) */}
       <div
         ref={canvasRef}
@@ -3094,7 +3092,6 @@ export function NodeGraphPage() {
           className="pointer-events-none absolute top-2.5 right-2.5 z-30 flex items-center gap-1.5 sm:top-3 sm:right-3"
         >
           <div className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border/80 bg-popover/90 p-1 shadow-lg backdrop-blur-md">
-            <button type="button" aria-label="Session overview" title="Session overview" onClick={()=>setOverview("")} className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium hover:bg-accent"><ListChecksIcon className="size-4"/><span className="hidden md:inline">Overview</span></button>
             <button
               type="button"
               onClick={() => setAddPanelOpen((v) => !v)}
@@ -3318,9 +3315,9 @@ export function NodeGraphPage() {
               if (!from || !to) return null;
               const d = computeBezierPath(
                 from.x + CARD_W / 2,
-                from.y + CARD_H,
+                from.y + CARD_H - NODE_INSET,
                 to.x + CARD_W / 2,
-                to.y,
+                to.y + NODE_INSET,
               );
               const edgeAssignments = (snapshot?.assignments ?? []).filter(
                 (a) => a.ownerId === edge.owner && a.childId === edge.child,
@@ -3481,7 +3478,7 @@ export function NodeGraphPage() {
             />
           ) : null}
 
-          {/* Thread / Session Cards (exact 200x80 = 10x4 grid cells!) */}
+          {/* Thread / Session Cards, just inside their 200x80 (10x4) grid cells */}
           {(snapshot?.nodes ?? []).map((node) => {
             const pos = positions[node.nodeId] ?? { x: 0, y: 0 };
             const legacy = snapshot?.legacyMeta[node.nodeId];
@@ -3513,10 +3510,10 @@ export function NodeGraphPage() {
                 key={node.nodeId}
                 data-node-id={node.nodeId}
                 style={{
-                  left: pos.x,
-                  top: pos.y,
-                  width: CARD_W,
-                  height: CARD_H,
+                  left: pos.x + NODE_INSET,
+                  top: pos.y + NODE_INSET,
+                  width: CARD_W - NODE_INSET * 2,
+                  height: CARD_H - NODE_INSET * 2,
                   zIndex: 2,
                   contain: "layout style",
                 }}
@@ -3532,7 +3529,7 @@ export function NodeGraphPage() {
                   openNodeContextMenu(node.nodeId, e.clientX, e.clientY);
                 }}
                 className={cn(
-                  "group absolute flex cursor-pointer flex-col justify-between gap-1 rounded-xl border px-3 pt-2.5 pb-2 shadow-xs",
+                  "group absolute flex cursor-pointer flex-col justify-between gap-1 rounded-xl border px-2.5 pt-1.5 pb-2 shadow-xs",
                   status.cardClass,
                   isLinkTarget
                     ? "border-blue-400 ring-2 ring-blue-400"
@@ -3579,8 +3576,7 @@ export function NodeGraphPage() {
 
                 {/* Simplified Footer: Status dot/icon + label + recency | Provider pill */}
                 <div className="flex items-center justify-between gap-1.5">
-                  <button type="button" data-graph-ui disabled={!liveShell} aria-label={`Preview ${title}`} title={liveShell?.goal?.objective || "View session brief"}
- onClick={(e)=>{e.stopPropagation();if(liveShell){setOverview(liveShell.id)}}} className="-my-1 flex min-w-0 items-center gap-1.5 py-1 text-[11px] leading-none enabled:hover:underline">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-none">
                     {status.kind === "frozen" ? (
                       <SnowflakeIcon
                         className="size-3 shrink-0 text-slate-100"
@@ -3618,7 +3614,7 @@ export function NodeGraphPage() {
                         </span>
                       </>
                     ) : null}
-                  </button>
+                  </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {goalForNode ? (
                       <button

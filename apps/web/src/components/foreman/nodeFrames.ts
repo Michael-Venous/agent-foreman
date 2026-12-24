@@ -6,6 +6,8 @@ export const NODE_SIZE = {
   width: DEFAULT_NODE_GRID_SIZE * 10,
   height: DEFAULT_NODE_GRID_SIZE * 4,
 } as const;
+/** Cards are drawn this much inside their cells, so lines show between packed ones. */
+export const NODE_INSET = 4;
 
 export interface GraphPoint {
   readonly x: number;

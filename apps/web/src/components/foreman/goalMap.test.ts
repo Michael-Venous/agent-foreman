@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { goalsBefore, goalSessions, layoutGoals, spread, type GoalMapInput } from "./goalMap";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
+import { NODE_INSET } from "./nodeFrames";
 import type { NodeAnnotation } from "./nodeGraphApi";
 
 const task = (threadId: string | null, patch: Partial<GoalTask> = {}): GoalTask => ({
@@ -82,7 +83,7 @@ describe("goal map", () => {
       goal("elsewhere", [task("other-graph")]),
     ]);
     expect(dots.map((d) => d.goal.id)).toEqual(["one"]);
-    expect(dots[0]!.trunk).toMatch(/^M300 80C/);
+    expect(dots[0]!.trunk).toMatch(/^M300 76C/);
     expect(dots[0]!.branches.map((b) => [b.nodeId, b.tone])).toEqual([
       ["c", "working"],
       ["d", "waiting"],
@@ -93,9 +94,9 @@ describe("goal map", () => {
     const [dot] = layout([goal("one", [task("c"), task("d", { id: "t2" })])]);
     const [top, covered] = dot!.branches;
     expect(top!.seam).toBeNull();
-    expect(top!.curve).toMatch(/300 200$/);
+    expect(top!.curve).toMatch(/300 204$/);
     expect(covered!.curve).toMatch(/ 200$/);
-    expect(covered!.seam).toMatch(/^M19\d(\.\d)? 200V312Q.* 320H\d+$/);
+    expect(covered!.seam).toMatch(/^M(19[6-9]|20[0-4])(\.\d)? 200V.* 320H\d+$/);
   });
 
   it("gives each line in a column its own lane", () => {
@@ -103,6 +104,11 @@ describe("goal map", () => {
       (d) => d.branches[0]!.seam,
     );
     expect(new Set(seams).size).toBe(2);
+    // In the gap between the drawn cards, not over them.
+    for (const seam of seams) {
+      const lane = Number(/^M([\d.]+)/.exec(seam!)![1]);
+      expect(Math.abs(lane - positions.d.x)).toBeLessThanOrEqual(NODE_INSET);
+    }
   });
 
   it("keeps dots above the frame, or in its title bar when something is there", () => {

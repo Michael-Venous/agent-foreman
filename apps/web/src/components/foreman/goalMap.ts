@@ -1,7 +1,7 @@
 import type { Goal } from "./goalsStore";
 import { goalStatus, liveTasks, ORDER, taskTone, type GoalTone } from "./goalStatus";
 import type { NodeAnnotation } from "./nodeGraphApi";
-import { frameMemberIds, NODE_SIZE, type GraphPoint } from "./nodeFrames";
+import { frameMemberIds, NODE_INSET, NODE_SIZE, type GraphPoint } from "./nodeFrames";
 
 /**
  * Where goals sit on the node graph. Every goal is one dot between its manager and its sessions.
@@ -28,7 +28,7 @@ export interface GoalBranch {
   readonly tone: GoalTone;
   /** Drawn under the cards. */
   readonly curve: string;
-  /** Runs along the edge between two columns of cards, drawn over them. */
+  /** Runs in the gap between two columns of cards, drawn over them. */
   readonly seam: string | null;
 }
 
@@ -96,10 +96,14 @@ function sideCurve(a: GraphPoint, b: GraphPoint): string {
 /** From a card to a point, leaving by the side that faces it. */
 function fromCard(at: GraphPoint, to: GraphPoint): string {
   const x = at.x + CARD.width / 2;
-  if (to.y >= at.y + CARD.height + 8) return verticalCurve({ x, y: at.y + CARD.height }, to);
-  if (to.y <= at.y - 8) return verticalCurve({ x, y: at.y }, to);
+  if (to.y >= at.y + CARD.height + 8)
+    return verticalCurve({ x, y: at.y + CARD.height - NODE_INSET }, to);
+  if (to.y <= at.y - 8) return verticalCurve({ x, y: at.y + NODE_INSET }, to);
   const right = to.x > x;
-  return sideCurve({ x: right ? at.x + CARD.width : at.x, y: at.y + CARD.height / 2 }, to);
+  return sideCurve(
+    { x: right ? at.x + CARD.width - NODE_INSET : at.x + NODE_INSET, y: at.y + CARD.height / 2 },
+    to,
+  );
 }
 
 /** The top of the unbroken run of cards a vertical line at `x` would cross above `target`. */
@@ -107,14 +111,18 @@ function stackTop(target: GraphPoint, x: number, cards: readonly Rect[]): number
   let top = target.y;
   for (;;) {
     const above = cards.find(
-      (c) => c.x - 12 < x && x < c.x + c.width && c.y < top && c.y + c.height >= top - LINE,
+      (c) =>
+        c.x - 12 < x &&
+        x <= c.x + c.width + NODE_INSET &&
+        c.y < top &&
+        c.y + c.height >= top - LINE,
     );
     if (!above) return top;
     top = above.y;
   }
 }
 
-/** Cards are packed edge to edge, so a line to a covered one follows the edge between columns. */
+/** Cards are packed closely, so a line to a covered one follows the gap between columns. */
 export function branchPath(
   from: GraphPoint,
   target: GraphPoint,
@@ -129,12 +137,18 @@ export function branchPath(
   );
   const top = stackTop(target, lane, cards);
   if (from.y > Math.min(top, target.y) - 4) return { curve: fromCard(target, from), seam: null };
-  if (!covered) return { curve: verticalCurve(from, { x: target.x + CARD.width / 2, y: target.y }), seam: null };
+  if (!covered)
+    return {
+      curve: verticalCurve(from, { x: target.x + CARD.width / 2, y: target.y + NODE_INSET }),
+      seam: null,
+    };
   const y = target.y + CARD.height / 2;
+  const edge = target.x + NODE_INSET;
+  const bend = Math.max(2, Math.min(8, edge - lane));
   return {
     curve: verticalCurve(from, { x: lane, y: top }),
-    seam: `M${n(lane)} ${n(top)}V${n(y - 8)}Q${n(lane)} ${n(y)} ${n(lane + 8)} ${n(y)}H${n(
-      Math.max(target.x, lane + 8) + 1,
+    seam: `M${n(lane)} ${n(top)}V${n(y - bend)}Q${n(lane)} ${n(y)} ${n(lane + bend)} ${n(y)}H${n(
+      Math.max(edge, lane + bend) + 1,
     )}`,
   };
 }
@@ -203,7 +217,7 @@ export function layoutGoals(input: GoalMapInput): readonly GoalDot[] {
       return sessions.length > 0 ? [{ goal, sessions }] : [];
     });
 
-  // Lines that share a column get their own lane, the deepest one on the outside.
+  // Lines that share a gap get their own lane in it, the deepest one on the outside.
   const lanes = new Map<string, number>();
   const columns = new Map<number, Array<{ key: string; y: number }>>();
   for (const { goal, sessions } of found)
@@ -214,10 +228,12 @@ export function layoutGoals(input: GoalMapInput): readonly GoalDot[] {
       columns.set(at.x, column);
     }
   for (const [x, column] of columns) {
-    const step = Math.min(4, 8 / Math.max(1, column.length - 1));
+    const last = Math.max(1, column.length - 1);
+    const step = Math.min(4, (NODE_INSET * 2) / last);
+    const right = x + (step * (column.length - 1)) / 2;
     column
       .toSorted((a, b) => a.y - b.y)
-      .forEach(({ key }, i) => lanes.set(key, x - 3 - i * step));
+      .forEach(({ key }, i) => lanes.set(key, right - i * step));
   }
 
   const spots = new Map<string, { x: number; y: number; labelWidth: number }>();
@@ -270,7 +286,7 @@ export function layoutGoals(input: GoalMapInput): readonly GoalDot[] {
     const first = positions[order[0]!.sessions[0]!.nodeId]!;
     const top = frame ? frame.y : Math.min(...order.map((o) => stackTop(
       positions[o.sessions[0]!.nodeId]!,
-      positions[o.sessions[0]!.nodeId]!.x + 1,
+      positions[o.sessions[0]!.nodeId]!.x + CARD.width / 2,
       cards,
     )));
     let dots = frame

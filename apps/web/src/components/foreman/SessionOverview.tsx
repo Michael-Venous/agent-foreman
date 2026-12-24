@@ -231,27 +231,24 @@ export function SessionOverview({
   initial,
   onClose,
   onOpen,
-  resources: given,
 }: {
-  initial?: string | undefined;
+  initial: string;
   onClose: () => void;
   onOpen: (environmentId: EnvironmentId, id: ThreadId) => void;
-  resources?: Resources | undefined;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const primary = usePrimaryEnvironmentId();
   const all = useVisibleThreadShells();
   const delegated = useDelegatedUnderParent();
   const sessions = useMemo(() => listedSessions(all, delegated), [all, delegated]);
-  const [expanded, setExpanded] = useState(initial);
+  const [expanded, setExpanded] = useState<string | undefined>(initial);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [version, refresh] = useState(0);
   const [briefs, setBriefs] = useState<Record<string, Brief>>({});
   const [idle, showIdle] = useState(false);
   const [now, setNow] = useState(Date.now);
-  const fetched = useResources(given === undefined);
-  const resources = given ?? fetched;
+  const resources = useResources();
   const devices = devicesOf(resources);
   const localIds = JSON.stringify(
     sessions
@@ -535,7 +532,7 @@ export function SessionOverview({
   return createPortal(
     <dialog
       ref={ref}
-      aria-label="Session overview"
+      aria-label="Session brief"
       data-graph-ui
       onCancel={(e) => {
         e.preventDefault();
@@ -549,9 +546,9 @@ export function SessionOverview({
     >
       <div className="flex max-h-[88dvh] flex-col pb-[env(safe-area-inset-bottom)]">
         <div className="flex items-center justify-between px-4 pt-3 pb-2">
-          <h2 className="text-base font-semibold">Overview</h2>
+          <h2 className="text-base font-semibold">Session brief</h2>
           <button
-            aria-label="Close overview"
+            aria-label="Close session brief"
             autoFocus
             onClick={onClose}
             className="rounded-lg p-2 hover:bg-accent"
