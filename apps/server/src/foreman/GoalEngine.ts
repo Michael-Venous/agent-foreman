@@ -813,39 +813,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (kept.length !== task.has.length) store.updateTask(task.id, { has: kept });
       for (const device of kept) plan.owners.set(device, store.getTask(task.id)!);
     }
-    for (const { id } of running) {
-      let task = store.getTask(id)!;
-      if (task.devices === null || plan.lenders.has(id)) continue;
-      if (!satisfied(task)) {
-        const has = pick(plan, task);
-        for (const device of has ? [] : task.has) plan.owners.delete(device);
-        task = give(plan, task, has ?? []);
-        for (const device of task.has) plan.owners.set(device, task);
-      }
-      const ready = satisfied(task) && clear(task);
-      if (!satisfied(task)) lacking.push(task);
-      const access = accessOf(task);
-      if (task.status !== "working" || access.join() === task.told.join()) continue;
-      const lost = task.told.some((d) => !access.includes(d));
-      if (!ready && !lost) continue;
-      const sent = yield* runtime
-        .send({
-          threadId: task.threadId!,
-          key: `goal-device:${task.id}:${access.join("+")}:${task.updatedAt}`,
-          text: `[Goals] ${hardwareLine(task)}`,
-          mode: "auto",
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.catch(() => Effect.succeed(false)),
-        );
-      if (sent) store.updateTask(task.id, { told: access });
-    }
-
     const ready: Array<{
       view: GoalView;
       task: GoalTask;
       session: SessionState | null;
+      /** Set for a task at work that lost its device, or needs another one now. */
+      runs?: boolean;
       /** Set while its session still finishes a turn. It keeps its place, and its device. */
       turn?: string;
     }> = [];
@@ -854,6 +827,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     );
     for (const view of active)
       for (const task of view.tasks) {
+        if (STARTED.has(task.status)) {
+          const now = store.getTask(task.id)!;
+          if (now.devices === null || lenders.has(now.id) || satisfied(now)) continue;
+          // It gets all it needs in its turn below, or keeps nothing.
+          for (const device of now.has) plan.owners.delete(device);
+          ready.push({ view, task: now, session: null, runs: true });
+          continue;
+        }
         if (task.status !== "waiting") continue;
         const dependency = openDependency(store, task);
         if (task.held !== null) setWait(task, `On hold: ${task.held}`);
@@ -874,14 +855,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const urgency = (t: GoalTask) => (plan.borrowers.has(t.id) ? 0 : t.kind === "check" ? 1 : 2);
     ready.sort((a, b) => urgency(a.task) - urgency(b.task));
 
-    for (const [index, { view, task: { id }, session, turn }] of ready.entries()) {
+    for (const [index, { view, task: { id }, session, runs, turn }] of ready.entries()) {
       let task = store.getTask(id)!;
+      const later = ready.slice(index + 1).map((r) => r.task);
+      if (runs) {
+        task = give(plan, task, pick(plan, task, later) ?? []);
+        for (const device of task.has) plan.owners.set(device, task);
+        if (!satisfied(task)) lacking.push(task);
+        else if (loadsMain(task, task.has)) plan.heavy ??= task;
+        continue;
+      }
       if (task.threadId !== null && busy.has(task.threadId)) {
         setWait(task, "Next for its session");
         if (task.has.length > 0) store.updateTask(id, { has: [] });
         continue;
       }
-      const later = ready.slice(index + 1).map((r) => r.task);
       const has = pick(plan, task, later);
       if (turn !== undefined) {
         // Often the turn already does this work, after a redo for example.
@@ -910,6 +898,27 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       busy.add(after.threadId);
       for (const device of has) plan.owners.set(device, after);
       if (loadsMain(after, has)) plan.heavy = after;
+    }
+
+    for (const { id } of running) {
+      const task = store.getTask(id)!;
+      if (task.devices === null || lenders.has(id)) continue;
+      const access = accessOf(task);
+      if (task.status !== "working" || access.join() === task.told.join()) continue;
+      const lost = task.told.some((d) => !access.includes(d));
+      if (!lost && !(satisfied(task) && clear(task))) continue;
+      const sent = yield* runtime
+        .send({
+          threadId: task.threadId!,
+          key: `goal-device:${task.id}:${access.join("+")}:${task.updatedAt}`,
+          text: `[Goals] ${hardwareLine(task)}`,
+          mode: "auto",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+      if (sent) store.updateTask(task.id, { told: access });
     }
 
     const found = computerWatch(hardware);

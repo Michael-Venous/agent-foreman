@@ -885,6 +885,23 @@ describe("hardware", () => {
     expect(has(last.id)).toEqual(["3080"]);
   });
 
+  it("goes by goal rank when a task at work needs a device too", async () => {
+    const build = task(goal("Build"), "build", { threadId: "a", devices: ["3080"] });
+    const film = task(goal("Film"), "film", { threadId: "b", devices: [] });
+    sessions.set("a", { ...idle, idle: false, busy: "Working" });
+    await tick();
+    store.updateTask(film.id, { devices: ["3080"] });
+    await tick();
+    expect([has(build.id), has(film.id)]).toEqual([["3080"], []]);
+    end("a");
+    await tick();
+    expect(status(build.id)).toBe("working");
+    done("a");
+    await tick();
+    expect(has(film.id)).toEqual(["3080"]);
+    expect(told("b").at(-1)).toContain("3080");
+  });
+
   it("wakes the manager once about a device that nobody uses and a waiting task could", async () => {
     sessions.set("manager", { ...idle, idle: false, busy: "Working" });
     const bake = task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
