@@ -49,7 +49,17 @@ beforeEach(async () => {
   const engine = makeGoalEngine(store, {
     now: () => Date.now(),
     bootedAt: 0,
-    session: () => Effect.die("unused"),
+    session: () =>
+      Effect.succeed({
+        exists: true,
+        idle: false,
+        busy: "Working",
+        hasHistory: true,
+        latestRunStatus: "running",
+        latestRunRequestedAt: null,
+        latestRunCompletedAt: null,
+        lastOwnerMessageAt: null,
+      }),
     send: ({ text }) => Effect.sync(() => (sent.push(text), "run")),
     spawn: () => Effect.die("unused"),
     place: () => Effect.void,
@@ -443,10 +453,12 @@ describe("goal actions", () => {
     await act({ action: "answer", itemId: look(), text: "darker", accepted: false });
     await act({ action: "answer", itemId: look(), accepted: true });
     await act({ action: "answer", itemId: look(), text: "The owner said: nice" }, manager);
+    await act({ action: "answer", itemId: look(), text: "dimmer", accepted: false }, manager);
     expect(sent.map((text) => text.split(": ").slice(1).join(": "))).toEqual([
       "Not yet. darker",
       "accepted. Carry on.",
-      "Not yet. The owner said: nice",
+      "The owner said: nice",
+      "Not yet. dimmer",
     ]);
     expect(verdicts()).toEqual([
       [`${taskId}:smoke`, "look", 0, "owner", "darker"],

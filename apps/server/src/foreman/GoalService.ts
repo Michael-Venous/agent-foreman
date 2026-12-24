@@ -338,11 +338,14 @@ export const goalActionFields = {
     }),
   ).annotate({
     description:
-      "How it is judged; give it for work over an hour. measure or a reference picture's path, what customers have now, target, minimum, time limit in hours of work, and fallback: what ships if it misses.",
+      "How it is judged; give it for work over an hour. measure or a reference picture's path, what customers have now, target, minimum, `lower: true` when less is better, time limit in hours of work, and fallback: what ships if it misses.",
   }),
   provider: text,
   model: text,
   text,
+  accepted: Schema.optional(Schema.Boolean).annotate({
+    description: "On `answer` for a look: the owner's yes or no, if they said one.",
+  }),
 };
 
 export const GoalActionInput = Schema.Struct({
@@ -366,8 +369,6 @@ export const GoalActionInput = Schema.Struct({
   place: Schema.optional(
     Schema.NullOr(Schema.Struct({ dx: Schema.Finite, dy: Schema.Finite })),
   ),
-  /** The owner's Accept or Not yet on a look. */
-  accepted: Schema.optional(Schema.Boolean),
 });
 export type GoalActionInput = typeof GoalActionInput.Type;
 
@@ -739,14 +740,20 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         break;
       }
       const reply = input.text?.trim() ?? "";
-      const accepted = input.accepted ?? !reply;
+      if (item.kind !== "look") {
+        yield* engine.answer(item.id, reply);
+        break;
+      }
+      // The manager may pass on words that are neither a yes nor a no.
+      if (!owner && !reply && input.accepted === undefined)
+        return yield* refuse("Say what the owner said in text, or accepted: true or false.");
+      const accepted = input.accepted ?? (owner ? !reply : undefined);
       yield* engine.answer(
         item.id,
-        item.kind === "look" && !accepted ? `Not yet. ${reply}` : reply,
-        input.accepted,
+        accepted === false ? `Not yet. ${reply}`.trim() : reply,
+        accepted,
       );
-      if (item.kind === "look" && owner)
-        verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted);
+      if (owner) verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted!);
       break;
     }
     case "remove": {

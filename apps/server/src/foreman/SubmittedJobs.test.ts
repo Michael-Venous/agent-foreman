@@ -13,6 +13,8 @@ const job = (id: string, status: object) => {
   return id;
 };
 const bake = job("aaaaaaaaaaaaaaaa", { state: "running", label: "Bake", pid: process.pid });
+// The number of its process belongs to another one since a restart.
+const reused = job("ffffffffffffffff", { state: "running", pid: process.pid, start_key: "1" });
 const done = job("bbbbbbbbbbbbbbbb", { state: "done", label: "Clip", code: 0, pid: 1 });
 const failed = job("cccccccccccccccc", { state: "failed", label: "Test", code: 143 });
 // Its process is gone without a result, as after a power cut.
@@ -22,6 +24,7 @@ describe("submitted jobs", () => {
   it("says how they ended once all have", () => {
     expect(jobsEnded([bake, done], root)).toBeNull();
     expect(jobNames([bake, done], root)).toBe("“Bake”");
+    expect(jobsEnded([reused], root)?.[0]).toContain("stopped without a result");
     expect(jobsEnded([done, failed, lost], root)?.map((l) => l.split(". Output")[0])).toEqual([
       `“Clip” (${done}): done`,
       `“Test” (${failed}): failed with exit code 143`,

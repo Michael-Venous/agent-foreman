@@ -1383,6 +1383,51 @@ describe("measured rounds", () => {
     expect(wakes()).toEqual([expect.stringContaining("used its 2 hours of work")]);
   });
 
+  it("sends nothing to a session its owner froze or stopped, and tells it later", async () => {
+    const id = await begin();
+    for (const value of [6, 5, 5]) score(value);
+    const before = told("a").length;
+    sessions.set("a", { ...idle, idle: false, busy: "Session is frozen", frozen: true });
+    await work(0);
+    await tick();
+    expect(sheets).toEqual([]);
+    sessions.set("a", { ...idle, hasHistory: true, latestRunStatus: "interrupted", latestRunRequestedAt: now });
+    const g = store.getGoal(store.getTask(id)!.goalId)!;
+    store.updateTask(id, { brief: "a new brief" });
+    await Effect.runPromise(engine.announcePart(g, store.getTask(id)!));
+    await Effect.runPromise(engine.announce(g));
+    await tick();
+    expect(told("a")).toHaveLength(before);
+    sessions.set("a", { ...idle, idle: false, busy: "Working", latestRunStatus: "running" });
+    await tick();
+    await tick();
+    expect(told("a").slice(before).map((t) => t.split(".")[0])).toEqual([
+      expect.stringContaining("changed your part"),
+      "[Goals] The goal changed",
+    ]);
+  });
+
+  it("drops a reader's answer about an earlier round of the task", async () => {
+    const id = await begin();
+    verdict = "Flat.\nVERDICT: CHANGE";
+    for (const value of [6, 5, 5]) score(value);
+    await tick();
+    expect(sheets).toHaveLength(1);
+    store.updateTask(id, { round: store.getTask(id)!.round + 1, progress: { ...store.getTask(id)!.progress, read: 3 } });
+    await tick();
+    await tick();
+    expect(told("a").join()).not.toContain("says to change");
+  });
+
+  it("learns from a round that lower is better when the task doesn't say", async () => {
+    const id = await begin({ judge: { measure: "seconds a frame" } });
+    const time = (value: number) =>
+      applyReport(store, "a", { state: "round", value, text: "timed", lower: true }, now);
+    time(90);
+    expect(time(80)).toBe("Recorded. The best so far.");
+    expect(store.getTask(id)!.judge).toEqual({ measure: "seconds a frame", lower: true });
+  });
+
   it("goes on without a reader that can't be reached", async () => {
     const id = await begin();
     for (const value of [6, 6, 6]) score(value);
@@ -1445,6 +1490,32 @@ describe("looks", () => {
     await Effect.runPromise(engine.answer(open(g)[0]!.id, ""));
     await tick();
     expect(status(render.id)).toBe("working");
+  });
+
+  it("reopens a finished task whose held look isn't right yet, before the next one starts", async () => {
+    const g = goal();
+    const film = task(g, "stills", { threadId: "a" });
+    const render = task(g, "render", { threadId: "b", after: [film.id] });
+    await tick();
+    applyReport(store, "a", { state: "look", text: "the light", hold: true }, now);
+    done("a");
+    await Effect.runPromise(engine.answer(open(g)[0]!.id, "Not yet. darker", false));
+    await tick();
+    expect([status(film.id), status(render.id)]).toEqual(["working", "waiting"]);
+    expect(told("a").at(-1)).toContain("“the light”: Not yet. darker");
+  });
+
+  it("finishes no goal while the owner still has a held look to answer", async () => {
+    const g = goal();
+    task(g, "stills", { threadId: "a" });
+    await tick();
+    applyReport(store, "a", { state: "look", text: "the light", hold: true }, now);
+    done("a");
+    await tick();
+    expect(store.getGoal(g.id)!.status).toBe("active");
+    await Effect.runPromise(engine.answer(open(g)[0]!.id, "", true));
+    await tick();
+    expect(store.getGoal(g.id)!.status).not.toBe("active");
   });
 
   it("gives the manager the owner's word on a look when its session is gone", async () => {
@@ -1513,6 +1584,18 @@ describe("facts and waits", () => {
     expect(sent.map((s) => s.text)).toEqual([
       "[Jobs] What you waited for has ended:\n- one: done\n- two: done",
     ]);
+  });
+
+  it("keeps a wait for a job that was added while the message went out", async () => {
+    store.addJobWait("c", ["one"]);
+    const send = runtime.send;
+    const adding = makeGoalEngine(store, {
+      ...runtime,
+      send: (input) => Effect.tap(send(input), () => Effect.sync(() => store.addJobWait("c", ["two"]))),
+    });
+    liveJobs = new Set(["two"]);
+    await Effect.runPromise(adding.tick);
+    expect(store.jobWaitsOf("c")).toEqual(["two"]);
   });
 
   it("wakes the manager once about a long queue behind one session", async () => {

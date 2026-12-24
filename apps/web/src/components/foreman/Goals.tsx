@@ -198,6 +198,7 @@ function Reply(props: {
       <Textarea
         size="sm"
         rows={2}
+        autoFocus={props.onCancel !== undefined}
         value={text}
         aria-label={props.placeholder}
         placeholder={props.placeholder}

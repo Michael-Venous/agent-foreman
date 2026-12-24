@@ -929,7 +929,7 @@ it.effect(
       board.store = store;
       const both = yield* callWait([JOB, "checks"]);
       expect(both.structuredContent).toEqual({ matched: [JOB, "checks"], unmatched: [] });
-      expect(store.jobWaitsOf(scope.thread.threadId)).toEqual([JOB]);
+      expect(store.jobWaitsOf(scope.thread!.threadId)).toEqual([JOB]);
     }).pipe(
       Effect.provide(
         layerOrchestratorToolkit.pipe(

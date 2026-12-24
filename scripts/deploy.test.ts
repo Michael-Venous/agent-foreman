@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { commandsOf } from "./deploy.mjs";
+import { commandsOf, recentInstall } from "./deploy.mjs";
 
 const work = (command: string, agent = false) => ({ command, agent });
 const left = (...commands: string[]) =>
@@ -24,4 +24,15 @@ it("waits for work, not for commands that only wait", () => {
   ];
   expect(left(...busy)).toEqual(busy);
   expect(commandsOf([work("claude --resume", true)])).toEqual([]);
+});
+
+it("counts only real installs of the last day", () => {
+  const now = Date.parse("2026-12-24T12:00:00Z");
+  const none = [
+    "2026-12-24T10:00:00Z abc not installed: no quiet moment in 12 h",
+    "2026-12-24T10:00:00Z abc failed to start; the earlier build runs again",
+    "2026-12-23T10:00:00Z abc installed",
+  ];
+  expect(recentInstall(none, now)).toBeUndefined();
+  expect(recentInstall([...none, "2026-12-24T10:00:00Z def installed"], now)).toContain("def");
 });

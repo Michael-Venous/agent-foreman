@@ -13,6 +13,8 @@ interface JobStatus {
   readonly label?: string;
   readonly code?: number | null;
   readonly pid?: number;
+  /** When its process started, because the number is used again after a restart. */
+  readonly start_key?: string;
   readonly note?: string;
 }
 
@@ -25,13 +27,13 @@ const read = (id: string, root = JOBS): JobStatus | null => {
 };
 
 /** Killed with the computer, a job never writes how it ended. */
-const gone = (pid: number | undefined) => {
+const gone = ({ pid, start_key }: JobStatus) => {
   if (!pid) return false;
   try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1)!.split(" ");
+    return ["Z", "X"].includes(stat[0]!) || (start_key !== undefined && stat[19] !== start_key);
+  } catch {
+    return true;
   }
 };
 
@@ -39,7 +41,7 @@ export const isJob = (id: string, root = JOBS) => /^[0-9a-f]{16}$/.test(id) && r
 
 export const isLiveJob = (id: string, root = JOBS) => {
   const job = read(id, root);
-  return job !== null && LIVE.has(job.state ?? "") && !gone(job.pid);
+  return job !== null && LIVE.has(job.state ?? "") && !gone(job);
 };
 
 const nameOf = (id: string, job: JobStatus | null) => `“${job?.label ?? id}”`;

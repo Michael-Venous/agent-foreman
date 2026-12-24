@@ -56,6 +56,19 @@ describe("judging", () => {
     });
   });
 
+  it("reads which way is better from the words, and whole numbers above a thousand", () => {
+    const lower = (judge: object) => lowerIsBetter({ measure: "m", ...judge });
+    expect(lower({ target: "under 15", minimum: "under 28" })).toBe(true);
+    expect(lower({ target: "15 a day", minimum: "28 a day" })).toBe(true);
+    expect(lower({ target: "no less than 30 fps" })).toBe(false);
+    expect(lower({ target: "no more than 2 px off" })).toBe(true);
+    expect(lower({ target: "9", minimum: "8" })).toBe(false);
+    expect(lower({ target: "under 15", lower: false })).toBe(false);
+    expect(["1,500 ms", "0,125", "2.5 s", "12,000.5", "none"].map((l) => numberIn(l))).toEqual([
+      1500, 0.125, 2.5, 12000.5, null,
+    ]);
+  });
+
   it("compares the final number with target and minimum", () => {
     const judge = { measure: "step-ins", now: "56", target: "under 15", minimum: "under 28" };
     const final = (value: number) => {

@@ -16,17 +16,29 @@ const HOUR_MS = 3_600_000;
 
 type Judged = Pick<GoalTask, "judge" | "progress">;
 
-/** The first number in a line such as "under 28 a day". */
+/** The first number in a line such as "under 28 a day" or "1,500 ms". */
 export function numberIn(line: string | undefined): number | null {
-  const match = /-?\d+(?:[.,]\d+)?/.exec(line ?? "");
-  return match ? Number(match[0].replace(",", ".")) : null;
+  const match = /-?(?:([1-9]\d{0,2}(?:,\d{3})+(?!\d)(?:\.\d+)?)|\d+(?:[.,]\d+)?)/.exec(line ?? "");
+  if (!match) return null;
+  return Number(match[1] ? match[0].replaceAll(",", "") : match[0].replace(",", "."));
 }
 
-/** Said outright, or read from where the target lies compared with now. */
+const NO_MORE = /\b(no more than|not (over|above))\b/i;
+const AT_LEAST = /\b(at least|over|above|no less than|no fewer than|not (under|below))\b|[>≥]/i;
+const AT_MOST = /\b(at most|under|below|less than|fewer than|within)\b|[<≤]/i;
+
+/** Said outright, or read from the words of the target and minimum, or from where they lie. */
 export function lowerIsBetter(judge: GoalJudge | null): boolean {
   if (judge?.lower !== undefined) return judge.lower;
-  const [now, target] = [numberIn(judge?.now), numberIn(judge?.target)];
-  return now !== null && target !== null && target < now;
+  for (const line of [judge?.target, judge?.minimum]) {
+    // "No less than" holds "less than", and "not over" holds "over".
+    if (NO_MORE.test(line ?? "")) return true;
+    if (AT_LEAST.test(line ?? "")) return false;
+    if (AT_MOST.test(line ?? "")) return true;
+  }
+  const target = numberIn(judge?.target);
+  const from = numberIn(judge?.now) ?? numberIn(judge?.minimum);
+  return from !== null && target !== null && target < from;
 }
 
 const measured = (progress: GoalProgress) =>
@@ -140,7 +152,7 @@ export function verdictOf(answer: string): Verdict | null {
 export const withoutVerdict = (answer: string) =>
   answer.replace(/\**VERDICT:\s*(CONTINUE|CHANGE|STOP)\**/g, "").trim();
 
-/** This wording was tested on nine past runs, so change it only with a new test. */
+/** Tested on 19 past runs (~/Assistant/research/improvement/dead-ends), so change it only with a new test. */
 const QUESTION = `You did not do this work; you are reading it fresh. At most 120 words: (a) has the thing the owner asked for itself improved? Quote the numbers that show it. (b) pick one:
 - CONTINUE: it is still improving, or the remaining steps are finishing and checking. Advice about order, an extra check or a missing measurement goes here as one line, "First: ...".
 - CHANGE: the numbers for the thing asked have been flat or worse for two rounds or more, or the plan cannot reach what was asked. Name the numbers and the new approach.

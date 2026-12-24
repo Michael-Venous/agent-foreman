@@ -6,6 +6,8 @@
  *   node scripts/deploy.mjs status       what stands in the way now, and the last installs
  *
  *   --again "why"   a second install within a day needs a reason
+ *   --with "cmd"    a command to run at that moment, for a change elsewhere that belongs to this build;
+ *                   run again with UNDO=1 if the earlier build has to come back
  *   --hours 12      how long to look for a quiet moment before giving up
  *   --client        client files only; needs no restart, so it installs at once
  *
@@ -79,6 +81,10 @@ function processes() {
   return found.map((p) => ({ ...p, agent: !inShell(p) }));
 }
 
+/** Installs of the last day. "not installed" is no install. */
+export const recentInstall = (lines, now = Date.now()) =>
+  lines.find((line) => /^\S+ \S+ installed/.test(line) && now - Date.parse(line.split(" ")[0]) < DAY);
+
 /** What a restart would interrupt now. */
 function inTheWay() {
   const db = new DatabaseSync(join(STATE, "statev2.sqlite"), { readOnly: true });
@@ -88,10 +94,20 @@ function inTheWay() {
        WHERE status IN ('preparing', 'starting', 'running', 'waiting')`,
     )
     .get().n;
+  // Helpers can go on in the background after the turn that started them.
+  const helpers = db
+    .prepare(
+      `SELECT updated_at AS at FROM orchestration_v2_projection_subagents
+       WHERE status IN ('pending', 'preparing', 'starting', 'running', 'waiting')`,
+    )
+    .all()
+    // An older one lost its end.
+    .filter((row) => Date.now() - Date.parse(row.at) < DAY).length;
   db.close();
   const work = commandsOf(processes());
   return [
     ...(turns > 0 ? [`${turns} session${turns > 1 ? "s" : ""} in a turn`] : []),
+    ...(helpers > 0 ? [`${helpers} helper${helpers > 1 ? "s" : ""} at work`] : []),
     ...work.map((p) => p.command.slice(0, 100)),
   ];
 }
@@ -146,7 +162,7 @@ async function starts() {
   return ok;
 }
 
-async function install(commit, hours, why) {
+async function install(commit, hours, why, also) {
   const until = Date.now() + hours * 3_600_000;
   let quiet = 0;
   let last = "";
@@ -162,6 +178,7 @@ async function install(commit, hours, why) {
     }
     if (quiet < QUIET_CHECKS) await sleep(5000);
   }
+  if (also) run("bash", ["-c", also], { stdio: "inherit" });
   const names = wanted(false);
   const fixed = names.filter((name) => !hashed(name));
   const backup = join(live, ".previous");
@@ -179,6 +196,12 @@ async function install(commit, hours, why) {
     return;
   }
   for (const name of files(backup)) fs.copyFileSync(join(backup, name), join(live, name));
+  if (also)
+    try {
+      run("bash", ["-c", also], { stdio: "inherit", env: { ...process.env, UNDO: "1" } });
+    } catch (error) {
+      say(`Could not undo “${also}”: ${error.message}`);
+    }
   run("systemctl", ["--user", "restart", SERVICE]);
   const back = await healthy(URL);
   record(`${commit} failed to start; the earlier build ${back ? "runs again" : "FAILED TOO"}`);
@@ -202,14 +225,13 @@ async function main() {
   const commit = run("git", ["rev-parse", "--short", "HEAD"]);
   const hours = Number(option("hours") ?? 12);
   const why = option("again");
-  if (mode === "wait") return install(commit, hours, why);
+  const also = option("with");
+  if (mode === "wait") return install(commit, hours, why, also);
 
   if (root === LIVE) fail("Run it from a worktree: a build here would replace the files in use.");
   if (run("git", ["status", "--porcelain"])) fail("Commit first, so the installed build has a name.");
   const client = process.argv.includes("--client");
-  const recent = installs()
-    .filter((line) => / installed/.test(line))
-    .find((line) => Date.now() - Date.parse(line.split(" ")[0]) < DAY);
+  const recent = recentInstall(installs());
   if (recent && !why && !client)
     fail(`Already installed within a day: ${recent}\nCollect changes for the next one, or give --again "why".`);
   if (run("git", ["diff", "--stat", "HEAD", "--", "pnpm-lock.yaml"], { cwd: LIVE }) ||
@@ -225,11 +247,15 @@ async function main() {
   }
   say("Starting the build on an empty state");
   if (!(await starts())) fail("The build does not start. Nothing changed.");
-  for (const name of wanted(false)) if (hashed(name) && !fs.existsSync(join(live, name))) put(name);
+  for (const name of wanted(false).filter(hashed)) {
+    // Its date says when a build last used it, for the cleanup.
+    if (fs.existsSync(join(live, name))) fs.utimesSync(join(live, name), new Date(), new Date());
+    else put(name);
+  }
   const args = [fileURLToPath(import.meta.url), "wait", "--hours", String(hours)];
   run("systemd-run", [
     ...["--user", "--collect", `--unit=${UNIT}`, `--working-directory=${root}`],
-    ...[`--setenv=PATH=${process.env.PATH}`, process.execPath, ...args, ...(why ? ["--again", why] : [])],
+    ...[`--setenv=PATH=${process.env.PATH}`, process.execPath, ...args, ...(why ? ["--again", why] : []), ...(also ? ["--with", also] : [])],
   ]);
   say(`Ready. ${UNIT} installs it at the first quiet moment within ${hours} hours. End your turn: yours counts too.
 Follow it with: journalctl --user -u ${UNIT} -f`);

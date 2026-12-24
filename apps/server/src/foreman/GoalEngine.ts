@@ -66,6 +66,13 @@ export interface SessionState {
   readonly lastOwnerMessageAt: number | null;
 }
 
+/** Can get a message now. The owner may have frozen it or stopped its turn. */
+const reachable = (session: SessionState) =>
+  session.exists &&
+  !session.frozen &&
+  session.latestRunStatus !== "interrupted" &&
+  session.latestRunStatus !== "cancelled";
+
 export interface GoalRuntime {
   readonly now: () => number;
   /** When the server started, to tell turns its restart stopped from ones the owner stopped. */
@@ -346,6 +353,7 @@ export function reopenTask(store: GoalStore, task: GoalTask, note: string): void
   });
 }
 
+const changedKey = (taskId: string, what: "part" | "goal") => `changed-${what}:${taskId}`;
 const pausedKey = (taskId: string) => `paused:${taskId}`;
 
 /** The manager knows that this task's session waits for its device, so it isn't woken for it. */
@@ -446,8 +454,14 @@ export function applyReport(
         throw new Error(
           "Add measure: what the number says, and lower: true when lower is better. The manager named none for this task.",
         );
-      const known: GoalJudge | null =
-        judge ?? (measure ? { measure, ...(report.lower ? { lower: true } : {}) } : null);
+      const lower = report.lower === undefined ? {} : { lower: report.lower };
+      const known: GoalJudge | null = judge
+        ? judge.lower === undefined && report.lower !== undefined
+          ? { ...judge, ...lower }
+          : judge
+        : measure
+          ? { measure, ...lower }
+          : null;
       if (known !== judge) store.updateTask(task.id, { judge: known });
       const before = bestOf({ judge: known, progress });
       const rounds = [...progress.rounds, { at: now, value, text: report.text, files }];
@@ -710,7 +724,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   const worked = new Map<string, number>();
   let countedAt = runtime.now();
   /** Fresh readers, with the rounds they were shown. `answer` is null while one still reads. */
-  const readers = new Map<string, { readonly rounds: number; readonly answer: string | null }>();
+  const readers = new Map<
+    string,
+    { readonly round: number; readonly rounds: number; readonly answer: string | null }
+  >();
   const readFailures = new Map<string, number>();
 
   /** Sessions that stopped because they lack a device, with the end of their last turn. */
@@ -854,6 +871,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const live = view.tasks.filter((t) => t.status !== "cancelled");
     const work = live.filter((t) => t.kind === "work");
     if (work.length === 0 || live.some((t) => t.status !== "done")) return;
+    if (work.some((t) => (holdingLook(store, t)?.holdUntil ?? 0) > runtime.now())) return;
     if (view.check) {
       // It checks on the hardware the work was done on, and goes before other waiting tasks.
       const planned = work
@@ -877,7 +895,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   };
 
   /** Sends an answer to the session that asked. */
-  const answer = Effect.fnUntraced(function* (itemId: string, reply: string, accepted = false) {
+  const answer = Effect.fnUntraced(function* (itemId: string, reply: string, accepted?: boolean) {
     const item = store.getItem(itemId);
     const task = item?.taskId ? store.getTask(item.taskId) : null;
     if (!item || item.status === "closed")
@@ -888,7 +906,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (goal && reply)
         wakeManager(store, goal, `the owner on ${item.kind} “${item.text}”: ${reply}`);
     });
-    if (task?.threadId && !FINISHED.has(task.status) && words) {
+    if (
+      goal &&
+      task?.status === "done" &&
+      accepted === false &&
+      item.kind === "look" &&
+      (item.holdUntil ?? 0) > runtime.now()
+    ) {
+      // The next step still waits for this look, so its task goes on instead.
+      reopenTask(store, task, `About your look “${item.text.slice(0, 160)}”: ${words}`);
+      if (goal.status !== "active" && goal.status !== "paused")
+        store.updateGoal(goal.id, { status: "active", finishedAt: null });
+    } else if (task?.threadId && !FINISHED.has(task.status) && words) {
       const sending = runtime.send({
         threadId: task.threadId,
         key: `goal-answer:${item.id}`,
@@ -1327,13 +1356,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           Effect.as(true),
           Effect.catch(() => Effect.succeed(false)),
         );
+    // An answer about an earlier round of the task says nothing about this one.
+    if (readers.get(taskId)?.round !== task.round) readers.delete(taskId);
     const reader = readers.get(taskId);
+    if (reader?.answer === null) return;
+    if (!reader && nextStep(task) === null) return;
+    if (!reachable(yield* runtime.session(task.threadId))) return;
     if (reader) {
-      if (reader.answer === null) return;
+      const answer = reader.answer!;
       // A new best that came in meanwhile is the better answer.
       const outdated = (bestOf(task)?.number ?? 0) > reader.rounds;
-      const verdict = outdated ? "continue" : verdictOf(reader.answer);
-      const said = withoutVerdict(reader.answer);
+      const verdict = outdated ? "continue" : verdictOf(answer);
+      const said = withoutVerdict(answer);
       if (
         verdict === "change" &&
         !(yield* tell(
@@ -1376,21 +1410,58 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       case "read": {
         // It answers minutes later, and the board goes on meanwhile.
         const rounds = bestOf(task)?.rounds ?? 0;
-        readers.set(taskId, { rounds, answer: null });
+        const { round } = task;
+        const settled = (answer: string) => {
+          if (readers.get(taskId)?.round === round) readers.set(taskId, { round, rounds, answer });
+        };
+        readers.set(taskId, { round, rounds, answer: null });
         runtime.read(sheet(goal, task, runtime.now())).then(
           (answer) => {
             readFailures.delete(taskId);
-            readers.set(taskId, { rounds, answer });
+            settled(answer);
           },
           () => {
             const failed = (readFailures.get(taskId) ?? 0) + 1;
             readFailures.set(taskId, failed);
             // Without a reader the work simply goes on, until its next rounds.
-            if (failed > 2) readers.set(taskId, { rounds, answer: "" });
-            else readers.delete(taskId);
+            if (failed > 2) settled("");
+            else if (readers.get(taskId)?.round === round) readers.delete(taskId);
           },
         );
       }
+    }
+  });
+
+  /** Passes on changes to work under way, once its session can be reached. */
+  const tellChanges = Effect.fnUntraced(function* (goal: Goal, taskId: string) {
+    const task = store.getTask(taskId)!;
+    if (task.status !== "working" || task.threadId === null) return;
+    for (const what of ["part", "goal"] as const) {
+      const key = changedKey(taskId, what);
+      const change = store.getMeta(key);
+      if (!change) continue;
+      // It started over since, with the new text.
+      const outdated = !change.startsWith(`${task.round}:`);
+      if (!outdated && !reachable(yield* runtime.session(task.threadId))) return;
+      const told =
+        outdated ||
+        (yield* runtime
+          .send({
+            threadId: task.threadId,
+            key: `goal-${what}:${taskId}:${change}`,
+            text: `[Goals] ${
+              what === "part"
+                ? `The manager changed your part of “${goal.title}”. It now reads:\n\n${changedPart(task)}`
+                : `The goal changed. It now reads:\n\n${goalText(goal).join("\n\n")}`
+            }\n\nAdjust and carry on.`,
+            mode: "auto",
+            from: what === "part" ? managerOf(store, goal) : null,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+          ));
+      if (told) store.setMeta(key, "");
     }
   });
 
@@ -1406,7 +1477,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         (yield* runtime
           .send({
             threadId: wait.threadId,
-            key: `job-wait:${wait.id}`,
+            key: `job-wait:${wait.id}:${wait.jobs.length}`,
             text: `[Jobs] What you waited for has ended:\n${list(ended)}`,
             mode: "auto",
           })
@@ -1414,7 +1485,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             Effect.as(true),
             Effect.catch(() => Effect.succeed(false)),
           ));
-      if (sent) store.dropJobWaits(wait.threadId);
+      if (sent) store.dropJobWaits(wait.threadId, wait.jobs);
     }
   });
 
@@ -1537,6 +1608,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       for (const task of view.tasks)
         if (STARTED.has(task.status)) {
           yield* follow(view, task);
+          yield* tellChanges(view, task.id);
           yield* watch(view, task.id);
         }
     }
@@ -1552,30 +1624,15 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     answer,
     finish,
     /** Tells a session at work that the manager changed its part. */
-    announcePart: (goal: Goal, task: GoalTask) =>
-      task.status !== "working" || task.threadId === null
-        ? Effect.void
-        : runtime
-            .send({
-              threadId: task.threadId,
-              key: `goal-part:${task.id}:${task.updatedAt}`,
-              text: `[Goals] The manager changed your part of “${goal.title}”. It now reads:\n\n${changedPart(task)}\n\nAdjust and carry on.`,
-              mode: "auto",
-              from: managerOf(store, goal),
-            })
-            .pipe(Effect.ignore),
+    announcePart: (goal: Goal, task: GoalTask) => {
+      store.setMeta(changedKey(task.id, "part"), `${task.round}:${task.updatedAt}`);
+      return tellChanges(goal, task.id);
+    },
     /** Tells sessions already at work that the goal changed. Later tasks read it when they start. */
     announce: Effect.fnUntraced(function* (goal: Goal) {
       for (const task of store.listTasks(goal.id)) {
-        if (task.status !== "working" || task.threadId === null) continue;
-        yield* runtime
-          .send({
-            threadId: task.threadId,
-            key: `goal-changed:${task.id}:${goal.updatedAt}`,
-            text: `[Goals] The goal changed. It now reads:\n\n${goalText(goal).join("\n\n")}\n\nAdjust and carry on.`,
-            mode: "auto",
-          })
-          .pipe(Effect.ignore);
+        store.setMeta(changedKey(task.id, "goal"), `${task.round}:${goal.updatedAt}`);
+        yield* tellChanges(goal, task.id);
       }
     }),
   };
