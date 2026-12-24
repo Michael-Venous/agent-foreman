@@ -441,6 +441,71 @@ describe("goal engine", () => {
   });
 });
 
+describe("background work", () => {
+  const background = (id: string, patch: Partial<SessionState> = {}) =>
+    sessions.set(id, {
+      ...sessions.get(id)!,
+      idle: false,
+      busy: "Background work",
+      background: true,
+      ...patch,
+    });
+
+  it("holds back no next task once the last one was reported", async () => {
+    const first = goal("Deploy");
+    const one = task(first, "ship", { threadId: "a" });
+    await tick();
+    done("a");
+    background("a");
+    await tick();
+    expect(status(one.id)).toBe("done");
+    const more = task(store.getGoal(first.id)!, "more", { threadId: "a" });
+    store.updateGoal(first.id, { status: "active" });
+    await tick();
+    expect(status(more.id)).toBe("working");
+    // Before its conversation is cleared, it gets a turn to end what still runs.
+    done("a");
+    background("a");
+    const next = task(goal("Next"), "next", { threadId: "a" });
+    await tick();
+    expect(status(next.id)).toBe("preparing");
+    expect(sent.at(-1)!.text).toContain("Leave no jobs running");
+    end("a");
+    background("a");
+    await tick();
+    expect(status(next.id)).toBe("working");
+    expect(sent.at(-1)!.fresh).toBe(true);
+  });
+
+  it("asks a session that never reported once whether its next task has to wait", async () => {
+    background("a", { hasHistory: true, latestRunRequestedAt: now, latestRunCompletedAt: now });
+    const next = task(goal("Next"), "next", { threadId: "a", context: "keep" });
+    await tick();
+    expect(sent).toEqual([]);
+    now += 3 * MINUTE;
+    await tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.text).toContain("Only your background work holds it back");
+    end("a");
+    background("a");
+    now += 10 * MINUTE;
+    await tick();
+    expect(sent).toHaveLength(1);
+    expect(store.getTask(next.id)).toMatchObject({ status: "waiting", wait: "Background work" });
+    end("a");
+    await tick();
+    expect(status(next.id)).toBe("working");
+  });
+
+  it("keeps no wake from the manager", async () => {
+    background("manager");
+    store.addWake("manager", "look at this");
+    now += 2 * MINUTE;
+    await tick();
+    expect(sent.at(-1)).toMatchObject({ threadId: "manager", fresh: false });
+  });
+});
+
 describe("checks", () => {
   it("holds other goals' tasks until the check passed, but not after a part of the work", async () => {
     const film = goal("Film", true);

@@ -91,6 +91,34 @@ describe("usage limits", () => {
     limitRecovery: { runId, resetAt, autoResume },
   });
 
+  it("tells a wait for something outside from work of its own", () => {
+    const at = (shell: object) => {
+      const state = sessionState(
+        {
+          deletedAt: null,
+          archivedAt: null,
+          pendingRuntimeRequest: null,
+          activeRunId: null,
+          latestRunId: "run-30",
+          status: "completed",
+          ...shell,
+        } as unknown as Parameters<typeof sessionState>[0],
+        false,
+        now,
+      );
+      return [state.busy, state.background];
+    };
+    const waiter = { kind: "command", awaited: true };
+    expect(at({})).toEqual([null, false]);
+    expect(at({ pendingBackgroundTasks: [waiter] })).toEqual(["Background work", true]);
+    expect(at({ pendingBackgroundTasks: [waiter, { kind: "subagent" }] })).toEqual([
+      "Background work",
+      false,
+    ]);
+    expect(at({ pendingBackgroundTasks: [waiter], runningSubagentCount: 1 })[1]).toBe(false);
+    expect(at({ status: "running", pendingBackgroundTasks: [waiter] })).toEqual(["Working", false]);
+  });
+
   it("ignores the record an earlier limit left behind", () => {
     expect(busy({ status: "completed", ...recovery("run-29", past) })).toBeNull();
     expect(busy({ status: "completed", ...recovery("run-29", future) })).toBeNull();

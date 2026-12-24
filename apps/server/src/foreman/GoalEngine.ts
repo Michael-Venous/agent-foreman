@@ -41,6 +41,8 @@ export interface SessionState {
   readonly idle: boolean;
   /** Why it is not idle, in words for the board. */
   readonly busy: string | null;
+  /** Only shells or monitors that it waits for keep it from being idle. */
+  readonly background?: boolean;
   readonly hasHistory: boolean;
   readonly latestRunStatus: string | null;
   readonly latestRunRequestedAt: number | null;
@@ -75,6 +77,8 @@ export interface GoalRuntime {
 }
 
 const QUIET_MS = 60_000;
+/** A turn that only started a waiter often continues by itself. */
+const BACKGROUND_MS = 2 * 60_000;
 const WAKE_DELAY_MS = 60_000;
 const RESTART_MS = 3 * 60_000;
 const FRESH_MANAGER_MS = 6 * 3_600_000;
@@ -508,7 +512,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (context === "keep" || !session.hasHistory) return yield* begin(goal, task, false);
     const savedAt = Number(store.getMeta(`saved:${task.threadId}`) ?? 0);
     const saved = savedAt >= (session.latestRunRequestedAt ?? 0);
-    if (context === "clear" && saved) return yield* begin(goal, task, true);
+    // Something of its own still runs, so it gets a turn to end that before it is cleared.
+    if (context === "clear" && saved && !session.background) return yield* begin(goal, task, true);
     const run = yield* attempt(
       task,
       goal,
@@ -531,15 +536,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   /** Sessions that stopped because they lack a device, with the end of their last turn. */
   const paused = new Map<string, number>();
+  /** Tasks whose session was asked whether its background work should hold them back. */
+  const askedAbout = new Set<string>();
   /** Waiting tasks that had all they need while their session was in a turn, at the last look. */
   let inTurn: ReadonlySet<string> = new Set();
 
   const follow = Effect.fnUntraced(function* (goal: Goal, task: GoalTask) {
     const session = yield* runtime.session(task.threadId!);
     if (!session.exists) return block(task, goal, "its session was deleted or archived");
-    if (!session.idle) {
+    // It was told to leave no job running, so what is left only waits for something outside.
+    if (!session.idle && !(task.status === "preparing" && session.background))
       return setWait(task, session.busy);
-    }
     const restarted =
       session.latestRunStatus === "cancelled" &&
       Math.abs((session.latestRunCompletedAt ?? 0) - runtime.bootedAt) < RESTART_MS;
@@ -609,6 +616,38 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       }),
     );
     if (run !== null) store.updateTask(task.id, { nudges: 1, holdUntil: null, wait: null });
+  });
+
+  /**
+   * Whether a session that only has background work left can start its next task. After it reported
+   * its last one done, that work is a wait for something outside, such as a deploy. Otherwise only
+   * the session knows, so it is asked once.
+   */
+  const onlyWaits = Effect.fnUntraced(function* (goal: Goal, task: GoalTask, session: SessionState) {
+    if (!session.background) return false;
+    const reported = Number(store.getMeta(`saved:${task.threadId}`) ?? 0);
+    if (
+      reported >= (session.latestRunRequestedAt ?? 0) &&
+      reported >= (session.lastOwnerMessageAt ?? 0)
+    )
+      return true;
+    const asked = key(task, "background");
+    if (
+      !askedAbout.has(asked) &&
+      runtime.now() - (session.latestRunCompletedAt ?? 0) >= BACKGROUND_MS
+    ) {
+      askedAbout.add(asked);
+      yield* runtime
+        .send({
+          threadId: task.threadId!,
+          key: asked,
+          text: `[Goals] “${task.title}” is your next task. Only your background work holds it back. If that is a job of your own, leave it and end your turn; the task starts when it ends. If you only wait for something outside, such as a restart, a deploy or a review, stop that waiter and clear it with t3_background_wait and waiting false. The task then starts by itself, so don't begin it now.`,
+          mode: "queue",
+          from: managerOf(store, goal),
+        })
+        .pipe(Effect.ignore);
+    }
+    return false;
   });
 
   const advance = (view: GoalView) => {
@@ -704,7 +743,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         store.clearWakes(mine.map((w) => w.id));
         continue;
       }
-      if (!session.idle) continue;
+      if (!session.idle && !session.background) continue;
       const away = runtime.now() - (session.lastOwnerMessageAt ?? 0) > FRESH_MANAGER_MS;
       const sent = yield* runtime
         .send({
@@ -714,7 +753,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             mine.map((w) => w.text),
           )}`,
           mode: "queue",
-          fresh: away && session.hasHistory,
+          fresh: away && session.hasHistory && !session.background,
         })
         .pipe(
           Effect.as(true),
@@ -892,9 +931,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         else {
           const session = yield* runtime.session(task.threadId);
           if (!session.exists) block(task, view, "its session was deleted or archived");
-          else if (!session.idle)
-            ready.push({ view, task, session, turn: session.busy ?? "Session is busy" });
-          else ready.push({ view, task, session });
+          else if (session.idle || (yield* onlyWaits(view, task, session)))
+            ready.push({ view, task, session });
+          else ready.push({ view, task, session, turn: session.busy ?? "Session is busy" });
         }
         if (task.has.length > 0 && ready.at(-1)?.task.id !== task.id)
           store.updateTask(task.id, { has: [] });

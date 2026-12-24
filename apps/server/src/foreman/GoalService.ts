@@ -57,6 +57,8 @@ const RUNNING = new Set<OrchestrationV2ThreadShell["status"]>([
 const ms = (value: DateTime.Utc | null | undefined) =>
   value === null || value === undefined ? null : DateTime.toEpochMillis(value);
 
+const BACKGROUND = "Background work";
+
 /** Reads a session the way the owner would: is it free, and if not, what holds it. */
 export function sessionState(
   shell: OrchestrationV2ThreadShell,
@@ -65,6 +67,7 @@ export function sessionState(
 ): SessionState {
   // The recovery record outlives its limit, so it counts only for the run that failed on it.
   const recovery = shell.limitRecovery;
+  const tasks = shell.pendingBackgroundTasks ?? [];
   const limited =
     shell.status === "failed" &&
     shell.lastErrorClass === "usage_limit" &&
@@ -82,14 +85,18 @@ export function sessionState(
         : shell.activeRunId !== null || RUNNING.has(shell.status)
           ? "Working"
           : (shell.runningSubagentCount ?? 0) > 0 ||
-              backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+              backgroundWorkHoldsCompletion(tasks) ||
               monitorHoldsWakeCompletion(shell)
-            ? "Background work"
+            ? BACKGROUND
             : null;
   return {
     exists: shell.deletedAt === null && shell.archivedAt === null,
     idle: busy === null,
     busy,
+    background:
+      busy === BACKGROUND &&
+      (shell.runningSubagentCount ?? 0) === 0 &&
+      tasks.every((t) => t.kind === "command" || t.kind === "monitor"),
     hasHistory: shell.latestRunId !== null,
     latestRunStatus: shell.latestRunId === null ? null : shell.status,
     latestRunRequestedAt: ms(shell.latestRunRequestedAt),
