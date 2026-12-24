@@ -595,10 +595,10 @@ describe("hardware", () => {
     };
     await read(0.05, 0.5);
     expect(wakes()).toEqual([]);
-    await read(0.05, 0.05);
-    await read(0.05, 0.05);
+    await read(0.05, 0.14);
+    await read(0.05, 0.14);
     expect(wakes()).toEqual([
-      expect.stringContaining("main PC is low on disk: 5% free"),
+      expect.stringContaining("main PC is low on disk: 14% free"),
       expect.stringContaining("main PC is low on memory"),
     ]);
     await read(0.5, 0.09);

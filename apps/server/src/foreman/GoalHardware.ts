@@ -148,6 +148,8 @@ export function hardwareLine(task: GoalTask): string | null {
 const IDLE_MS = 15 * 60_000;
 const QUEUE_MS = 10 * 60_000;
 const LOW = 0.08;
+/** The owner keeps 200 GB free on the main PC, about 15% of its disk. */
+const LOW_DISK: Record<string, number> = { main: 0.15 };
 const COMPUTERS: Record<string, string> = {
   main: "main PC",
   render: "render PC",
@@ -248,7 +250,7 @@ export function makeHardwareWatch() {
 
     for (const [host, reading] of plan.hardware.computers) {
       const name = COMPUTERS[host] ?? host;
-      const check = (kind: "memory" | "disk", free: number | null, low: boolean) => {
+      const check = (kind: "memory" | "disk", free: number | null, low: boolean, limit = LOW) => {
         const key = `${kind}:${host}`;
         if (free === null) return;
         if (low)
@@ -260,9 +262,10 @@ export function makeHardwareWatch() {
                 : "Hold or move heavy work before jobs fail."
             }`,
           });
-        else if (free >= LOW * 1.5) clear.push(key);
+        else if (free >= limit + 0.04) clear.push(key);
       };
-      check("disk", reading.disk, reading.disk !== null && reading.disk < LOW);
+      const least = LOW_DISK[host] ?? LOW;
+      check("disk", reading.disk, reading.disk !== null && reading.disk < least, least);
       // Memory can dip for a moment, so it takes two readings in a row.
       const before = memory.get(host) ?? { at: 0, low: 0 };
       if (reading.at !== before.at)
