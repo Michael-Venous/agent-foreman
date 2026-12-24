@@ -41,6 +41,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import * as ProviderSessionRuntime from "./persistence/ProviderSessionRuntime.ts";
+import * as GoalService from "./foreman/GoalService.ts";
 import * as HapiMigrationService from "./foreman/HapiMigrationService.ts";
 import * as NodeGraphOversightReactor from "./foreman/NodeGraphOversightReactor.ts";
 import { layerT3NodeGraphRoutes } from "./foreman/NodeGraphHttp.ts";
@@ -811,6 +812,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(NodeGraphOversightReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  GoalService.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();

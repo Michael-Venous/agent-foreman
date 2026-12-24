@@ -1,4 +1,4 @@
-import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
+import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
 
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
@@ -8,6 +8,7 @@ import { resolveThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
+import { GoalsDrawer } from "../components/foreman/Goals";
 import { useNodesPopoutController } from "../components/foreman/nodesPopoutBridge";
 
 function ChatRouteLayout() {
@@ -16,6 +17,7 @@ function ChatRouteLayout() {
   useNodesPopoutController(
     shownTarget?.kind === "server" ? shownTarget.threadRef.threadId : null,
   );
+  const onGraph = useLocation({ select: (location) => location.pathname === "/graph" });
   return (
     <>
       {shownTarget?.kind === "server" && !modalOpen ? (
@@ -29,6 +31,7 @@ function ChatRouteLayout() {
         <Outlet />
       )}
       {modalOpen ? <Outlet /> : null}
+      <GoalsDrawer overGraph={onGraph} />
       <GlobalVoiceInputIndicator hidden={modalOpen} />
     </>
   );

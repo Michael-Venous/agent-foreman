@@ -40,6 +40,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import { getPrimaryGoals, goalsReminder } from "../foreman/GoalService.ts";
 import { getPrimaryNodeGraphStore } from "../foreman/NodeGraphStore.ts";
 import { buildNodeGraphTeamRoster } from "../foreman/NodeGraphTeamContext.ts";
 import {
@@ -2746,12 +2747,13 @@ export const layer: Layer.Layer<
           const teamRosterContext =
             compact || slashCommand || bare || turnInput.resume || userText === ""
               ? ""
-              : yield* buildNodeGraphTeamRoster({
+              : goalsReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) ||
+                (yield* buildNodeGraphTeamRoster({
                   ownerId: String(projection.thread.id),
                   store: getPrimaryNodeGraphStore(),
                   loadRecords: (childThreadId) =>
                     projectionStore.getThreadRecords(childThreadId, ["runs", "runtimeRequests"]),
-                });
+                }));
           const context = [delivery.context, sideChatContext, restartNote, teamRosterContext]
             .filter((part) => part !== "")
             .join("\n\n");

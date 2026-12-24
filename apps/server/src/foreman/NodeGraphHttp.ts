@@ -25,6 +25,8 @@ import {
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import { DEFAULT_LIMIT } from "./GoalEngine.ts";
+import { getPrimaryGoals, goalAction, GoalActionInput, type Goals } from "./GoalService.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
   getNodeGraphStoreForStateDir,
@@ -35,6 +37,7 @@ import {
   type NodeGraphAssignment,
   type NodeJunction,
 } from "./NodeGraphStore.ts";
+import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, previewCleanup } from "./SessionCleanup.ts";
 import {
   archiveOffGraphThreads,
   DEFAULT_OFF_GRAPH_INACTIVE_DAYS,
@@ -99,7 +102,76 @@ const handleRoute = Effect.fn("foreman.nodeGraph.route")(function* <A>(
   return jsonOk(result);
 }, Effect.catch(handleError));
 
+const runningGoals = Effect.suspend(() => {
+  const goals = getPrimaryGoals();
+  return goals
+    ? Effect.succeed(goals)
+    : Effect.fail(new BriefReadError({ message: "The goal board is not running." }));
+});
+const goalBoard = (goals: Goals) => ({
+  goals: goals.store.listGoals({ finished: 30 }),
+  managerId: goals.store.getMeta("manager"),
+  limit: Number(goals.store.getMeta("limit") ?? DEFAULT_LIMIT),
+  cleanup: {
+    approved: goals.store.getMeta(CLEANUP_APPROVED_KEY) !== null,
+    last: JSON.parse(goals.store.getMeta(CLEANUP_LAST_KEY) ?? "null") as unknown,
+  },
+});
+const requireOwner = Effect.fn("foreman.goals.owner")(function* () {
+  const session = yield* requireAuthenticatedSession();
+  if (!session.scopes.includes(AuthOrchestrationOperateScope))
+    return yield* new BriefReadError({ message: "Owner access required." });
+});
+
 export const layerT3NodeGraphRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/goals",
+    Effect.gen(function* () {
+      const session = yield* requireAuthenticatedSession();
+      if (!session.scopes.includes(AuthOrchestrationReadScope))
+        return jsonOk({ error: "Read access required" }, 403);
+      return jsonOk(goalBoard(yield* runningGoals));
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/goals",
+    Effect.gen(function* () {
+      yield* requireOwner();
+      const goals = yield* runningGoals;
+      const input = yield* Schema.decodeUnknownEffect(GoalActionInput)(yield* readJsonBody());
+      yield* goalAction(goals, input, { kind: "owner" });
+      return jsonOk(goalBoard(goals));
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/cleanup",
+    Effect.gen(function* () {
+      yield* requireOwner();
+      const config = yield* ServerConfig;
+      const graph = getNodeGraphStoreForStateDir(config.stateDir);
+      const now = yield* Clock.currentTimeMillis;
+      return jsonOk({
+        candidates: previewCleanup(config.stateDir, graph, now).map(
+          ({ native: _native, ...candidate }) => candidate,
+        ),
+      });
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/cleanup",
+    Effect.gen(function* () {
+      yield* requireOwner();
+      const goals = yield* runningGoals;
+      const body = yield* readJsonBody();
+      if (!Array.isArray(body.ids)) return jsonOk({ error: "Expected the reviewed list." }, 400);
+      const ids = body.ids.filter((id): id is string => typeof id === "string");
+      return jsonOk({ result: yield* goals.cleanup(ids) });
+    }).pipe(Effect.catch(handleError)),
+  ),
   HttpRouter.add(
     "GET",
     "/api/foreman/systems",

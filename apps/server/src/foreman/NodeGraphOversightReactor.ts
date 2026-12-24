@@ -19,6 +19,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { getPrimaryGoalStore } from "./GoalStore.ts";
 import {
   getNodeGraphStoreForStateDir,
   type NodeGraphAssignment,
@@ -33,6 +34,13 @@ const TERMINAL_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
   "interrupted",
   "rolled_back",
 ]);
+
+/** An edge that reports every turn. Goal work reports to its board instead, which wakes no one. */
+function alwaysEdge(store: T3NodeGraphStore, childId: string) {
+  const edge = store.getEdgeForChild(childId);
+  if (!edge || edge.reportMode !== "always") return null;
+  return getPrimaryGoalStore()?.taskForThread(childId) ? null : edge;
+}
 
 const GRAPH_REPORT_INLINE_BYTES = 12_000;
 const GRAPH_SINGLE_EXCERPT_CHARS = 2_400;
@@ -388,8 +396,8 @@ const make = Effect.gen(function* () {
     }
 
     // 2. Otherwise check if the child has a wired edge configured with reportMode === "always".
-    const edge = store.getEdgeForChild(childId);
-    if (!edge || edge.reportMode !== "always") return;
+    const edge = alwaysEdge(store, childId);
+    if (!edge) return;
 
     // Avoid feedback loops from server-generated graph reports or cancelled/rolled_back runs.
     if (terminalStatus === "cancelled") return;
@@ -432,9 +440,7 @@ const make = Effect.gen(function* () {
     if (activeAssignment) {
       if (edge && edge.reportMode === "off") return;
       ownerId = activeAssignment.ownerId;
-    } else if (edge && edge.reportMode === "always") {
-      ownerId = edge.owner;
-    }
+    } else ownerId = alwaysEdge(store, childId)?.owner ?? null;
     if (!ownerId) return;
 
     const childRecord = yield* projections.getThread(childThreadId).pipe(Effect.option);
@@ -485,16 +491,16 @@ const make = Effect.gen(function* () {
       const childId = String(event.threadId);
       const assignment = store.getAssignmentForChildRun(childId, String(event.payload.id));
       if (assignment) return ThreadId.make(assignment.ownerId);
-      const edge = store.getEdgeForChild(childId);
-      if (edge && edge.reportMode === "always") return ThreadId.make(edge.owner);
+      const edge = alwaysEdge(store, childId);
+      if (edge) return ThreadId.make(edge.owner);
       return null;
     }
     if (event.type === "runtime-request.updated" && event.payload.status === "pending") {
       const childId = String(event.threadId);
       const assignment = store.getActiveAssignmentForChild(childId);
       if (assignment) return ThreadId.make(assignment.ownerId);
-      const edge = store.getEdgeForChild(childId);
-      if (edge && edge.reportMode === "always") return ThreadId.make(edge.owner);
+      const edge = alwaysEdge(store, childId);
+      if (edge) return ThreadId.make(edge.owner);
       return null;
     }
     return null;

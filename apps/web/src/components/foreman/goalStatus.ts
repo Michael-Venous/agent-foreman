@@ -1,0 +1,124 @@
+import type { Goal, GoalItem, GoalTask } from "./goalsStore";
+
+export type GoalTone = "attention" | "working" | "waiting" | "draft" | "done" | "problem";
+
+/** Set by the server when only the owner can move a session on. */
+const OWNER_WAITS = new Set(["Waiting for your answer in its chat", "Stopped in its chat"]);
+
+export const liveTasks = (goal: Goal) => goal.tasks.filter((t) => t.status !== "cancelled");
+const running = (task: GoalTask) => task.status === "working" || task.status === "preparing";
+
+export interface OwnerNeed {
+  readonly key: string;
+  readonly kind: "review" | "gate" | "question" | "session";
+  readonly text: string;
+  readonly task: GoalTask | null;
+  readonly item: GoalItem | null;
+}
+
+/** Everything in a goal that waits for the owner, and nothing else. It drives the badge. */
+export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
+  if (goal.status === "draft" || goal.status === "done") return [];
+  const needs: OwnerNeed[] = [];
+  for (const item of goal.items)
+    if (item.kind === "question" && item.status === "open" && !item.forManager)
+      needs.push({
+        key: item.id,
+        kind: "question",
+        text: item.text,
+        task: goal.tasks.find((t) => t.id === item.taskId) ?? null,
+        item,
+      });
+  for (const task of goal.tasks) {
+    if (task.status === "gate")
+      needs.push({
+        key: task.id,
+        kind: "gate",
+        text: task.summary ?? `“${task.title}” is ready`,
+        task,
+        item: null,
+      });
+    else if (running(task) && task.wait && OWNER_WAITS.has(task.wait))
+      needs.push({ key: task.id, kind: "session", text: task.wait, task, item: null });
+  }
+  if (goal.status === "review")
+    needs.push({
+      key: goal.id,
+      kind: "review",
+      text: goal.summary ?? "Finished and checked",
+      task: null,
+      item: null,
+    });
+  return needs;
+}
+
+export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly label: string } {
+  if (goal.status === "draft") return { tone: "draft", label: "Draft" };
+  if (goal.status === "done") return { tone: "done", label: "Done" };
+  if (goal.status === "review") return { tone: "attention", label: "Ready for you" };
+  if (ownerNeeds(goal).length > 0) return { tone: "attention", label: "Needs you" };
+  if (goal.status === "paused") return { tone: "waiting", label: "Paused" };
+  const tasks = liveTasks(goal);
+  if (tasks.some((t) => t.status === "stuck")) return { tone: "problem", label: "Manager is on it" };
+  if (tasks.some((t) => running(t) && t.kind === "check"))
+    return { tone: "working", label: "Being checked" };
+  if (tasks.some(running)) return { tone: "working", label: "Working" };
+  return { tone: "waiting", label: tasks.length === 0 ? "Being planned" : "Waiting" };
+}
+
+/** One line on what is happening now, for a closed card. */
+export function goalNow(goal: Goal): string {
+  if (goal.status === "draft") return goal.result;
+  if (goal.status === "done" || goal.status === "review") return goal.summary ?? goal.result;
+  const need = ownerNeeds(goal)[0];
+  if (need) return need.text;
+  const tasks = liveTasks(goal);
+  const current =
+    tasks.find((t) => t.status === "stuck") ??
+    tasks.find(running) ??
+    tasks.find((t) => t.status === "waiting");
+  if (!current) return goal.result;
+  return current.wait ? `${current.title}: ${current.wait}` : current.title;
+}
+
+export function goalProgress(goal: Goal): { readonly done: number; readonly total: number } {
+  const work = liveTasks(goal).filter((t) => t.kind === "work");
+  return { done: work.filter((t) => t.status === "done").length, total: work.length };
+}
+
+const ORDER: Record<GoalTone, number> = {
+  attention: 0,
+  problem: 1,
+  working: 2,
+  waiting: 3,
+  draft: 4,
+  done: 5,
+};
+
+/** Sections in reading order: what needs the owner, what runs, what is planned, what is finished. */
+export function goalSections(goals: readonly Goal[]) {
+  const of = (test: (goal: Goal) => boolean) => goals.filter(test);
+  const tone = (goal: Goal) => goalStatus(goal).tone;
+  return [
+    { name: "Needs you", goals: of((g) => tone(g) === "attention") },
+    {
+      name: "In progress",
+      goals: of((g) => ["problem", "working", "waiting"].includes(tone(g))).toSorted(
+        (a, b) => ORDER[tone(a)] - ORDER[tone(b)] || a.rank - b.rank,
+      ),
+    },
+    { name: "Drafts", goals: of((g) => g.status === "draft") },
+    { name: "Done", goals: of((g) => g.status === "done") },
+  ].filter((section) => section.goals.length > 0);
+}
+
+/** The goal a session is working on now, for its node. */
+export function goalOfSession(goals: readonly Goal[], threadId: string): Goal | null {
+  return (
+    goals.find((g) =>
+      g.tasks.some(
+        (t) => t.threadId === threadId && (running(t) || t.status === "stuck" || t.status === "gate"),
+      ),
+    ) ?? null
+  );
+}

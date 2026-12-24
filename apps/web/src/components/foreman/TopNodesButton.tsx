@@ -1,3 +1,4 @@
+import { GoalsButton } from "./Goals";
 import { SystemsButton } from "./Systems";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { activity, listedSessions } from "./sessionActivity";
@@ -72,6 +73,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
         <PinIcon className={cn("size-3.5 shrink-0", windowPinned && "fill-current")} />
         {windowPinned ? <span className="hidden lg:inline">Pinned</span> : null}
       </button>
+      <GoalsButton />
       <SystemsButton />
       <button
         type="button"

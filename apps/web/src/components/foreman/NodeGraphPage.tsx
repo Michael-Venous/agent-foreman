@@ -1,3 +1,6 @@
+import { GoalsButton } from "./Goals";
+import { setGoalsOpen, useGoals } from "./goalsStore";
+import { goalOfSession } from "./goalStatus";
 import { SystemsButton } from "./Systems";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -570,6 +573,7 @@ export function NodeGraphPage() {
   );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
+  const goals = useGoals().board?.goals ?? [];
   const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
   const isPopout = isNodesPopoutWindow();
 
@@ -3374,6 +3378,7 @@ export function NodeGraphPage() {
             const activeAssignmentForNode = (snapshot?.assignments ?? []).find(
               (a) => a.childId === node.nodeId && a.status === "active",
             );
+            const goalForNode = goalOfSession(goals, node.nodeId);
 
             return (
               <div
@@ -3487,7 +3492,20 @@ export function NodeGraphPage() {
                     ) : null}
                   </button>
                   <div className="flex shrink-0 items-center gap-1">
-                    {activeAssignmentForNode ? (
+                    {goalForNode ? (
+                      <button
+                        type="button"
+                        data-graph-ui
+                        title={`Goal: ${goalForNode.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setGoalsOpen(true);
+                        }}
+                        className="max-w-20 truncate rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-[2px] text-[9.5px] font-medium leading-none text-violet-300"
+                      >
+                        {goalForNode.title}
+                      </button>
+                    ) : activeAssignmentForNode ? (
                       <span
                         title={`Active manager assignment (${activeAssignmentForNode.id})`}
                         className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-[2px] text-[9.5px] font-medium leading-none text-emerald-300"
@@ -5113,6 +5131,7 @@ export function NodeGraphPage() {
             </span>
           </div>
 
+          <GoalsButton />
           <SystemsButton />
           {/* Mobile: Fit | Auto-layout | Undo | Redo | Prune | Refresh */}
           <div className="flex items-center gap-0.5 sm:hidden">

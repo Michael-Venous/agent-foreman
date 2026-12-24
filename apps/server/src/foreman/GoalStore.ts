@@ -1,0 +1,487 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/** draft: being planned. active: approved by the owner. review: checked and waiting for the owner. */
+export type GoalStatus = "draft" | "active" | "paused" | "review" | "done";
+/** waiting: not started. preparing: saving notes or compacting first. gate: finished, owner decides. */
+export type GoalTaskStatus =
+  | "waiting"
+  | "preparing"
+  | "working"
+  | "gate"
+  | "stuck"
+  | "done"
+  | "cancelled";
+/** auto keeps the conversation for the same goal and clears it for a new one. */
+export type GoalTaskContext = "auto" | "keep" | "compact" | "clear";
+export type GoalItemKind = "question" | "look" | "idea" | "extra" | "finding";
+
+export interface GoalCriterion {
+  readonly text: string;
+  readonly met: boolean;
+  readonly evidence: string | null;
+}
+
+export interface Goal {
+  readonly id: string;
+  readonly managerId: string | null;
+  readonly title: string;
+  readonly result: string;
+  readonly doneWhen: readonly GoalCriterion[];
+  readonly boundaries: string;
+  readonly approach: string;
+  readonly check: boolean;
+  readonly rank: number;
+  readonly status: GoalStatus;
+  readonly approval: string | null;
+  readonly checkFailures: number;
+  readonly summary: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly finishedAt: number | null;
+}
+
+export interface GoalTask {
+  readonly id: string;
+  readonly goalId: string;
+  readonly kind: "work" | "check";
+  readonly title: string;
+  readonly brief: string;
+  readonly threadId: string | null;
+  readonly temporary: boolean;
+  readonly under: string | null;
+  readonly context: GoalTaskContext;
+  readonly after: readonly string[];
+  readonly ownerGate: boolean;
+  readonly model: { readonly instanceId: string; readonly model: string } | null;
+  readonly status: GoalTaskStatus;
+  /** Why it has not started or moved, shown on the board. */
+  readonly wait: string | null;
+  /** What the owner, checker or manager wants changed; sent when the task starts again. */
+  readonly note: string | null;
+  readonly prepRunId: string | null;
+  readonly nudges: number;
+  /** The worker waits on a long job until then, so silence is expected. */
+  readonly holdUntil: number | null;
+  readonly round: number;
+  readonly summary: string | null;
+  readonly files: readonly string[];
+  readonly startedAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface GoalItem {
+  readonly id: string;
+  readonly goalId: string;
+  readonly taskId: string | null;
+  readonly kind: GoalItemKind;
+  readonly text: string;
+  readonly files: readonly string[];
+  /** A question for the manager, so it never shows as waiting for the owner. */
+  readonly forManager: boolean;
+  readonly status: "open" | "closed";
+  readonly answer: string | null;
+  readonly createdAt: number;
+}
+
+export interface GoalWake {
+  readonly id: number;
+  readonly managerId: string;
+  readonly text: string;
+  readonly createdAt: number;
+}
+
+export interface GoalView extends Goal {
+  readonly tasks: readonly GoalTask[];
+  readonly items: readonly GoalItem[];
+}
+
+const id = (prefix: string) => `${prefix}${randomBytes(4).toString("hex")}`;
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+const nullable = (value: unknown) => (typeof value === "string" ? value : null);
+const parse = <T>(value: unknown, fallback: T): T => {
+  try {
+    return typeof value === "string" ? (JSON.parse(value) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+type Row = Record<string, unknown>;
+
+const toGoal = (r: Row): Goal => ({
+  id: text(r.id),
+  managerId: nullable(r.manager_id),
+  title: text(r.title),
+  result: text(r.result),
+  doneWhen: parse<GoalCriterion[]>(r.done_when, []),
+  boundaries: text(r.boundaries),
+  approach: text(r.approach),
+  check: r.needs_check === 1,
+  rank: Number(r.rank),
+  status: r.status as GoalStatus,
+  approval: nullable(r.approval),
+  checkFailures: Number(r.check_failures),
+  summary: nullable(r.summary),
+  createdAt: Number(r.created_at),
+  updatedAt: Number(r.updated_at),
+  finishedAt: r.finished_at === null ? null : Number(r.finished_at),
+});
+
+const toTask = (r: Row): GoalTask => ({
+  id: text(r.id),
+  goalId: text(r.goal_id),
+  kind: r.kind as GoalTask["kind"],
+  title: text(r.title),
+  brief: text(r.brief),
+  threadId: nullable(r.thread_id),
+  temporary: r.temporary === 1,
+  under: nullable(r.under_id),
+  context: r.context as GoalTaskContext,
+  after: parse<string[]>(r.after_json, []),
+  ownerGate: r.owner_gate === 1,
+  model: parse<GoalTask["model"]>(r.model_json, null),
+  status: r.status as GoalTaskStatus,
+  wait: nullable(r.wait),
+  note: nullable(r.note),
+  prepRunId: nullable(r.prep_run_id),
+  nudges: Number(r.nudges),
+  holdUntil: r.hold_until === null ? null : Number(r.hold_until),
+  round: Number(r.round),
+  summary: nullable(r.summary),
+  files: parse<string[]>(r.files_json, []),
+  startedAt: r.started_at === null ? null : Number(r.started_at),
+  createdAt: Number(r.created_at),
+  updatedAt: Number(r.updated_at),
+});
+
+const toItem = (r: Row): GoalItem => ({
+  id: text(r.id),
+  goalId: text(r.goal_id),
+  taskId: nullable(r.task_id),
+  kind: r.kind as GoalItemKind,
+  text: text(r.text),
+  files: parse<string[]>(r.files_json, []),
+  forManager: r.for_manager === 1,
+  status: r.status as GoalItem["status"],
+  answer: nullable(r.answer),
+  createdAt: Number(r.created_at),
+});
+
+export type GoalPatch = Partial<
+  Omit<Goal, "id" | "createdAt" | "updatedAt" | "doneWhen"> & {
+    doneWhen: readonly GoalCriterion[];
+  }
+>;
+export type GoalTaskPatch = Partial<Omit<GoalTask, "id" | "goalId" | "createdAt" | "updatedAt">>;
+
+const GOAL_COLUMNS: Record<keyof GoalPatch, readonly [string, (v: never) => unknown]> = {
+  managerId: ["manager_id", (v) => v],
+  title: ["title", (v) => v],
+  result: ["result", (v) => v],
+  doneWhen: ["done_when", (v) => JSON.stringify(v)],
+  boundaries: ["boundaries", (v) => v],
+  approach: ["approach", (v) => v],
+  check: ["needs_check", (v) => (v ? 1 : 0)],
+  rank: ["rank", (v) => v],
+  status: ["status", (v) => v],
+  approval: ["approval", (v) => v],
+  checkFailures: ["check_failures", (v) => v],
+  summary: ["summary", (v) => v],
+  finishedAt: ["finished_at", (v) => v],
+};
+
+const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => unknown]> = {
+  kind: ["kind", (v) => v],
+  title: ["title", (v) => v],
+  brief: ["brief", (v) => v],
+  threadId: ["thread_id", (v) => v],
+  temporary: ["temporary", (v) => (v ? 1 : 0)],
+  under: ["under_id", (v) => v],
+  context: ["context", (v) => v],
+  after: ["after_json", (v) => JSON.stringify(v)],
+  ownerGate: ["owner_gate", (v) => (v ? 1 : 0)],
+  model: ["model_json", (v) => (v === null ? null : JSON.stringify(v))],
+  status: ["status", (v) => v],
+  wait: ["wait", (v) => v],
+  note: ["note", (v) => v],
+  prepRunId: ["prep_run_id", (v) => v],
+  nudges: ["nudges", (v) => v],
+  holdUntil: ["hold_until", (v) => v],
+  round: ["round", (v) => v],
+  summary: ["summary", (v) => v],
+  files: ["files_json", (v) => JSON.stringify(v)],
+  startedAt: ["started_at", (v) => v],
+};
+
+export class GoalStore {
+  private readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS goals (
+        id TEXT PRIMARY KEY, manager_id TEXT, title TEXT NOT NULL, result TEXT NOT NULL,
+        done_when TEXT NOT NULL DEFAULT '[]', boundaries TEXT NOT NULL DEFAULT '',
+        approach TEXT NOT NULL DEFAULT '', needs_check INTEGER NOT NULL DEFAULT 1,
+        rank REAL NOT NULL, status TEXT NOT NULL DEFAULT 'draft', approval TEXT,
+        check_failures INTEGER NOT NULL DEFAULT 0, summary TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS goal_tasks (
+        id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL DEFAULT 'work', title TEXT NOT NULL, brief TEXT NOT NULL,
+        thread_id TEXT, temporary INTEGER NOT NULL DEFAULT 0, under_id TEXT,
+        context TEXT NOT NULL DEFAULT 'auto', after_json TEXT NOT NULL DEFAULT '[]',
+        owner_gate INTEGER NOT NULL DEFAULT 0, model_json TEXT,
+        status TEXT NOT NULL DEFAULT 'waiting', wait TEXT, note TEXT, prep_run_id TEXT,
+        nudges INTEGER NOT NULL DEFAULT 0, hold_until INTEGER, round INTEGER NOT NULL DEFAULT 0, summary TEXT,
+        files_json TEXT NOT NULL DEFAULT '[]', started_at INTEGER,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goal_tasks_goal ON goal_tasks (goal_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_goal_tasks_thread ON goal_tasks (thread_id, status);
+      CREATE TABLE IF NOT EXISTS goal_items (
+        id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+        task_id TEXT, kind TEXT NOT NULL, text TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '[]',
+        for_manager INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', answer TEXT, created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goal_items_goal ON goal_items (goal_id, created_at);
+      CREATE TABLE IF NOT EXISTS goal_wakes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, manager_id TEXT NOT NULL, text TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS goal_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
+  }
+
+  getMeta(key: string): string | null {
+    const row = this.db.prepare("SELECT value FROM goal_meta WHERE key = ?").get(key) as
+      | Row
+      | undefined;
+    return row ? text(row.value) : null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO goal_meta (key, value) VALUES (?, ?)").run(key, value);
+  }
+
+  getGoal(goalId: string): Goal | null {
+    const row = this.db.prepare("SELECT * FROM goals WHERE id = ?").get(goalId) as Row | undefined;
+    return row ? toGoal(row) : null;
+  }
+
+  getTask(taskId: string): GoalTask | null {
+    const row = this.db.prepare("SELECT * FROM goal_tasks WHERE id = ?").get(taskId) as
+      | Row
+      | undefined;
+    return row ? toTask(row) : null;
+  }
+
+  getItem(itemId: string): GoalItem | null {
+    const row = this.db.prepare("SELECT * FROM goal_items WHERE id = ?").get(itemId) as
+      | Row
+      | undefined;
+    return row ? toItem(row) : null;
+  }
+
+  /** Open goals by rank, then the most recently finished. */
+  listGoals(options?: { readonly finished?: number }): readonly GoalView[] {
+    const open = this.db
+      .prepare("SELECT * FROM goals WHERE status != 'done' ORDER BY rank, created_at")
+      .all() as Row[];
+    const done = this.db
+      .prepare("SELECT * FROM goals WHERE status = 'done' ORDER BY finished_at DESC LIMIT ?")
+      .all(options?.finished ?? 20) as Row[];
+    return [...open, ...done].map((row) => this.view(toGoal(row)));
+  }
+
+  view(goal: Goal): GoalView {
+    return { ...goal, tasks: this.listTasks(goal.id), items: this.listItems(goal.id) };
+  }
+
+  listTasks(goalId: string): readonly GoalTask[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM goal_tasks WHERE goal_id = ? ORDER BY created_at, rowid")
+        .all(goalId) as Row[]
+    ).map(toTask);
+  }
+
+  listItems(goalId: string): readonly GoalItem[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM goal_items WHERE goal_id = ? ORDER BY created_at, rowid")
+        .all(goalId) as Row[]
+    ).map(toItem);
+  }
+
+  /** The task a session is working on, or the one it finished last in a goal still open. */
+  taskForThread(threadId: string): GoalTask | null {
+    const row = this.db
+      .prepare(
+        `SELECT t.* FROM goal_tasks t JOIN goals g ON g.id = t.goal_id
+         WHERE t.thread_id = ? AND t.started_at IS NOT NULL
+           AND t.status != 'cancelled' AND g.status != 'done'
+         ORDER BY t.status IN ('working', 'stuck') DESC, t.started_at DESC, t.rowid DESC LIMIT 1`,
+      )
+      .get(threadId) as Row | undefined;
+    return row ? toTask(row) : null;
+  }
+
+  lastGoalOfThread(threadId: string): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT goal_id FROM goal_tasks WHERE thread_id = ? AND started_at IS NOT NULL
+         ORDER BY started_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(threadId) as Row | undefined;
+    return row ? text(row.goal_id) : null;
+  }
+
+  createGoal(input: GoalPatch & { readonly title: string; readonly result: string }): Goal {
+    const now = Date.now();
+    const goalId = id("g-");
+    const last = this.db.prepare("SELECT MAX(rank) AS rank FROM goals").get() as Row;
+    this.db
+      .prepare(
+        `INSERT INTO goals (id, title, result, rank, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(goalId, input.title, input.result, Number(last.rank ?? 0) + 1, now, now);
+    this.updateGoal(goalId, input);
+    return this.getGoal(goalId)!;
+  }
+
+  createTask(goalId: string, input: GoalTaskPatch & { readonly title: string }): GoalTask {
+    const now = Date.now();
+    const taskId = id("t-");
+    this.db
+      .prepare(
+        `INSERT INTO goal_tasks (id, goal_id, title, brief, created_at, updated_at)
+         VALUES (?, ?, ?, '', ?, ?)`,
+      )
+      .run(taskId, goalId, input.title, now, now);
+    this.updateTask(taskId, input);
+    return this.getTask(taskId)!;
+  }
+
+  updateGoal(goalId: string, patch: GoalPatch): void {
+    this.patch("goals", goalId, patch, GOAL_COLUMNS);
+  }
+
+  updateTask(taskId: string, patch: GoalTaskPatch): void {
+    this.patch("goal_tasks", taskId, patch, TASK_COLUMNS);
+  }
+
+  private patch(
+    table: "goals" | "goal_tasks",
+    rowId: string,
+    patch: object,
+    columns: Record<string, readonly [string, (v: never) => unknown]>,
+  ): void {
+    const entries = Object.entries(patch).filter(([k, v]) => k in columns && v !== undefined);
+    if (entries.length === 0) return;
+    const sets = entries.map(([k]) => `${columns[k]![0]} = ?`);
+    const values = entries.map(([k, v]) => columns[k]![1](v as never)) as (
+      | string
+      | number
+      | null
+    )[];
+    this.db
+      .prepare(`UPDATE ${table} SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`)
+      .run(...values, Date.now(), rowId);
+  }
+
+  deleteGoal(goalId: string): void {
+    this.db.prepare("DELETE FROM goals WHERE id = ?").run(goalId);
+  }
+
+  deleteTask(taskId: string): void {
+    this.db.prepare("DELETE FROM goal_tasks WHERE id = ?").run(taskId);
+  }
+
+  addItem(input: {
+    readonly goalId: string;
+    readonly taskId: string | null;
+    readonly kind: GoalItemKind;
+    readonly text: string;
+    readonly files?: readonly string[];
+    readonly forManager?: boolean;
+    readonly status?: GoalItem["status"];
+  }): GoalItem {
+    const itemId = id("i-");
+    this.db
+      .prepare(
+        `INSERT INTO goal_items (id, goal_id, task_id, kind, text, files_json, for_manager, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        itemId,
+        input.goalId,
+        input.taskId,
+        input.kind,
+        input.text,
+        JSON.stringify(input.files ?? []),
+        input.forManager ? 1 : 0,
+        input.status ?? "open",
+        Date.now(),
+      );
+    return this.getItem(itemId)!;
+  }
+
+  closeItem(itemId: string, answer: string | null): void {
+    this.db
+      .prepare("UPDATE goal_items SET status = 'closed', answer = ? WHERE id = ?")
+      .run(answer, itemId);
+  }
+
+  addWake(managerId: string, message: string): void {
+    this.db
+      .prepare("INSERT INTO goal_wakes (manager_id, text, created_at) VALUES (?, ?, ?)")
+      .run(managerId, message, Date.now());
+  }
+
+  listWakes(): readonly GoalWake[] {
+    return (this.db.prepare("SELECT * FROM goal_wakes ORDER BY id").all() as Row[]).map((r) => ({
+      id: Number(r.id),
+      managerId: text(r.manager_id),
+      text: text(r.text),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  clearWakes(ids: readonly number[]): void {
+    const stmt = this.db.prepare("DELETE FROM goal_wakes WHERE id = ?");
+    for (const wakeId of ids) stmt.run(wakeId);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+const stores = new Map<string, GoalStore>();
+
+export function getGoalStoreForStateDir(stateDir: string): GoalStore {
+  const path = join(stateDir, "foreman-goals.sqlite");
+  let store = stores.get(path);
+  if (!store) {
+    store = new GoalStore(path);
+    stores.set(path, store);
+  }
+  return store;
+}
+
+/** The server opens one store. MCP handlers reach it here, as they do the node graph's. */
+export function getPrimaryGoalStore(): GoalStore | null {
+  for (const store of stores.values()) return store;
+  return null;
+}

@@ -72,7 +72,7 @@ function isSafeNativeId(id: string | null | undefined): id is string {
   return SAFE_NATIVE_ID_RE.test(id);
 }
 
-function normalizeDriver(raw: string | null | undefined): string {
+export function normalizeDriver(raw: string | null | undefined): string {
   const s = (raw ?? "").toLowerCase();
   if (s.includes("antigravity") || s.includes("agy") || s.includes("gemini")) return "antigravity";
   if (s.includes("claude")) return "claudeAgent";
@@ -81,17 +81,17 @@ function normalizeDriver(raw: string | null | undefined): string {
   return raw ?? "unknown";
 }
 
-function extractNativeIdFromProviderThread(
+export function extractNativeIdFromProviderThread(
   providerThreadId: string,
   payloadJson: string | null,
 ): string | null {
   if (payloadJson) {
     try {
       const p = JSON.parse(payloadJson) as {
-        nativeThreadRef?: { id?: string } | null;
-        providerSessionId?: string | null;
+        nativeThreadRef?: { id?: string; nativeId?: string } | null;
       };
-      if (isSafeNativeId(p.nativeThreadRef?.id)) return p.nativeThreadRef!.id;
+      const id = p.nativeThreadRef?.nativeId ?? p.nativeThreadRef?.id;
+      if (isSafeNativeId(id)) return id;
     } catch {
       // Ignore malformed JSON.
     }
@@ -105,7 +105,7 @@ function extractNativeIdFromProviderThread(
   return null;
 }
 
-function extractNativeIdFromCursor(cursorJson: string | null): string | null {
+export function extractNativeIdFromCursor(cursorJson: string | null): string | null {
   if (!cursorJson) return null;
   try {
     const parsed = JSON.parse(cursorJson) as Record<string, unknown>;
@@ -119,7 +119,7 @@ function extractNativeIdFromCursor(cursorJson: string | null): string | null {
   return null;
 }
 
-function collectNativeSessionsForThreads(
+export function collectNativeSessionsForThreads(
   stateDb: DatabaseSync,
   store: T3NodeGraphStore,
   threadIds: readonly string[],
@@ -197,7 +197,7 @@ function collectNativeSessionsForThreads(
   return result;
 }
 
-function getActiveRunThreadIds(stateDb: DatabaseSync): Set<string> {
+export function getActiveRunThreadIds(stateDb: DatabaseSync): Set<string> {
   const active = new Set<string>();
   try {
     const rows = stateDb
@@ -865,7 +865,7 @@ function walkMatchingFiles(
   return found;
 }
 
-function cleanupNativeProviderSession(
+export function cleanupNativeProviderSession(
   stateDir: string,
   ref: NativeSessionRef,
 ): { readonly filesDeleted: number; readonly dbRowsDeleted: number; readonly error?: string } {

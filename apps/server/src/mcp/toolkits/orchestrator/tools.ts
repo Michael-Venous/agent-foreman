@@ -46,6 +46,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { goalActionFields } from "../../../foreman/GoalService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -558,6 +559,71 @@ const ResourcesTool = Tool.make("t3_resources", {
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const GoalsTool = Tool.make("goals", {
+  description:
+    "The owner's goal board. `board` reads it. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omit it for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for. `ownerGate` holds later tasks until the owner approves this one. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId.",
+  parameters: Schema.Struct({
+    action: Schema.Literals([
+      "board",
+      "save_goal",
+      "save_task",
+      "approve",
+      "pause",
+      "resume",
+      "accept",
+      "finish",
+      "redo",
+      "answer",
+      "remove",
+    ]),
+    ...goalActionFields,
+  }),
+  success: Schema.Struct({ result: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Plan and run goals")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GoalReportTool = Tool.make("goal_report", {
+  description:
+    "Report on your goal task. `done`: finished and tested. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
+  parameters: Schema.Struct({
+    state: Schema.Literals([
+      "done",
+      "question",
+      "look",
+      "idea",
+      "changed",
+      "waiting",
+      "pass",
+      "fail",
+    ]),
+    text: TrimmedNonEmptyString,
+    files: Schema.optional(Schema.Array(Schema.String)).annotate({
+      description: "Absolute paths of results, stills or videos.",
+    }),
+    evidence: Schema.optional(
+      Schema.Array(Schema.Struct({ item: Schema.Finite, text: Schema.String })),
+    ).annotate({ description: "Proof per numbered done-when line." }),
+    extras: Schema.optional(Schema.Array(Schema.String)).annotate({
+      description: "Small improvements you also made.",
+    }),
+    ask: Schema.optional(Schema.Literals(["owner", "manager"])),
+    minutes: Schema.optional(Schema.Finite),
+  }),
+  success: Schema.Struct({ result: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Report on a goal task")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const OrchestratorToolkit = Toolkit.make(
   BriefTool,
   ResourcesTool,
@@ -584,4 +650,6 @@ export const OrchestratorToolkit = Toolkit.make(
   EnvironmentUnlinkTool,
   ThreadHandoffTool,
   T3NodeGraphTool,
+  GoalsTool,
+  GoalReportTool,
 );

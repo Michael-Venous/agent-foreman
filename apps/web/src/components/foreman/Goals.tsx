@@ -1,0 +1,993 @@
+import { useNavigate } from "@tanstack/react-router";
+import {
+  ArrowUpIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CircleDashedIcon,
+  CircleIcon,
+  ExternalLinkIcon,
+  LoaderIcon,
+  PlusIcon,
+  TargetIcon,
+  XIcon,
+} from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+
+import { cn } from "~/lib/utils";
+import { useVisibleThreadShells } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+
+import ChatMarkdown from "../ChatMarkdown";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
+import {
+  goalAction,
+  setGoalsOpen,
+  useGoals,
+  type CleanupResult,
+  type Goal,
+  type GoalBoard,
+  type GoalItem,
+  type GoalTask,
+} from "./goalsStore";
+import {
+  goalNow,
+  goalProgress,
+  goalSections,
+  goalStatus,
+  liveTasks,
+  ownerNeeds,
+  type GoalTone,
+} from "./goalStatus";
+import { requestJson } from "./nodeGraphApi";
+import { openThreadInOwnerWindow } from "./nodesPopoutBridge";
+
+const TONES: Record<GoalTone, { readonly text: string; readonly dot: string }> = {
+  attention: { text: "text-amber-500", dot: "bg-amber-500" },
+  problem: { text: "text-orange-500", dot: "bg-orange-500" },
+  working: { text: "text-violet-500", dot: "bg-violet-500 motion-safe:animate-pulse" },
+  waiting: { text: "text-muted-foreground", dot: "bg-muted-foreground/50" },
+  draft: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
+  done: { text: "text-emerald-500", dot: "bg-emerald-500" },
+};
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Runs a change, keeps its button busy meanwhile and shows why it failed. */
+function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+      return true;
+    } catch (cause) {
+      setError(message(cause));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, run, act: (body: Record<string, unknown>) => run(() => goalAction(body)) };
+}
+
+const Failure = ({ text }: { text: string | null }) =>
+  text ? (
+    <p role="alert" className="text-xs text-destructive">
+      {text}
+    </p>
+  ) : null;
+
+function useSessions() {
+  const shells = useVisibleThreadShells();
+  const environmentId = usePrimaryEnvironmentId();
+  const navigate = useNavigate();
+  return {
+    sessions: shells.filter((s) => s.environmentId === environmentId && s.archivedAt === null),
+    title: (id: string) => shells.find((s) => s.id === id)?.title ?? "Session",
+    open: (threadId: string) => {
+      if (!environmentId || openThreadInOwnerWindow(environmentId, threadId)) return;
+      if (window.innerWidth < 1024) setGoalsOpen(false);
+      void navigate({ to: "/$environmentId/$threadId", params: { environmentId, threadId } });
+    },
+  };
+}
+
+export function GoalsButton({ className }: { className?: string }) {
+  const { open, board } = useGoals();
+  const needs = (board?.goals ?? []).reduce((sum, goal) => sum + ownerNeeds(goal).length, 0);
+  const label = needs > 0 ? `Goals, ${needs} need you` : "Goals";
+  return (
+    <button
+      type="button"
+      aria-pressed={open}
+      aria-label={label}
+      title={label}
+      onClick={() => setGoalsOpen(!open)}
+      className={cn(
+        "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:text-xs [-webkit-app-region:no-drag]",
+        open
+          ? "border-primary/40 bg-primary/15 text-foreground"
+          : "border-border/70 bg-background/80 text-foreground/90 hover:bg-accent hover:text-foreground",
+        className,
+      )}
+    >
+      <TargetIcon className="size-3.5 shrink-0" />
+      <span className="hidden lg:inline">Goals</span>
+      {needs > 0 ? (
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-500">
+          {needs}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="space-y-1">
+      <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+      {children}
+    </div>
+  );
+}
+
+function SessionLink({ threadId, children }: { threadId: string; children?: ReactNode }) {
+  const { title, open } = useSessions();
+  return (
+    <button
+      type="button"
+      onClick={() => open(threadId)}
+      title={`Open ${title(threadId)}`}
+      className="inline-flex max-w-full min-w-0 items-center gap-1 text-left text-xs text-primary hover:underline"
+    >
+      <span className="truncate">{children ?? title(threadId)}</span>
+      <ExternalLinkIcon className="size-3 shrink-0" />
+    </button>
+  );
+}
+
+const MEDIA = /\.(png|jpe?g|webp|gif|avif|mp4|webm|mov)$/i;
+
+/** Stills and videos show in place; other files open from a link. */
+function Files({ files }: { files: readonly string[] }) {
+  const environmentId = usePrimaryEnvironmentId();
+  if (files.length === 0 || !environmentId) return null;
+  const text = files
+    .map((path) => `${MEDIA.test(path) ? "!" : ""}[${path.split("/").at(-1)}](<${path}>)`)
+    .join("\n\n");
+  return <ChatMarkdown text={text} cwd={undefined} environmentId={environmentId} className="text-xs" />;
+}
+
+/** Text plus a button, used for answers and change requests. */
+function Reply(props: {
+  readonly placeholder: string;
+  readonly send: string;
+  readonly onSend: (text: string) => Promise<boolean>;
+  readonly onCancel?: () => void;
+  readonly busy: boolean;
+}) {
+  const [text, setText] = useState("");
+  const submit = async () => {
+    if (text.trim() && (await props.onSend(text.trim()))) setText("");
+  };
+  return (
+    <div className="space-y-1.5">
+      <Textarea
+        size="sm"
+        rows={2}
+        value={text}
+        aria-label={props.placeholder}
+        placeholder={props.placeholder}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void submit();
+        }}
+      />
+      <div className="flex gap-1.5">
+        <Button size="xs" disabled={props.busy || !text.trim()} onClick={() => void submit()}>
+          {props.send}
+        </Button>
+        {props.onCancel ? (
+          <Button size="xs" variant="ghost" onClick={props.onCancel}>
+            Cancel
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function Needs({ goal }: { goal: Goal }) {
+  const { busy, error, act } = useAction();
+  const [changing, setChanging] = useState<string | null>(null);
+  const needs = ownerNeeds(goal);
+  if (needs.length === 0) return null;
+  return (
+    <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5">
+      {needs.map((need) => {
+        const task = need.task ? { taskId: need.task.id } : {};
+        return (
+          <div key={need.key} className="space-y-2">
+            <p className="text-sm whitespace-pre-wrap">{need.text}</p>
+            <Files files={need.item?.files ?? need.task?.files ?? lastFiles(goal)} />
+            {need.kind === "question" ? (
+              <Reply
+                placeholder="Your answer"
+                send="Answer"
+                busy={busy}
+                onSend={(text) => act({ action: "answer", itemId: need.item!.id, text })}
+              />
+            ) : need.kind === "session" ? (
+              <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
+            ) : changing === need.key ? (
+              <Reply
+                placeholder="What should change?"
+                send="Send back"
+                busy={busy}
+                onCancel={() => setChanging(null)}
+                onSend={async (text) => {
+                  const sent = await act({ action: "redo", goalId: goal.id, ...task, text });
+                  if (sent) setChanging(null);
+                  return sent;
+                }}
+              />
+            ) : (
+              <div className="flex gap-1.5">
+                <Button
+                  size="xs"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(
+                      need.kind === "gate"
+                        ? { action: "accept", ...task }
+                        : { action: "finish", goalId: goal.id },
+                    )
+                  }
+                >
+                  <CheckIcon />
+                  Approve
+                </Button>
+                <Button size="xs" variant="outline" onClick={() => setChanging(need.key)}>
+                  Ask for changes
+                </Button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      <Failure text={error} />
+    </div>
+  );
+}
+
+const lastFiles = (goal: Goal) =>
+  liveTasks(goal).findLast((t) => t.kind === "work" && t.files.length > 0)?.files ?? [];
+
+function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
+  const { busy, error, act } = useAction();
+  const working = task.status === "working" || task.status === "preparing";
+  return (
+    <li className="flex items-start gap-2">
+      {task.status === "done" ? (
+        <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Done" />
+      ) : working ? (
+        <LoaderIcon
+          className="mt-0.5 size-3.5 shrink-0 text-violet-500 motion-safe:animate-spin motion-safe:[animation-duration:3s]"
+          aria-label="Working"
+        />
+      ) : task.status === "stuck" || task.status === "gate" ? (
+        <CircleIcon
+          className="mt-0.5 size-3.5 shrink-0 fill-current text-amber-500"
+          aria-label={task.status === "gate" ? "Needs your OK" : "Stuck"}
+        />
+      ) : (
+        <CircleDashedIcon
+          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+          aria-label="Waiting"
+        />
+      )}
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="text-sm leading-tight">{task.title}</div>
+        {task.wait ? <div className="text-xs text-muted-foreground">{task.wait}</div> : null}
+        {task.status === "done" && task.summary ? (
+          <p className="line-clamp-3 text-xs text-muted-foreground" title={task.summary}>
+            {task.summary}
+          </p>
+        ) : null}
+        {task.threadId ? (
+          <SessionLink threadId={task.threadId} />
+        ) : (
+          <div className="text-xs text-muted-foreground">New session</div>
+        )}
+        <Failure text={error} />
+      </div>
+      {task.status === "waiting" && goal.status !== "done" ? (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          disabled={busy}
+          aria-label={`Remove ${task.title}`}
+          title="Remove"
+          onClick={() => void act({ action: "remove", taskId: task.id })}
+        >
+          <XIcon />
+        </Button>
+      ) : null}
+    </li>
+  );
+}
+
+const SELECT =
+  "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function AddTask({ goal, goals, onDone }: { goal: Goal; goals: readonly Goal[]; onDone: () => void }) {
+  const { busy, error, act } = useAction();
+  const { sessions } = useSessions();
+  const [title, setTitle] = useState("");
+  const [sessionId, setSession] = useState("");
+  const [after, setAfter] = useState("");
+  const [ownerGate, setGate] = useState(false);
+  return (
+    <form
+      className="space-y-1.5 rounded-lg border border-border p-2"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const saved = await act({
+          action: "save_task",
+          goalId: goal.id,
+          title,
+          brief: "",
+          ownerGate,
+          ...(sessionId ? { sessionId } : {}),
+          after: after ? [after] : [],
+        });
+        if (saved) onDone();
+      }}
+    >
+      <Input
+        size="sm"
+        autoFocus
+        value={title}
+        aria-label="Task"
+        placeholder="What should get done?"
+        onChange={(event) => setTitle(event.target.value)}
+      />
+      <select
+        className={SELECT}
+        value={sessionId}
+        aria-label="Session"
+        onChange={(event) => setSession(event.target.value)}
+      >
+        <option value="">New session</option>
+        {sessions.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.title}
+          </option>
+        ))}
+      </select>
+      <select
+        className={SELECT}
+        value={after}
+        aria-label="Start"
+        onChange={(event) => setAfter(event.target.value)}
+      >
+        <option value="">Start when the session is free</option>
+        {goals.flatMap((g) => [
+          ...(g.id === goal.id || g.status === "done"
+            ? []
+            : [
+                <option key={g.id} value={g.id}>
+                  After goal: {g.title}
+                </option>,
+              ]),
+          ...liveTasks(g)
+            .filter((t) => t.kind === "work" && t.status !== "done")
+            .map((t) => (
+              <option key={t.id} value={t.id}>
+                After: {t.title}
+              </option>
+            )),
+        ])}
+      </select>
+      <label className="flex items-center gap-2 text-xs">
+        <input
+          type="checkbox"
+          checked={ownerGate}
+          onChange={(event) => setGate(event.target.checked)}
+        />
+        Show me before the next task starts
+      </label>
+      <div className="flex gap-1.5">
+        <Button size="xs" type="submit" disabled={busy || !title.trim()}>
+          Add
+        </Button>
+        <Button size="xs" type="button" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+      <Failure text={error} />
+    </form>
+  );
+}
+
+function GoalForm({ goal, onDone }: { goal: Goal | null; onDone: () => void }) {
+  const { busy, error, act } = useAction();
+  const [draft, setDraft] = useState({
+    title: goal?.title ?? "",
+    result: goal?.result ?? "",
+    doneWhen: goal?.doneWhen.map((c) => c.text).join("\n") ?? "",
+    boundaries: goal?.boundaries ?? "",
+    approach: goal?.approach ?? "",
+  });
+  const [check, setCheck] = useState(goal?.check ?? true);
+  const area = (
+    key: Exclude<keyof typeof draft, "title">,
+    label: string,
+    placeholder: string,
+    rows = 2,
+  ) => (
+    <Field label={label}>
+      <Textarea
+        size="sm"
+        rows={rows}
+        aria-label={label}
+        placeholder={placeholder}
+        value={draft[key]}
+        onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+      />
+    </Field>
+  );
+  return (
+    <form
+      className="space-y-2.5"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const saved = await act({
+          action: "save_goal",
+          ...(goal ? { goalId: goal.id } : {}),
+          ...draft,
+          doneWhen: draft.doneWhen.split("\n"),
+          check,
+        });
+        if (saved) onDone();
+      }}
+    >
+      <Field label="Name">
+        <Input
+          size="sm"
+          autoFocus
+          aria-label="Name"
+          value={draft.title}
+          onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+        />
+      </Field>
+      {area("result", "Result", "What is true when this is finished?")}
+      {area("doneWhen", "Done when", "One check per line", 3)}
+      {area("boundaries", "Boundaries", "What must not happen or change")}
+      {area("approach", "Suggested approach (optional)", "Ideas the session may use or ignore")}
+      <label className="flex items-center gap-2 text-xs">
+        <input type="checkbox" checked={check} onChange={(e) => setCheck(e.target.checked)} />
+        Have a fresh session check the result first
+      </label>
+      <div className="flex gap-1.5">
+        <Button
+          size="xs"
+          type="submit"
+          disabled={busy || !draft.title.trim() || !draft.result.trim()}
+        >
+          Save
+        </Button>
+        <Button size="xs" type="button" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+      <Failure text={error} />
+    </form>
+  );
+}
+
+function Extras({ goal }: { goal: Goal }) {
+  const { busy, error, act } = useAction();
+  const [replying, setReplying] = useState<string | null>(null);
+  const open = (kind: GoalItem["kind"]) =>
+    goal.items.filter((i) => i.kind === kind && i.status === "open");
+  const extras = open("extra");
+  const offers = [...open("look"), ...open("idea")];
+  return (
+    <>
+      {offers.map((item) => (
+        <div key={item.id} className="space-y-1.5 rounded-lg border border-border p-2">
+          <div className="text-[11px] font-medium text-muted-foreground">
+            {item.kind === "look" ? "Early look" : "Idea"}
+          </div>
+          <p className="text-sm whitespace-pre-wrap">{item.text}</p>
+          <Files files={item.files} />
+          {replying === item.id ? (
+            <Reply
+              placeholder={item.kind === "look" ? "Your feedback" : "What should happen with it?"}
+              send="Send"
+              busy={busy}
+              onCancel={() => setReplying(null)}
+              onSend={(text) => act({ action: "answer", itemId: item.id, text })}
+            />
+          ) : (
+            <div className="flex gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void act({
+                    action: "answer",
+                    itemId: item.id,
+                    text: item.kind === "look" ? "Looks good, go on." : "Yes, do it.",
+                  })
+                }
+              >
+                {item.kind === "look" ? "Looks good" : "Do it"}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setReplying(item.id)}>
+                Reply
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void act({ action: "answer", itemId: item.id })}
+              >
+                Dismiss
+              </Button>
+            </div>
+          )}
+        </div>
+      ))}
+      <Failure text={error} />
+      {extras.length > 0 ? (
+        <Field label="Also improved">
+          <ul className="list-disc space-y-0.5 pl-4 text-xs">
+            {extras.map((item) => (
+              <li key={item.id}>{item.text}</li>
+            ))}
+          </ul>
+        </Field>
+      ) : null}
+    </>
+  );
+}
+
+function GoalDetails({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
+  const { busy, error, act } = useAction();
+  const [mode, setMode] = useState<"view" | "edit" | "task" | "remove">("view");
+  if (mode === "edit") return <GoalForm goal={goal} onDone={() => setMode("view")} />;
+  const open = goal.status !== "done";
+  const tasks = liveTasks(goal);
+  const peers = goals.filter((g) => g.status === goal.status).toSorted((a, b) => a.rank - b.rank);
+  const index = peers.findIndex((g) => g.id === goal.id);
+  const above = peers[index - 1];
+  return (
+    <div className="space-y-3">
+      <Needs goal={goal} />
+      <Field label="Result">
+        <p className="text-sm whitespace-pre-wrap">{goal.result}</p>
+      </Field>
+      {goal.doneWhen.length > 0 ? (
+        <Field label="Done when">
+          <ul className="space-y-1">
+            {goal.doneWhen.map((line) => (
+              <li key={line.text} className="flex items-start gap-2 text-sm">
+                {line.met ? (
+                  <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Met" />
+                ) : (
+                  <CircleIcon
+                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                    aria-label="Not checked yet"
+                  />
+                )}
+                <span className="min-w-0">
+                  {line.text}
+                  {line.evidence ? (
+                    <span className="block text-xs text-muted-foreground">{line.evidence}</span>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Field>
+      ) : null}
+      {goal.boundaries ? (
+        <Field label="Boundaries">
+          <p className="text-sm whitespace-pre-wrap">{goal.boundaries}</p>
+        </Field>
+      ) : null}
+      {goal.approach ? (
+        <Field label="Suggested">
+          <p className="text-sm whitespace-pre-wrap">{goal.approach}</p>
+        </Field>
+      ) : null}
+      {tasks.length > 0 ? (
+        <Field label="Tasks and sessions">
+          <ul className="space-y-2">
+            {tasks.map((task) => (
+              <TaskRow key={task.id} goal={goal} task={task} />
+            ))}
+          </ul>
+        </Field>
+      ) : null}
+      {mode === "task" ? (
+        <AddTask goal={goal} goals={goals} onDone={() => setMode("view")} />
+      ) : null}
+      <Extras goal={goal} />
+      {mode === "remove" ? (
+        <div className="space-y-1.5 rounded-lg border border-destructive/40 p-2 text-sm">
+          <p>Remove this goal? Its sessions stay. Work under way is not stopped.</p>
+          <div className="flex gap-1.5">
+            <Button
+              size="xs"
+              variant="destructive"
+              disabled={busy}
+              onClick={() => void act({ action: "remove", goalId: goal.id })}
+            >
+              Remove
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setMode("view")}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {goal.status === "draft" ? (
+            <Button
+              size="xs"
+              disabled={busy}
+              onClick={() => void act({ action: "approve", goalId: goal.id })}
+            >
+              Start
+            </Button>
+          ) : null}
+          {goal.status === "active" || goal.status === "paused" ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              title="Work under way finishes; nothing new starts"
+              onClick={() =>
+                void act({
+                  action: goal.status === "active" ? "pause" : "resume",
+                  goalId: goal.id,
+                })
+              }
+            >
+              {goal.status === "active" ? "Pause" : "Resume"}
+            </Button>
+          ) : null}
+          {open ? (
+            <>
+              <Button size="xs" variant="outline" onClick={() => setMode("edit")}>
+                Edit
+              </Button>
+              <Button size="xs" variant="outline" onClick={() => setMode("task")}>
+                Add task
+              </Button>
+            </>
+          ) : null}
+          {open && above ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              title="Runs before the goal above it when both could start"
+              onClick={() =>
+                void act({
+                  action: "save_goal",
+                  goalId: goal.id,
+                  rank: (above.rank + (peers[index - 2]?.rank ?? above.rank - 2)) / 2,
+                })
+              }
+            >
+              <ArrowUpIcon />
+              Move up
+            </Button>
+          ) : null}
+          <Button size="xs" variant="ghost" onClick={() => setMode("remove")}>
+            Remove
+          </Button>
+        </div>
+      )}
+      <Failure text={error} />
+    </div>
+  );
+}
+
+function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
+  const { tone, label } = goalStatus(goal);
+  const [open, setOpen] = useState(tone === "attention");
+  const { done, total } = goalProgress(goal);
+  return (
+    <article className="rounded-xl border border-border bg-card text-card-foreground">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-start gap-2 rounded-xl p-3 text-left hover:bg-accent/40"
+      >
+        <ChevronRightIcon
+          className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+        />
+        <span className="min-w-0 flex-1 space-y-1">
+          <span className="flex items-start justify-between gap-2">
+            <span className="text-sm leading-tight font-medium">{goal.title}</span>
+            <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", TONES[tone].text)}>
+              <span className={cn("size-2 rounded-full", TONES[tone].dot)} />
+              {label}
+            </span>
+          </span>
+          {open ? null : (
+            <span className="line-clamp-2 text-xs text-muted-foreground">{goalNow(goal)}</span>
+          )}
+          {total > 0 && goal.status !== "done" ? (
+            <span className="flex items-center gap-2">
+              <span className="flex h-1 flex-1 gap-0.5" aria-hidden>
+                {Array.from({ length: total }, (_, i) => (
+                  <span
+                    key={i}
+                    className={cn("flex-1 rounded-full", i < done ? "bg-emerald-500" : "bg-muted")}
+                  />
+                ))}
+              </span>
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                {done} of {total} done
+              </span>
+            </span>
+          ) : null}
+        </span>
+      </button>
+      {open ? (
+        <div className="border-t border-border p-3">
+          <GoalDetails goal={goal} goals={goals} />
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+interface Candidate {
+  readonly id: string;
+  readonly kind: "subagent" | "conversation";
+  readonly title: string;
+  readonly parent: string | null;
+  readonly lastActiveAt: string;
+  readonly bytes: number;
+}
+const size = (bytes: number) =>
+  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+const cleaned = (result: CleanupResult) =>
+  `${result.subagents} finished subagents and ${result.conversations} old conversations deleted, ${size(result.bytes)} freed`;
+
+function Cleanup({ board }: { board: GoalBoard }) {
+  const { busy, error, run } = useAction();
+  const [list, setList] = useState<readonly Candidate[] | null>(null);
+  const { last, approved } = board.cleanup;
+  return (
+    <section className="space-y-2 rounded-xl border border-border p-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium">Old session cleanup</span>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={busy}
+          onClick={() =>
+            void run(async () =>
+              setList(
+                list
+                  ? null
+                  : (await requestJson<{ candidates: Candidate[] }>("/api/foreman/cleanup"))
+                      .candidates,
+              ),
+            )
+          }
+        >
+          {list ? "Hide list" : "Review list"}
+        </Button>
+      </div>
+      <p className="text-muted-foreground">
+        {last
+          ? `${new Date(last.at).toLocaleDateString()}: ${cleaned(last)}.`
+          : "Subagents finished for 7 days and conversations cleared 14 days ago."}{" "}
+        {approved ? "Runs daily." : "Off until you approve the first list."}
+      </p>
+      {list ? (
+        list.length === 0 ? (
+          <p>Nothing to delete.</p>
+        ) : (
+          <>
+            <ul className="max-h-64 divide-y divide-border overflow-y-auto rounded-lg border border-border">
+              {list.map((c) => (
+                <li key={c.id} className="flex justify-between gap-2 px-2 py-1">
+                  <span className="min-w-0 truncate" title={c.title}>
+                    {c.title}
+                    <span className="text-muted-foreground">
+                      {c.kind === "conversation"
+                        ? " · cleared conversation"
+                        : c.parent
+                          ? ` · under ${c.parent}`
+                          : ""}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-muted-foreground tabular-nums">
+                    {new Date(c.lastActiveAt).toLocaleDateString()}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <Button
+              size="xs"
+              variant="destructive"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await requestJson("/api/foreman/cleanup", {
+                    method: "POST",
+                    body: JSON.stringify({ ids: list.map((c) => c.id) }),
+                  });
+                  setList(null);
+                })
+              }
+            >
+              {busy ? "Deleting…" : `Delete ${list.length} (${size(list.reduce((n, c) => n + c.bytes, 0))})`}
+              {approved || busy ? "" : " and repeat daily"}
+            </Button>
+          </>
+        )
+      ) : null}
+      <Failure text={error} />
+    </section>
+  );
+}
+
+function BoardSettings({ board }: { board: GoalBoard }) {
+  const { error, act } = useAction();
+  const { sessions } = useSessions();
+  return (
+    <details className="rounded-xl border border-border p-3 text-xs">
+      <summary className="cursor-pointer text-sm font-medium">Settings</summary>
+      <div className="mt-2 space-y-2">
+        <Field label="Manager session">
+          <select
+            className={SELECT}
+            aria-label="Manager session"
+            value={board.managerId ?? ""}
+            onChange={(e) => void act({ action: "manager", sessionId: e.target.value })}
+          >
+            <option value="" disabled>
+              Choose a session
+            </option>
+            {sessions.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.title}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Tasks running at once">
+          <select
+            className={SELECT}
+            aria-label="Tasks running at once"
+            value={board.limit}
+            onChange={(e) => void act({ action: "limit", rank: Number(e.target.value) })}
+          >
+            {Array.from({ length: 20 }, (_, i) => (
+              <option key={i} value={i + 1}>
+                {i + 1}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Failure text={error} />
+      </div>
+    </details>
+  );
+}
+
+export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
+  const { open, board, error } = useGoals();
+  const start = useAction();
+  const [adding, setAdding] = useState(false);
+  if (!open) return null;
+  const goals = board?.goals ?? [];
+  const drafts = goals.filter((g) => g.status === "draft");
+  const panel = (
+    <aside
+      aria-label="Goals"
+      data-graph-ui
+      data-goals-drawer
+      className={cn(
+        "flex h-dvh flex-col border-l border-border bg-background text-foreground [-webkit-app-region:no-drag]",
+        overGraph
+          ? "fixed inset-y-0 right-0 z-[210] w-full shadow-2xl sm:w-[26rem]"
+          : "w-[26rem] shrink-0 max-lg:fixed max-lg:inset-0 max-lg:z-[60] max-lg:w-full",
+      )}
+    >
+      <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border px-3 max-lg:pt-safe wco:pr-(--workspace-native-controls-inset)">
+        <TargetIcon className="size-4" />
+        <h2 className="flex-1 text-sm font-semibold">Goals</h2>
+        {board?.managerId ? <SessionLink threadId={board.managerId}>Manager</SessionLink> : null}
+        <Button size="xs" variant="outline" onClick={() => setAdding(true)}>
+          <PlusIcon />
+          New
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Close goals"
+          onClick={() => setGoalsOpen(false)}
+        >
+          <XIcon />
+        </Button>
+      </header>
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 pb-safe">
+        <Failure text={error} />
+        {adding ? (
+          <div className="rounded-xl border border-border p-3">
+            <GoalForm goal={null} onDone={() => setAdding(false)} />
+          </div>
+        ) : null}
+        {board && goals.length === 0 && !adding ? (
+          <p className="px-1 text-sm text-muted-foreground">
+            No goals yet. Tell the manager what you want done, or add one here.
+          </p>
+        ) : null}
+        {goalSections(goals).map((section) => {
+          const cards = section.goals.map((goal) => (
+            <GoalCard key={goal.id} goal={goal} goals={goals} />
+          ));
+          return section.name === "Done" ? (
+            <details key={section.name} className="space-y-2">
+              <summary className="cursor-pointer px-1 text-xs font-medium text-muted-foreground">
+                Done · {section.goals.length}
+              </summary>
+              <div className="mt-2 space-y-2">{cards}</div>
+            </details>
+          ) : (
+            <section key={section.name} className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  {section.name} · {section.goals.length}
+                </h3>
+                {section.name === "Drafts" && drafts.length > 1 ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={start.busy}
+                    onClick={() =>
+                      void start.run(async () => {
+                        for (const goal of drafts)
+                          await goalAction({ action: "approve", goalId: goal.id });
+                      })
+                    }
+                  >
+                    Start all
+                  </Button>
+                ) : null}
+              </div>
+              {cards}
+            </section>
+          );
+        })}
+        <Failure text={start.error} />
+        {board ? (
+          <div className="space-y-2">
+            <Cleanup board={board} />
+            <BoardSettings board={board} />
+          </div>
+        ) : null}
+      </div>
+    </aside>
+  );
+  return overGraph ? createPortal(panel, document.body) : panel;
+}

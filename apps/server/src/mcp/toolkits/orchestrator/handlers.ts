@@ -22,6 +22,8 @@ import {
   type NodeGraphAssignment,
   type NodeGraphSnapshot,
 } from "../../../foreman/NodeGraphStore.ts";
+import { applyReport } from "../../../foreman/GoalEngine.ts";
+import { describeGoals, getPrimaryGoals, goalAction } from "../../../foreman/GoalService.ts";
 import { buildNodeGraphTeamStatus } from "../../../foreman/NodeGraphTeamContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -34,7 +36,51 @@ const groupsHidden = Effect.map(
 );
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
 
+const goalsFailure = (error: unknown) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: error instanceof Error ? error.message : String(error),
+  });
+const goalsCaller = Effect.fnUntraced(function* (tool: string) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const caller = yield* McpInvocationContext.requireThreadScope(scope, tool);
+  const goals = getPrimaryGoals();
+  if (!goals) return yield* goalsFailure("The goal board is not running.");
+  return { goals, threadId: String(caller.thread.threadId) };
+});
+
 const handlers = {
+  goals: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { goals, threadId } = yield* goalsCaller("goals");
+      const { action } = input;
+      if (action === "board")
+        return {
+          result: describeGoals(
+            input.goalId
+              ? goals.store.listGoals().filter((g) => g.id === input.goalId)
+              : goals.store.listGoals({ finished: 5 }),
+          ),
+        };
+      const goal = yield* goalAction(
+        goals,
+        { ...input, action },
+        { kind: "session", threadId },
+      ).pipe(Effect.mapError(goalsFailure));
+      return { result: goal ? describeGoals([goals.store.view(goal)]) : "Done." };
+    }),
+  ),
+  goal_report: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { goals, threadId } = yield* goalsCaller("goal_report");
+      const result = yield* Effect.try({
+        try: () => applyReport(goals.store, threadId, input),
+        catch: goalsFailure,
+      });
+      yield* goals.kick;
+      return { result };
+    }),
+  ),
   update_brief: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

@@ -1,0 +1,179 @@
+import { useSyncExternalStore } from "react";
+
+import { requestJson } from "./nodeGraphApi";
+
+export type GoalStatus = "draft" | "active" | "paused" | "review" | "done";
+export type GoalTaskStatus =
+  | "waiting"
+  | "preparing"
+  | "working"
+  | "gate"
+  | "stuck"
+  | "done"
+  | "cancelled";
+
+export interface GoalTask {
+  readonly id: string;
+  readonly kind: "work" | "check";
+  readonly title: string;
+  readonly brief: string;
+  readonly threadId: string | null;
+  readonly temporary: boolean;
+  readonly after: readonly string[];
+  readonly ownerGate: boolean;
+  readonly status: GoalTaskStatus;
+  readonly wait: string | null;
+  readonly summary: string | null;
+  readonly files: readonly string[];
+  readonly startedAt: number | null;
+}
+
+export interface GoalItem {
+  readonly id: string;
+  readonly taskId: string | null;
+  readonly kind: "question" | "look" | "idea" | "extra" | "finding";
+  readonly text: string;
+  readonly files: readonly string[];
+  readonly forManager: boolean;
+  readonly status: "open" | "closed";
+  readonly answer: string | null;
+  readonly createdAt: number;
+}
+
+export interface Goal {
+  readonly id: string;
+  readonly title: string;
+  readonly result: string;
+  readonly doneWhen: ReadonlyArray<{
+    readonly text: string;
+    readonly met: boolean;
+    readonly evidence: string | null;
+  }>;
+  readonly boundaries: string;
+  readonly approach: string;
+  readonly check: boolean;
+  readonly rank: number;
+  readonly status: GoalStatus;
+  readonly summary: string | null;
+  readonly finishedAt: number | null;
+  readonly tasks: readonly GoalTask[];
+  readonly items: readonly GoalItem[];
+}
+
+export interface CleanupResult {
+  readonly subagents: number;
+  readonly conversations: number;
+  readonly bytes: number;
+}
+
+export interface GoalBoard {
+  readonly goals: readonly Goal[];
+  readonly managerId: string | null;
+  readonly limit: number;
+  readonly cleanup: {
+    readonly approved: boolean;
+    readonly last: (CleanupResult & { readonly at: number }) | null;
+  };
+}
+
+interface State {
+  readonly open: boolean;
+  readonly board: GoalBoard | null;
+  readonly error: string | null;
+}
+
+const OPEN_KEY = "t3:goals-open";
+const readOpen = () => {
+  try {
+    return localStorage.getItem(OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
+let state: State = { open: typeof window !== "undefined" && readOpen(), board: null, error: null };
+const listeners = new Set<() => void>();
+let timer: number | undefined;
+let raw = "";
+
+const set = (patch: Partial<State>) => {
+  state = { ...state, ...patch };
+  for (const listener of listeners) listener();
+};
+/** An unchanged board keeps its identity, so an open board does not redraw on every read. */
+const receive = (board: GoalBoard) => {
+  const next = JSON.stringify(board);
+  if (next === raw && state.error === null) return;
+  raw = next;
+  set({ board, error: null });
+};
+
+export async function refreshGoals() {
+  try {
+    receive(await requestJson<GoalBoard>("/api/foreman/goals"));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message !== state.error) set({ error: message });
+  }
+}
+
+function schedule() {
+  window.clearTimeout(timer);
+  timer = window.setTimeout(
+    async () => {
+      if (!document.hidden) await refreshGoals();
+      if (listeners.size > 0) schedule();
+    },
+    state.open ? 4_000 : 20_000,
+  );
+}
+
+const onVisible = () => {
+  if (!document.hidden) void refreshGoals();
+};
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (listeners.size === 1) {
+    void refreshGoals();
+    schedule();
+    document.addEventListener("visibilitychange", onVisible);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    }
+  };
+}
+
+export const useGoals = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => state,
+    () => state,
+  );
+
+export function setGoalsOpen(open: boolean) {
+  try {
+    localStorage.setItem(OPEN_KEY, open ? "1" : "0");
+  } catch {
+    // The board still opens; it just won't be remembered.
+  }
+  set({ open });
+  if (open) {
+    void refreshGoals();
+    schedule();
+  }
+}
+
+/** Sends one change and shows the board it returns. Throws with the server's reason. */
+export async function goalAction(body: Readonly<Record<string, unknown>>) {
+  receive(
+    await requestJson<GoalBoard>("/api/foreman/goals", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  );
+}
