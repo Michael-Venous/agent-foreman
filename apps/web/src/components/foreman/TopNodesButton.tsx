@@ -64,7 +64,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
             : "Pin window so Node Graph won't change this session"
         }
         className={cn(
-          "inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:text-xs [-webkit-app-region:no-drag]",
+          "max-sm:hidden inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors sm:h-8 sm:text-xs [-webkit-app-region:no-drag]",
           windowPinned
             ? "border-primary/50 bg-primary/15 text-primary hover:bg-primary/20"
             : "border-border/70 bg-background/80 text-muted-foreground hover:bg-accent hover:text-foreground",
