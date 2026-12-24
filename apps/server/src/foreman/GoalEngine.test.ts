@@ -763,6 +763,7 @@ describe("hardware", () => {
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const chance = (p: number) => random() < p;
     const some = () => goalDevices.filter(() => chance(0.35));
+    const inTurn = { idle: false, busy: "In a turn" };
     const waking = { ...idle, idle: false, busy: "Working" };
     for (let round = 0; round < Number(process.env.SIM_ROUNDS ?? 10); round++) {
       sessions = new Map([["manager", waking]]);
@@ -803,6 +804,13 @@ describe("hardware", () => {
             use(device, null);
           }
         for (const t of views().flatMap((g) => g.tasks)) {
+          // Now and then a session is still in a turn when its next task, or a redo, is due.
+          if (t.status === "waiting" && t.threadId !== null) {
+            const session = sessions.get(t.threadId)!;
+            if (session.idle && chance(0.1)) sessions.set(t.threadId, { ...session, ...inTurn });
+            else if (!session.idle && session.busy === inTurn.busy && chance(0.2)) end(t.threadId);
+            continue;
+          }
           if (t.status === "preparing") {
             if (!sessions.get(t.threadId!)!.idle) end(t.threadId!);
             continue;
@@ -860,6 +868,22 @@ describe("hardware", () => {
       for (const d of goalDevices) use(d, null);
     }
   }, 120_000);
+
+  it("keeps the device of a task that only waits for its own session's turn", async () => {
+    const build = task(goal("Build"), "build", { threadId: "a", devices: ["3080"] });
+    const film = task(goal("Film"), "film", { threadId: "b", devices: ["3080", "7600"] });
+    const last = task(goal("Last"), "last", { threadId: "c", devices: ["3080"] });
+    sessions.set("a", { ...idle, idle: false, busy: "Working" });
+    await tick();
+    expect([has(build.id), has(film.id), has(last.id)]).toEqual([["3080"], ["7600"], []]);
+    expect([status(build.id), wait(build.id)]).toEqual(["waiting", "Working"]);
+    end("a");
+    await tick();
+    expect(status(build.id)).toBe("working");
+    done("a");
+    await tick();
+    expect(has(last.id)).toEqual(["3080"]);
+  });
 
   it("wakes the manager once about a device that nobody uses and a waiting task could", async () => {
     sessions.set("manager", { ...idle, idle: false, busy: "Working" });

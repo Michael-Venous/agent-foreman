@@ -842,7 +842,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (sent) store.updateTask(task.id, { told: access });
     }
 
-    const ready: Array<{ view: GoalView; task: GoalTask; session: SessionState | null }> = [];
+    const ready: Array<{
+      view: GoalView;
+      task: GoalTask;
+      session: SessionState | null;
+      /** Set while its session still finishes a turn. It keeps its place, and its device. */
+      turn?: string;
+    }> = [];
     const busy = new Set(
       views.flatMap((v) => v.tasks).flatMap((t) => (STARTED.has(t.status) ? [t.threadId] : [])),
     );
@@ -857,7 +863,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         else {
           const session = yield* runtime.session(task.threadId);
           if (!session.exists) block(task, view, "its session was deleted or archived");
-          else if (!session.idle) setWait(task, session.busy ?? "Session is busy");
+          else if (!session.idle)
+            ready.push({ view, task, session, turn: session.busy ?? "Session is busy" });
           else ready.push({ view, task, session });
         }
         if (task.has.length > 0 && ready.at(-1)?.task.id !== task.id)
@@ -867,7 +874,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const urgency = (t: GoalTask) => (plan.borrowers.has(t.id) ? 0 : t.kind === "check" ? 1 : 2);
     ready.sort((a, b) => urgency(a.task) - urgency(b.task));
 
-    for (const [index, { view, task: { id }, session }] of ready.entries()) {
+    for (const [index, { view, task: { id }, session, turn }] of ready.entries()) {
       let task = store.getTask(id)!;
       if (task.threadId !== null && busy.has(task.threadId)) {
         setWait(task, "Next for its session");
@@ -876,6 +883,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       }
       const later = ready.slice(index + 1).map((r) => r.task);
       const has = pick(plan, task, later);
+      if (turn !== undefined) {
+        // Often the turn already does this work, after a redo for example.
+        setWait(task, turn);
+        task = give(plan, task, has ?? keep(plan, task));
+        for (const device of task.has) plan.kept.set(device, { task, whole: false });
+        busy.add(task.threadId);
+        continue;
+      }
       if (has === null) {
         setWait(task, waitText(plan, task, nameFor(task)));
         task = give(plan, task, keep(plan, task));
