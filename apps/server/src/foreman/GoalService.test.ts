@@ -231,6 +231,29 @@ describe("goal actions", () => {
     expect(store.getTask(taskId)!.held).toBeNull();
   });
 
+  it("lets one task at a time share a device, and names the one that does", async () => {
+    const goalId = only().id;
+    const share = (title: string, devices: readonly "3080"[] | readonly ["3090"], more = {}) =>
+      act({ action: "save_task", goalId, title, devices, shared: true, ...more }, manager);
+    await share("Stills", ["3080"]);
+    const stills = only().tasks[0]!;
+    await expect(share("Tests", ["3080"])).rejects.toThrow(
+      `“Stills” (${stills.id}) already shares the 3080`,
+    );
+    expect(only().tasks).toHaveLength(1);
+    await share("Elsewhere", ["3090"]);
+    const elsewhere = only().tasks[1]!.id;
+    await expect(
+      act({ action: "save_task", taskId: elsewhere, devices: ["3080"] }, manager),
+    ).rejects.toThrow("already shares");
+    await share("Afterwards", ["3080"], { after: [stills.id] });
+    // Its own plan can still change, and it makes room when it is done.
+    await act({ action: "save_task", taskId: stills.id, brief: "short ones", shared: true });
+    store.updateTask(stills.id, { status: "done" });
+    store.deleteTask(only().tasks[2]!.id);
+    await share("Tests", ["3080"]);
+  });
+
   it("changes only the hardware and brief of a task that started", async () => {
     await act({ action: "save_task", goalId: only().id, title: "one", sessionId: "s" });
     const taskId = only().tasks[0]!.id;

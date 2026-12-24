@@ -383,6 +383,32 @@ function waitsBehind(store: GoalStore, task: GoalTask) {
   return task.allDevices || taken.length === task.devices.length ? taken : [];
 }
 
+/** Other unfinished tasks that share one of these devices and could run at the same time. */
+function sharersOf(
+  store: GoalStore,
+  task: GoalTask | null,
+  goalId: string,
+  after: readonly string[],
+  devices: readonly GoalDevice[],
+) {
+  const refs = [...after, ...(store.getGoal(goalId)?.after ?? [])];
+  const own = new Set([goalId, ...(task ? [task.id] : [])]);
+  const inTurn = (other: GoalTask) =>
+    refs.includes(other.id) ||
+    refs.includes(other.goalId) ||
+    waitsOn(store, refs, new Set([other.id, other.goalId])) ||
+    waitsOn(store, [other.id], own);
+  return store
+    .listGoals({ finished: 0 })
+    .flatMap((v) => v.tasks)
+    .flatMap((other) => {
+      const device = devices.find((d) => other.devices?.includes(d));
+      return !other.shared || !device || other.id === task?.id || FINISHED.has(other.status) || inTurn(other)
+        ? []
+        : [{ device, other }];
+    });
+}
+
 /** Every change the board, the manager or another session makes. Returns what it touched. */
 export const goalAction = Effect.fn("foreman.goalAction")(function* (
   goals: Goals,
@@ -489,6 +515,18 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       };
       if ((plan.allDevices || plan.shared) && !plan.devices?.length)
         return yield* refuse("Name the devices too.");
+      // Each sharer adds its jobs to the owner's queue, so a device has one at most.
+      if (plan.shared && (input.shared || input.devices))
+        for (const { device, other } of sharersOf(
+          store,
+          task,
+          target.id,
+          input.after ?? task?.after ?? [],
+          plan.devices!,
+        ))
+          return yield* refuse(
+            `“${other.title}” (${other.id}) already shares the ${deviceName(device)}, and a device takes one sharer. Let this wait for it with after, give it another device, or take shared off that one first.`,
+          );
       // It would hold its own devices while waiting for more, and so could two tasks for each other.
       if (task && STARTED.has(task.status) && task.has.length > 0 && plan.allDevices && !plan.shared)
         for (const { device, owner } of takenFrom(store, task, plan.devices!))
