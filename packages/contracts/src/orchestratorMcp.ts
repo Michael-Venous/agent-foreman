@@ -214,7 +214,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   }),
   batchId: Schema.optional(TrimmedNonEmptyString).annotate({
     description:
-      "Optional wait-for-all batch group id. Tasks sharing the same batchId hold normal completion wakes until every sibling in the batch finishes, then deliver one combined report. Failures and questions still escalate immediately.",
+      "Optional wait-for-all batch id. Tasks sharing the same batchId hold normal completion wakes until every sibling in the batch finishes, then deliver one combined report. Failures and questions still escalate immediately.",
   }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   runtimeMode: Schema.optional(
