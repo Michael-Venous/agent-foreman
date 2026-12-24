@@ -14,6 +14,8 @@ import {
   pick,
   satisfied,
   waitText,
+  waitsForDevice,
+  wants,
   type GoalDevice,
   type HardwareState,
   type Notice,
@@ -77,6 +79,8 @@ const WAKE_DELAY_MS = 60_000;
 const RESTART_MS = 3 * 60_000;
 const FRESH_MANAGER_MS = 6 * 3_600_000;
 const NOTICE_KEPT_MS = 7 * 86_400_000;
+/** Long enough for a device that changes hands anyway. */
+const PAUSED_MS = 10 * 60_000;
 export const STARTED = new Set<GoalTask["status"]>(["preparing", "working"]);
 export const FINISHED = new Set<GoalTask["status"]>(["done", "cancelled"]);
 
@@ -254,6 +258,14 @@ export function reopenTask(store: GoalStore, task: GoalTask, note: string): void
   });
 }
 
+const pausedKey = (taskId: string) => `paused:${taskId}`;
+
+/** The manager knows that this task's session waits for its device, so it isn't woken for it. */
+export function expectPause(store: GoalStore, taskId: string, now = Date.now()): void {
+  const notices = JSON.parse(store.getMeta("notices") ?? "{}") as Record<string, number>;
+  store.setMeta("notices", JSON.stringify({ ...notices, [pausedKey(taskId)]: now }));
+}
+
 /** A worker's or checker's report. Returns what the agent should know next. */
 export function applyReport(
   store: GoalStore,
@@ -278,13 +290,24 @@ export function applyReport(
         store.closeItem(item.id, null);
 
   switch (report.state) {
-    case "waiting":
+    case "waiting": {
+      const announced = report.text.slice(0, 200);
+      const lacks = waitsForDevice(task);
+      const timed = !lacks || report.minutes !== undefined;
       store.updateTask(task.id, {
-        holdUntil: now + Math.min(Math.max(report.minutes ?? 30, 1), 1440) * 60_000,
-        wait: report.text.slice(0, 200),
+        holdUntil: timed
+          ? now + Math.min(Math.max(report.minutes ?? 30, 1), 1440) * 60_000
+          : null,
+        announced,
+        wait: announced,
         nudges: 0,
       });
-      return "Recorded. You are messaged when the time is up; end your turn.";
+      const when = [
+        ...(lacks ? [`you can use the ${wants(task)}`] : []),
+        ...(timed ? ["the time is up"] : []),
+      ];
+      return `Recorded. You are messaged when ${when.join(" or ")}; end your turn.`;
+    }
     case "look":
       add("look");
       return "The owner can see it. Keep working.";
@@ -506,6 +529,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     });
   });
 
+  /** Sessions that stopped because they lack a device, with the end of their last turn. */
+  const paused = new Map<string, number>();
+
   const follow = Effect.fnUntraced(function* (goal: Goal, task: GoalTask) {
     const session = yield* runtime.session(task.threadId!);
     if (!session.exists) return block(task, goal, "its session was deleted or archived");
@@ -555,7 +581,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     // The owner stopped it, so nothing restarts it for them.
     if (session.latestRunStatus === "interrupted" || session.latestRunStatus === "cancelled")
       return setWait(task, "Stopped in its chat");
-    if (task.holdUntil !== null && runtime.now() < task.holdUntil) return;
+    const announced = task.holdUntil !== null && runtime.now() < task.holdUntil;
+    // It was told to end its turn until it has its device, so it owes no report.
+    if (
+      waitsForDevice(task) &&
+      (announced || (task.holdUntil === null && session.latestRunStatus === "completed"))
+    ) {
+      paused.set(task.id, session.latestRunCompletedAt ?? runtime.now());
+      // `schedule` says whose task has it, but leaves paused goals alone.
+      if (goal.status !== "active") setWait(task, `Waiting for the ${wants(task)}`);
+      return;
+    }
+    if (announced) return setWait(task, task.announced ?? task.wait);
     if (runtime.now() - (session.latestRunCompletedAt ?? 0) < QUIET_MS) return;
     if (task.nudges > 0) return block(task, goal, "it ended without reporting a result");
     const run = yield* attempt(
@@ -695,10 +732,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   }) => {
     const before = store.getMeta("notices") ?? "{}";
     const seen = Object.entries(JSON.parse(before) as Record<string, number>).filter(
-      // Low memory or disk stays known until it recovers; the rest names tasks that come and go.
+      // Low memory or disk, or a paused session, stays known until that is over; the rest names
+      // tasks that come and go.
       ([key, at]) =>
         !found.clear.includes(key) &&
-        (/^(memory|disk):/.test(key) || runtime.now() - at < NOTICE_KEPT_MS),
+        (/^(memory|disk|paused):/.test(key) || runtime.now() - at < NOTICE_KEPT_MS),
     );
     const known = new Map(seen);
     const manager = store.getMeta("manager");
@@ -861,8 +899,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (runs) {
         task = give(plan, task, pick(plan, task, later) ?? []);
         for (const device of task.has) plan.owners.set(device, task);
-        if (!satisfied(task)) lacking.push(task);
-        else if (loadsMain(task, task.has)) plan.heavy ??= task;
+        if (!satisfied(task)) {
+          if (paused.has(id)) setWait(task, waitText(plan, task, nameFor(task)));
+          lacking.push(store.getTask(id)!);
+        } else if (loadsMain(task, task.has)) plan.heavy ??= task;
         continue;
       }
       if (task.threadId !== null && busy.has(task.threadId)) {
@@ -906,7 +946,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const access = accessOf(task);
       if (task.status !== "working" || access.join() === task.told.join()) continue;
       const lost = task.told.some((d) => !access.includes(d));
-      if (!lost && !(satisfied(task) && clear(task))) continue;
+      if (!lost && !(satisfied(task) && clear(task))) {
+        if (satisfied(task) && paused.has(id))
+          setWait(task, `Waiting for a job still running on the ${deviceList(task.has, "and")}`);
+        continue;
+      }
       const sent = yield* runtime
         .send({
           threadId: task.threadId!,
@@ -918,13 +962,42 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           Effect.as(true),
           Effect.catch(() => Effect.succeed(false)),
         );
-      if (sent) store.updateTask(task.id, { told: access });
+      if (sent)
+        store.updateTask(task.id, {
+          told: access,
+          // What it waited for is here, so its silence counts again.
+          ...(lost ? {} : { holdUntil: null, nudges: 0 }),
+        });
     }
 
     const found = computerWatch(hardware);
     const idle = yield* idleNotice(plan, lacking);
-    report({ notices: [...(idle ? [idle] : []), ...found.notices], clear: found.clear });
+    const stopped = pauseNotices(lacking);
+    report({
+      notices: [...(idle ? [idle] : []), ...stopped.notices, ...found.notices],
+      clear: [...stopped.clear, ...found.clear],
+    });
   });
+
+  /** Sessions that do nothing until they get a device, unless the manager planned or knows it. */
+  const pauseNotices = (lacking: readonly GoalTask[]) => {
+    const known = Object.keys(JSON.parse(store.getMeta("notices") ?? "{}") as object);
+    const waits = new Set(lacking.map((t) => pausedKey(t.id)));
+    return {
+      notices: lacking.flatMap((task) => {
+        const since = paused.get(task.id);
+        if (since === undefined || runtime.now() - since < PAUSED_MS) return [];
+        if (known.some((key) => key.startsWith("idle:") && key.endsWith(`:${task.id}`))) return [];
+        return [
+          {
+            key: pausedKey(task.id),
+            text: `“${task.title}” (${task.id}) has stopped with nothing running. ${task.wait}. Give it another device, let it share one, or leave it: it continues by itself when it gets one.`,
+          },
+        ];
+      }),
+      clear: known.filter((key) => key.startsWith("paused:") && !waits.has(key)),
+    };
+  };
 
   /** One message for all devices that sit unused while a task that could start now needs them. */
   const idleNotice = Effect.fnUntraced(function* (plan: Plan, lacking: readonly GoalTask[]) {
@@ -988,6 +1061,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   });
 
   const tick = Effect.gen(function* () {
+    paused.clear();
     for (const view of store.listGoals({ finished: 0 })) {
       if (view.status === "review" && !needsOwner(view)) {
         // It passed and nothing in it is the owner's to decide, so nobody is asked or woken.

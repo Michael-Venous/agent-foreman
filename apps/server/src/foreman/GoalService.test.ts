@@ -265,6 +265,25 @@ describe("goal actions", () => {
     ).rejects.toThrow("Name the devices");
   });
 
+  it("tells the manager when a running task has to wait for another one's device", async () => {
+    const goalId = only().id;
+    await act({ action: "save_task", goalId, title: "one", sessionId: "s" });
+    await act({ action: "save_task", goalId, title: "two", sessionId: "worker" });
+    const [one, two] = only().tasks;
+    store.updateTask(one!.id, { status: "working", devices: [] });
+    store.updateTask(two!.id, { status: "working", devices: ["3090"], has: ["3090"] });
+    const move = async (devices: readonly ["3090", ..."mac"[]], shared = false) =>
+      describeChange(
+        store,
+        await act({ action: "save_task", taskId: one!.id, devices: [...devices], shared }),
+      );
+    expect(await move(["3090", "mac"])).not.toContain("waits for");
+    expect(await move(["3090"], true)).not.toContain("waits for");
+    expect(store.getMeta("notices")).toBeNull();
+    expect(await move(["3090"])).toContain("waits for the 3090, which belongs to “two”");
+    expect(store.getMeta("notices")).toContain(`paused:${one!.id}`);
+  });
+
   it("plans a task again with the devices that its session gave back early", async () => {
     const goalId = only().id;
     await act({ action: "save_task", goalId, title: "one", sessionId: "s", devices: ["mac"] });

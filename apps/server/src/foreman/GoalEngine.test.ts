@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
   applyReport,
+  expectPause,
   approveGoal,
   makeGoalEngine,
   type GoalRuntime,
@@ -301,6 +302,7 @@ describe("goal engine", () => {
     now += 30 * MINUTE;
     await tick();
     expect(sent).toHaveLength(1);
+    expect(store.getTask(t.id)!.wait).toBe("Rendering");
     store.updateTask(t.id, { holdUntil: null });
 
     sessions.set("a", { ...sessions.get("a")!, idle: false, busy: "Usage limit" });
@@ -830,7 +832,11 @@ describe("hardware", () => {
               jobs.set(d, { user: id, left: Math.floor(random() * 5) });
               use(d, id);
             }
-          if (lacks) continue;
+          if (lacks) {
+            // Told to end its turn meanwhile. The message about its device continues it.
+            if (!sessions.get(id)!.idle && chance(0.2)) end(id);
+            continue;
+          }
           const steps = left.get(t.id) ?? Math.floor(random() * 6);
           left.set(t.id, steps - 1);
           if (steps > 0) {
@@ -900,6 +906,79 @@ describe("hardware", () => {
     await tick();
     expect(has(film.id)).toEqual(["3080"]);
     expect(told("b").at(-1)).toContain("3080");
+  });
+
+  it("says what a session that stopped for its device waits for, and wakes the manager once", async () => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    task(goal("Build"), "build", { threadId: "a", devices: ["3080"] });
+    const film = task(goal("Film"), "film", { threadId: "b", devices: [] });
+    await tick();
+    use("3080", "a");
+    store.updateTask(film.id, { devices: ["3080"] });
+    await minutes(20);
+    expect(wait(film.id)).toBe("Working");
+    expect(applyReport(store, "b", { state: "waiting", text: "no card" }, now)).toContain("3080");
+    await tick();
+    expect(wait(film.id)).toBe("Working");
+    end("b");
+    await tick();
+    expect(wait(film.id)).toBe("Waiting for the 3080, after Build");
+    await minutes(8);
+    expect(wakes()).toEqual([]);
+    await minutes(300);
+    expect(wakes()).toEqual([expect.stringMatching(/“film”.*Waiting for the 3080, after Build/)]);
+    // It was told to stop, so nobody asks it for a report.
+    expect(told("b")).toHaveLength(1);
+    expect(status(film.id)).toBe("working");
+    done("a");
+    await tick();
+    expect([has(film.id), wait(film.id)]).toEqual([
+      ["3080"],
+      "Waiting for a job still running on the 3080",
+    ]);
+    use("3080", null);
+    await tick();
+    expect(told("b").at(-1)).toContain("the 3080 is yours alone");
+    await tick();
+    expect(wait(film.id)).toBe("Working");
+    // From here its silence counts again.
+    end("b");
+    await minutes(2);
+    expect(told("b").at(-1)).toContain("ended without a report");
+    // A later pause is a new one.
+    task(goal("Last"), "last", { threadId: "c", devices: ["mac"] });
+    await tick();
+    store.updateTask(film.id, { devices: ["mac"] });
+    await tick();
+    end("b");
+    await minutes(12);
+    expect(wakes().filter((w) => w.includes("has stopped"))).toHaveLength(2);
+  });
+
+  it("keeps an announced time while a device is missing, and a planned wait to itself", async () => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    task(goal("Build"), "build", { threadId: "a", devices: ["3080"] });
+    const film = task(goal("Film"), "film", { threadId: "b", devices: [] });
+    await tick();
+    use("3080", "a");
+    store.updateTask(film.id, { devices: ["3080"] });
+    expectPause(store, film.id, now);
+    await tick();
+    applyReport(store, "b", { state: "waiting", text: "a download", minutes: 60 }, now);
+    end("b");
+    await minutes(50);
+    expect(told("b")).toHaveLength(1);
+    await minutes(15);
+    expect(told("b")).toHaveLength(2);
+    end("b");
+    await minutes(60);
+    expect(told("b")).toHaveLength(2);
+    expect(wait(film.id)).toBe("Waiting for the 3080, after Build");
+    expect([status(film.id), wakes()]).toEqual(["working", []]);
+    // A turn that failed did not stop for the device.
+    end("b", "failed");
+    await minutes(3);
+    expect(status(film.id)).toBe("stuck");
   });
 
   it("wakes the manager once about a device that nobody uses and a waiting task could", async () => {

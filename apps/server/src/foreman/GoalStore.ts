@@ -97,6 +97,8 @@ export interface GoalTask {
   readonly nudges: number;
   /** The worker waits on a long job until then, so silence is expected. */
   readonly holdUntil: number | null;
+  /** What it said it waits on. `wait` shows its turn until that has ended. */
+  readonly announced: string | null;
   readonly round: number;
   readonly summary: string | null;
   readonly files: readonly string[];
@@ -195,6 +197,7 @@ const toTask = (r: Row): GoalTask => ({
   prepRunId: nullable(r.prep_run_id),
   nudges: Number(r.nudges),
   holdUntil: r.hold_until === null ? null : Number(r.hold_until),
+  announced: nullable(r.announced),
   round: Number(r.round),
   summary: nullable(r.summary),
   files: parse<string[]>(r.files_json, []),
@@ -268,6 +271,7 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
   prepRunId: ["prep_run_id", (v) => v],
   nudges: ["nudges", (v) => v],
   holdUntil: ["hold_until", (v) => v],
+  announced: ["announced", (v) => v],
   round: ["round", (v) => v],
   summary: ["summary", (v) => v],
   files: ["files_json", (v) => JSON.stringify(v)],
@@ -328,6 +332,7 @@ export class GoalStore {
     this.addColumn("goal_tasks", "all_devices", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("goal_tasks", "shared", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("goal_tasks", "told_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.addColumn("goal_tasks", "announced", "TEXT");
     this.addColumn("goals", "seen", "INTEGER NOT NULL DEFAULT 1");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))

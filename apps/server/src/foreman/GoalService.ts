@@ -24,6 +24,7 @@ import {
   FINISHED,
   STARTED,
   approveGoal,
+  expectPause,
   lastWorkTask,
   makeGoalEngine,
   openTasks,
@@ -375,6 +376,13 @@ function takenFrom(store: GoalStore, task: GoalTask, devices: readonly GoalDevic
   });
 }
 
+/** Who has the devices that a running task can't work without, if it has to wait for them. */
+function waitsBehind(store: GoalStore, task: GoalTask) {
+  if (!STARTED.has(task.status) || task.shared || !task.devices?.length) return [];
+  const taken = takenFrom(store, task, task.devices);
+  return task.allDevices || taken.length === task.devices.length ? taken : [];
+}
+
 /** Every change the board, the manager or another session makes. Returns what it touched. */
 export const goalAction = Effect.fn("foreman.goalAction")(function* (
   goals: Goals,
@@ -524,6 +532,9 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           : undefined,
       } as Parameters<GoalStore["updateTask"]>[1]);
       taskId = saved.id;
+      // The reply says who has it, so nobody is woken when its session stops for that.
+      if (input.devices && waitsBehind(store, store.getTask(saved.id)!).length > 0)
+        expectPause(store, saved.id);
       if (asked) store.setFix(asked.id, saved.id);
       if (target.status === "review") store.updateGoal(target.id, { status: "active" });
       break;
@@ -752,7 +763,12 @@ export function describeChange(store: GoalStore, change: Change, names: Names = 
       task.brief && !FINISHED.has(task.status)
         ? `\n  Brief, ${task.brief.length} characters: ${cut(task.brief.replace(/\s+/g, " "), 80)}`
         : ""
-    }`;
+    }${waitsBehind(store, task)
+      .map(
+        ({ device, owner }) =>
+          `\n  Its session waits for the ${deviceName(device)}, which belongs to “${owner.title}” (${owner.id}).`,
+      )
+      .join("")}`;
   if (!goal) return "Done.";
   return `${goal.id} [${goal.status}] ${goal.title} · rank ${goal.rank} · ${goal.doneWhen.length} done-when${
     goal.boundaries ? " · boundaries set" : ""

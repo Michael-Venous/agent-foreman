@@ -48,6 +48,11 @@ export function satisfied({ devices, allDevices, shared, has }: Needs): boolean 
 export const accessOf = ({ devices, shared, has }: Needs): readonly string[] =>
   shared ? (devices ?? []).map((d) => `shared ${d}`) : has;
 
+/** Whether its session can't go on until a device is its own and it has been told so. */
+export const waitsForDevice = (task: Needs & Pick<GoalTask, "told">) =>
+  (task.devices?.length ?? 0) > 0 &&
+  (!satisfied(task) || accessOf(task).join() !== task.told.join());
+
 /** Whether a heavy task takes the main PC's memory when it runs on `has`. */
 export const loadsMain = (task: Pick<GoalTask, "heavy" | "devices">, has: readonly GoalDevice[]) =>
   task.heavy &&
