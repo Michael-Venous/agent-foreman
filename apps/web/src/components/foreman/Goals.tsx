@@ -969,20 +969,6 @@ function BoardSettings({ board }: { board: GoalBoard }) {
             ))}
           </select>
         </Field>
-        <Field label="Tasks running at once">
-          <select
-            className={SELECT}
-            aria-label="Tasks running at once"
-            value={board.limit}
-            onChange={(e) => void act({ action: "limit", rank: Number(e.target.value) })}
-          >
-            {Array.from({ length: 20 }, (_, i) => (
-              <option key={i} value={i + 1}>
-                {i + 1}
-              </option>
-            ))}
-          </select>
-        </Field>
         <Failure text={error} />
       </div>
     </details>

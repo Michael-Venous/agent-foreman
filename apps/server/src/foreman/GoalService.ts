@@ -22,7 +22,6 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   approveGoal,
-  DEFAULT_LIMIT,
   lastWorkTask,
   makeGoalEngine,
   openTasks,
@@ -58,15 +57,21 @@ export function sessionState(
   frozen: boolean,
   now: number,
 ): SessionState {
-  const limitedUntil =
-    shell.lastErrorClass === "usage_limit" && shell.usageLimitResetAt
-      ? Date.parse(shell.usageLimitResetAt)
-      : 0;
+  // The recovery record outlives its limit, so it counts only for the run that failed on it.
+  const recovery = shell.limitRecovery;
+  const limited =
+    shell.status === "failed" &&
+    shell.lastErrorClass === "usage_limit" &&
+    !!shell.usageLimitResetAt &&
+    (Date.parse(shell.usageLimitResetAt) > now ||
+      (recovery?.autoResume === true &&
+        recovery.runId === shell.latestRunId &&
+        recovery.resetAt === shell.usageLimitResetAt));
   const busy = frozen
     ? "Session is frozen"
     : shell.pendingRuntimeRequest !== null
       ? "Waiting for your answer in its chat"
-      : shell.limitRecovery || limitedUntil > now
+      : limited
         ? "Usage limit, continues after the reset"
         : shell.activeRunId !== null || RUNNING.has(shell.status)
           ? "Working"
@@ -287,7 +292,6 @@ export const GoalActionInput = Schema.Struct({
     "accept",
     "answer",
     "remove",
-    "limit",
     "manager",
   ]),
   ...goalActionFields,
@@ -345,12 +349,6 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     case "manager": {
       if (!owner || !input.sessionId) return yield* refuse("Choose a session.");
       store.setMeta("manager", input.sessionId);
-      break;
-    }
-    case "limit": {
-      const limit = Math.round(input.rank ?? DEFAULT_LIMIT);
-      if (limit < 1 || limit > 20) return yield* refuse("Use a limit from 1 to 20.");
-      store.setMeta("limit", String(limit));
       break;
     }
     case "save_goal": {

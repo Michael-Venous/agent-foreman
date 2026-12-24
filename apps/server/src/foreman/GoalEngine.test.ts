@@ -371,8 +371,7 @@ describe("goal engine", () => {
     expect(placed.some(([id, under]) => id.startsWith("new-") && under === "a")).toBe(true);
   });
 
-  it("continues a blocked session when the work it needs is done, even with every slot used", async () => {
-    store.setMeta("limit", "1");
+  it("continues a blocked session when the work it needs is done", async () => {
     const g = goal();
     const blocked = task(g, "Final build", { threadId: "a" });
     await tick();
@@ -390,6 +389,16 @@ describe("goal engine", () => {
     await tick();
     expect(sent.filter((m) => m.threadId === "a").at(-1)!.text).toContain("Trails fixed in 2f1");
     expect(store.getItem(question.id)!.status).toBe("closed");
+  });
+
+  it("starts every ready task, however many already run", async () => {
+    const g = goal();
+    const tasks = Array.from({ length: 12 }, (_, i) => {
+      sessions.set(`s${i}`, idle);
+      return task(g, `job ${i}`, { threadId: `s${i}` });
+    });
+    await tick();
+    expect(tasks.map((t) => status(t.id))).toEqual(tasks.map(() => "working"));
   });
 
   it("tells the manager when the work a session needs is removed", async () => {

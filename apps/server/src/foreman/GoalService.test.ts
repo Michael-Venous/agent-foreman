@@ -10,6 +10,7 @@ import {
   goalAction,
   goalsReminder,
   matchSession,
+  sessionState,
   type GoalActionInput,
   type GoalActor,
   type Goals,
@@ -54,6 +55,47 @@ beforeEach(async () => {
 afterEach(() => {
   store.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("usage limits", () => {
+  const now = Date.parse("2026-12-24T10:00:00Z");
+  const past = "2026-12-23T15:40:00.000Z";
+  const future = "2026-12-24T12:00:00.000Z";
+  const busy = (shell: object) =>
+    sessionState(
+      {
+        deletedAt: null,
+        archivedAt: null,
+        pendingRuntimeRequest: null,
+        activeRunId: null,
+        latestRunId: "run-30",
+        ...shell,
+      } as unknown as Parameters<typeof sessionState>[0],
+      false,
+      now,
+    ).busy;
+  const failed = (resetAt: string) => ({
+    status: "failed",
+    lastErrorClass: "usage_limit",
+    usageLimitResetAt: resetAt,
+  });
+  const recovery = (runId: string, resetAt: string, autoResume = true) => ({
+    limitRecovery: { runId, resetAt, autoResume },
+  });
+
+  it("ignores the record an earlier limit left behind", () => {
+    expect(busy({ status: "completed", ...recovery("run-29", past) })).toBeNull();
+    expect(busy({ status: "completed", ...recovery("run-29", future) })).toBeNull();
+    expect(busy({ status: "running", ...recovery("run-29", past, false) })).toBe("Working");
+  });
+
+  it("holds until the reset, and until the armed resume has been sent", () => {
+    expect(busy(failed(future))).toContain("Usage limit");
+    expect(busy({ ...failed(future), ...recovery("run-30", future) })).toContain("Usage limit");
+    expect(busy({ ...failed(past), ...recovery("run-30", past) })).toContain("Usage limit");
+    expect(busy({ ...failed(past), ...recovery("run-30", past, false) })).toBeNull();
+    expect(busy({ ...failed(past), ...recovery("run-29", past) })).toBeNull();
+  });
 });
 
 describe("goal actions", () => {

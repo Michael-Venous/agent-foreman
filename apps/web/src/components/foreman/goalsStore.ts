@@ -76,7 +76,6 @@ export interface CleanupResult {
 export interface GoalBoard {
   readonly goals: readonly Goal[];
   readonly managerId: string | null;
-  readonly limit: number;
   readonly cleanup: {
     readonly approved: boolean;
     readonly running: boolean;

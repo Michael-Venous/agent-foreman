@@ -25,7 +25,6 @@ import {
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
-import { DEFAULT_LIMIT } from "./GoalEngine.ts";
 import { getPrimaryGoals, goalAction, GoalActionInput, type Goals } from "./GoalService.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
@@ -111,7 +110,6 @@ const runningGoals = Effect.suspend(() => {
 const goalBoard = (goals: Goals) => ({
   goals: goals.store.listGoals({ finished: 30 }),
   managerId: goals.store.getMeta("manager"),
-  limit: Number(goals.store.getMeta("limit") ?? DEFAULT_LIMIT),
   cleanup: {
     approved: goals.store.getMeta(CLEANUP_APPROVED_KEY) !== null,
     running: goals.cleaning(),

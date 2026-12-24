@@ -52,7 +52,6 @@ export interface GoalRuntime {
   readonly retire: (threadIds: readonly string[]) => Effect.Effect<void>;
 }
 
-export const DEFAULT_LIMIT = 6;
 const QUIET_MS = 60_000;
 const WAKE_DELAY_MS = 60_000;
 const RESTART_MS = 3 * 60_000;
@@ -588,13 +587,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
     const all = store.listGoals({ finished: 0 });
     const running = all.flatMap((v) => v.tasks).filter((t) => STARTED.has(t.status));
-    // A session waiting for an answer uses nothing, so the work it needs always gets a slot.
-    const asking = new Set(
-      all.flatMap((v) => v.items).flatMap((i) => (i.kind === "question" && i.status === "open" ? [i.taskId] : [])),
-    );
-    let slots =
-      Number(store.getMeta("limit") ?? DEFAULT_LIMIT) -
-      running.filter((t) => !asking.has(t.id)).length;
+    // No cap on how many run: GPU work queues through reservations, and the manager paces the rest.
     const busy = new Set(running.map((t) => t.threadId));
     for (const view of all) {
       if (view.status !== "active") continue;
@@ -604,14 +597,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         if (dependency !== null) setWait(task, `Waiting for ${dependency}`);
         else if (task.threadId !== null && busy.has(task.threadId))
           setWait(task, "Next for its session");
-        else if (slots <= 0) setWait(task, "Waiting for a free slot");
         else {
           yield* start(view, task);
           const after = store.getTask(task.id)!;
-          if (STARTED.has(after.status)) {
-            slots -= 1;
-            busy.add(after.threadId);
-          }
+          if (STARTED.has(after.status)) busy.add(after.threadId);
         }
       }
     }
