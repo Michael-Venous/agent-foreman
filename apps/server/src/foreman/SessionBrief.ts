@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { readHardwarePolicy } from "./HardwarePolicy.ts";
+import { liveReading } from "./liveReading.ts";
 import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
 
 type Store = Pick<T3NodeGraphStore, "getMeta" | "setMeta" | "listScratchlist">;
@@ -211,10 +212,12 @@ function publicJob(job: Job) {
     ...(job.clears_at ? { clearsAt: job.clears_at } : {}),
   };
 }
-async function localDevices() {
-  const { stdout } = await execute(join(homedir(), ".local/bin/gpu"), ["status", "--json"], {
-    timeout: 4000,
-  });
+async function readDevices(...options: string[]): Promise<LocalDeviceStatus[]> {
+  const { stdout } = await execute(
+    join(homedir(), ".local/bin/gpu"),
+    ["status", "--json", ...options],
+    { timeout: 4000 },
+  );
   const data = JSON.parse(stdout) as Record<string, Device>;
   return Object.entries(data).map(([id, d]) => ({
     id,
@@ -362,39 +365,64 @@ async function renderDevice(): Promise<RenderRemoteStatus> {
   });
   return parseRenderReservationStatus(stdout);
 }
-function cached<T>(load: () => Promise<T>, ttl: number) {
-  let entry: { expires: number; result: Promise<T> } | undefined;
-  return (fresh = false) => {
-    if (fresh || !entry || wallTime() >= entry.expires)
-      entry = { expires: wallTime() + ttl, result: load() };
-    return entry.result;
+// Locks read in a moment. GPU usage can take seconds on a busy driver, so it is read apart.
+// The scheduler tick keeps both at most a few seconds old.
+const locks = liveReading(() => readDevices("--locks"), {
+  ttl: 3000,
+  maxAge: 30_000,
+  now: () => wallTime(),
+});
+const usage = liveReading(() => readDevices(), {
+  ttl: 3000,
+  maxAge: 30_000,
+  now: () => wallTime(),
+});
+export function mergeUsage(
+  devices: LocalDeviceStatus[],
+  readings: readonly LocalDeviceStatus[] = [],
+): LocalDeviceStatus[] {
+  return devices.map((d) => {
+    const reading = readings.find((r) => r.id === d.id);
+    return reading
+      ? { ...reading, personal: d.personal, holder: d.holder, waiting: d.waiting }
+      : d;
+  });
+}
+const render = liveReading(renderDevice, { ttl: 30_000, maxAge: 90_000, now: () => wallTime() });
+export async function localResourceStatus(): Promise<LocalDeviceStatus[] | null> {
+  const readings = usage.peek().value;
+  const devices = await locks.current();
+  return devices ? mergeUsage(devices, readings) : null;
+}
+function mergeStatus(devices: LocalDeviceStatus[] | null, remote: RenderRemoteStatus | null) {
+  return {
+    devices: devices && remote?.holder ? applyRenderRemoteHold(devices, remote) : devices,
+    remote,
   };
 }
-const local = cached(localDevices, 4000);
-const render = cached(renderDevice, 30000);
-export async function localResourceStatus(): Promise<LocalDeviceStatus[] | null> {
-  return local().catch(() => null);
-}
+/** For screens: answers at once with the last reading and refreshes it in the background. */
 export async function resourceStatus() {
-  const [devices, remote] = await Promise.all([
-    local().catch(() => null),
-    render().catch(() => null),
-  ]);
-  if (devices && remote?.holder) {
-    return {
-      devices: applyRenderRemoteHold(devices, remote),
-      remote,
-    };
-  }
-  return { devices, remote };
+  const remote = render.peek();
+  const readings = usage.peek();
+  const devices = await locks.soon(200);
+  return {
+    ...mergeStatus(
+      devices.value ? mergeUsage(devices.value, readings.value) : null,
+      remote.value ?? null,
+    ),
+    at: devices.at,
+    refreshing: devices.refreshing || readings.refreshing || remote.refreshing,
+  };
 }
+export const warmResources = () => void resourceStatus();
 
 // @effect-diagnostics-next-line globalDate:off -- Match the wall clock used by the local lock metadata and SQLite timestamps.
 const wallTime = () => Date.now();
 export async function resourceReport(id: string) {
   // OpenCode uses a shared server. Pass the invoking thread explicitly to the host scheduler.
-  const [status, policy] = await Promise.all([
-    resourceStatus(),
+  const [devices, remote, policy] = await Promise.all([
+    localResourceStatus(),
+    render.current(),
     execute(join(homedir(), ".local/bin/gpu"), ["policy", "--contact", id], { timeout: 3000 })
       .then(({ stdout }) => JSON.parse(stdout))
       .catch(() => null),
@@ -402,22 +430,41 @@ export async function resourceReport(id: string) {
   return JSON.stringify({
     policy,
     configure: "gpu policy --contact " + quoteResourceArg(id),
-    ...status,
+    ...mergeStatus(devices, remote ?? null),
   });
 }
 
 const gpuBin = join(homedir(), ".local/bin/gpu");
-export const monitorSystems = cached(async () => {
-  const { stdout } = await execute(gpuBin, ["monitor"], { timeout: 12500 });
-  return JSON.parse(stdout) as Record<string, unknown>;
-}, 9000);
+// Each machine has its own reading, so an offline one never delays the others.
+const machines = ["main", "render", "mac", "laptop"].map((host) => ({
+  host,
+  reading: liveReading(
+    async () => {
+      const { stdout } = await execute(gpuBin, ["monitor", host], { timeout: 12500 });
+      return JSON.parse(stdout) as unknown;
+    },
+    { ttl: 9000, maxAge: 60_000, now: () => wallTime() },
+  ),
+}));
+/** A machine missing from `metrics` is still being checked. `null` means it could not be reached. */
+export function monitorSystems() {
+  const readings = machines.map(({ host, reading }) => ({ host, ...reading.peek() }));
+  return {
+    metrics: Object.fromEntries(
+      readings.flatMap(({ host, value }) => (value === undefined ? [] : [[host, value]])),
+    ),
+    refreshing: readings.some((r) => r.refreshing),
+  };
+}
 
 export async function personalHold(device: string, action: "reserve" | "release") {
   await execute(gpuBin, ["owner", action, device], { timeout: 60000 });
-  await Promise.all([
-    local(true),
-    ...(device === "3080" || device === "7600" ? [render(true).catch(() => null)] : []),
-  ]);
+  if (device === "3080" || device === "7600") {
+    // The render PC's own guard changed too. Read it again without holding up the button.
+    render.drop();
+    void render.renew();
+  }
+  await locks.renew();
 }
 
 export async function currentHolder(device: string) {

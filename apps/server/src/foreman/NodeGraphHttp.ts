@@ -179,12 +179,8 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       const session = yield* requireAuthenticatedSession();
       if (!session.scopes.includes(AuthOrchestrationReadScope))
         return jsonOk({ error: "Read access required" }, 403);
-      const metrics = yield* Effect.tryPromise({
-        try: () => monitorSystems(),
-        catch: () => new BriefReadError({ message: "Machine readings unavailable." }),
-      });
       return jsonOk({
-        metrics,
+        ...monitorSystems(),
         canManage:
           session.scopes.includes(AuthEnvironmentMaintainScope) &&
           session.scopes.includes(AuthOrchestrationOperateScope),

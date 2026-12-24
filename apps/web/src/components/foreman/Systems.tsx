@@ -6,7 +6,7 @@ import { useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { deviceNames } from "./HardwarePolicy";
-import { requestJson } from "./nodeGraphApi";
+import { pollJson, requestJson } from "./nodeGraphApi";
 import { openSystemsPopout, SYSTEMS_POPOUT_NAME } from "./nodesPopoutBridge";
 import { useResources, type Device } from "./SessionOverview";
 
@@ -23,7 +23,12 @@ type Machine = {
   gpu?: number;
   cards?: Record<string, Reading>;
 };
-type Snapshot = { metrics: Record<string, Machine | null>; canManage: boolean };
+type Snapshot = {
+  metrics: Record<string, Machine | null>;
+  canManage: boolean;
+  refreshing?: boolean;
+};
+let lastSnapshot: { value: Snapshot; seen: number } | undefined;
 const machines = [
   { key: "main", name: "Main PC", ids: ["3090", "4060", "cpu"] },
   { key: "render", name: "Render PC", ids: ["3080", "7600"] },
@@ -34,11 +39,13 @@ const gb = (mib: number) => (mib / 1024).toFixed(1);
 function DeviceRow({
   device,
   metric,
+  checking,
   manage,
   refresh,
 }: {
   device: Device;
   metric?: Reading | undefined;
+  checking: boolean;
   manage: boolean;
   refresh: () => void;
 }) {
@@ -150,7 +157,9 @@ function DeviceRow({
           </div>
         </div>
       ) : device.id !== "cpu" ? (
-        <div className="text-[11px] text-amber-500/90">GPU telemetry unavailable</div>
+        <div className={"text-[11px] " + (checking ? "text-muted-foreground" : "text-amber-500/90")}>
+          {checking ? "Checking GPU…" : "GPU telemetry unavailable"}
+        </div>
       ) : null}
       {holder && (
         <div className="break-words leading-5">
@@ -257,46 +266,33 @@ function SystemsContent({
   readonly onPopout?: (() => void) | undefined;
   readonly autoFocusClose?: boolean;
 }) {
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [snapshot, setSnapshot] = useState<Snapshot | undefined>(() =>
+    lastSnapshot && Date.now() - lastSnapshot.seen < 60_000 ? lastSnapshot.value : undefined,
+  );
   const [failure, setFailure] = useState(false);
   const [version, bump] = useState(0);
-  const [stamp, setStamp] = useState(0);
   const resources = useResources(true, version, 5000);
-  useEffect(() => {
-    let done = false;
-    let pending = false;
-    async function load() {
-      if (document.hidden || pending) return;
-      pending = true;
-      try {
-        const data = await requestJson<Snapshot>("/api/foreman/systems");
-        if (!done) {
-          setSnapshot(data);
-          setStamp(Date.now());
+  useEffect(
+    () =>
+      pollJson<Snapshot>(
+        "/api/foreman/systems",
+        12000,
+        (value) => {
+          lastSnapshot = { value, seen: Date.now() };
+          setSnapshot(value);
           setFailure(false);
-        }
-      } catch {
-        if (!done) setFailure(true);
-      } finally {
-        pending = false;
-      }
-    }
-    void load();
-    const timer = window.setInterval(load, 12000);
-    document.addEventListener("visibilitychange", load);
-    return () => {
-      done = true;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", load);
-    };
-  }, [version]);
+        },
+        () => setFailure(true),
+      ),
+    [version],
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1 border-b border-border px-4 py-3">
         <h2 className="flex-1 text-base font-semibold">Systems</h2>
         <span className="text-xs tabular-nums text-muted-foreground">
-          {stamp ? new Date(stamp).toLocaleTimeString() : "Checking…"}
+          {resources?.at ? new Date(resources.at).toLocaleTimeString() : "Checking…"}
         </span>
         <button
           type="button"
@@ -334,7 +330,7 @@ function SystemsContent({
           Reserve blocks new agent jobs until you release. Stop asks the current holder to finish
           safely.
         </p>
-        {(failure || resources?.devices === null) && (
+        {(failure || (resources?.devices === null && !resources.refreshing)) && (
           <p role="alert" className="mb-3 text-amber-500">
             Some readings are unavailable. Refresh to retry.
           </p>
@@ -360,8 +356,8 @@ function SystemsContent({
                   <div className="mt-1 text-[11px] tabular-nums text-muted-foreground">
                     {failure
                       ? "Last reading unavailable"
-                      : !snapshot
-                        ? "Connecting…"
+                      : host === undefined
+                        ? "Checking…"
                         : !host
                           ? "Unreachable"
                           : [
@@ -387,6 +383,7 @@ function SystemsContent({
                       key={id + ":" + device.holder?.lease}
                       device={device}
                       metric={metric}
+                      checking={host === undefined && !failure}
                       manage={!!snapshot?.canManage}
                       refresh={() => bump((n) => n + 1)}
                     />

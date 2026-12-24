@@ -2,6 +2,7 @@ import { isHardwarePolicy } from "./HardwarePolicy.ts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyRenderRemoteHold,
+  mergeUsage,
   parseRenderReservationStatus,
   resourceCommand,
   sessionMode,
@@ -129,5 +130,28 @@ describe("render PC auto-hold display", () => {
     const nickApplied = applyRenderRemoteHold(idleDevices(), parseRenderReservationStatus(nickRaw));
     expect(nickApplied.find((d) => d.id === "3080")?.holder?.autoHold).toBeUndefined();
     expect(nickApplied.find((d) => d.id === "7600")?.holder?.session).toBe("Nick");
+  });
+});
+
+describe("reservations and GPU usage", () => {
+  it("takes reservations from the locks and usage from the slower reading", () => {
+    const device = (patch: Partial<LocalDeviceStatus>): LocalDeviceStatus => ({
+      id: "4060",
+      personal: null,
+      temperature: null,
+      holder: null,
+      waiting: [],
+      used: 0,
+      total: 0,
+      utilization: null,
+      busy: false,
+      ...patch,
+    });
+    const reading = device({ utilization: 90, busy: true });
+    const reserved = device({ personal: 5 });
+    expect(mergeUsage([reserved], [reading])).toEqual([
+      device({ personal: 5, utilization: 90, busy: true }),
+    ]);
+    expect(mergeUsage([reserved])).toEqual([reserved]);
   });
 });

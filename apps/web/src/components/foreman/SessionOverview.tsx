@@ -12,7 +12,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useDelegatedUnderParent, useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { SessionHardware, deviceNames as names, type HardwarePolicy } from "./HardwarePolicy";
-import { requestJson } from "./nodeGraphApi";
+import { pollJson, requestJson } from "./nodeGraphApi";
 import { activity, groups, listedSessions, type Group } from "./sessionActivity";
 
 type Brief = {
@@ -71,7 +71,14 @@ export type Device = {
   utilization?: number | null;
   busy?: boolean;
 };
-type Resources = { devices: Device[] | null; remote: Device | null };
+type Resources = {
+  devices: Device[] | null;
+  remote: Device | null;
+  at?: number | null;
+  refreshing?: boolean;
+};
+// Reopening within moments paints straight away instead of starting blank.
+let lastResources: { value: Resources; seen: number } | undefined;
 const colors: Record<Group, string> = {
   "Needs you": "text-amber-400",
   Review: "text-sky-400",
@@ -107,34 +114,24 @@ function elapsed(ms: number) {
 }
 
 export function useResources(enabled = true, version = 0, interval = 10000) {
-  const [data, set] = useState<Resources>();
+  const [data, set] = useState<Resources | undefined>(() =>
+    lastResources && Date.now() - lastResources.seen < 30_000 ? lastResources.value : undefined,
+  );
   useEffect(() => {
     if (!enabled) return;
-    let closed = false;
-    let pending = false;
-    async function load() {
-      if (document.hidden || pending) return;
-      pending = true;
-      try {
-        const value = await requestJson<Resources>("/api/foreman/resources");
-        if (!closed)
-          set((prev) =>
-            value.devices !== null || !prev?.devices ? value : { ...value, devices: prev.devices },
-          );
-      } catch {
-        if (!closed) set((prev) => (prev?.devices ? prev : { devices: null, remote: null }));
-      } finally {
-        pending = false;
-      }
-    }
-    void load();
-    const timer = window.setInterval(load, interval);
-    document.addEventListener("visibilitychange", load);
-    return () => {
-      closed = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", load);
-    };
+    return pollJson<Resources>(
+      "/api/foreman/resources",
+      interval,
+      (value) => {
+        if (value.devices) lastResources = { value, seen: Date.now() };
+        set((prev) =>
+          value.devices !== null || !prev?.devices
+            ? value
+            : { ...value, devices: prev.devices, at: prev.at ?? null },
+        );
+      },
+      () => set((prev) => (prev?.devices ? prev : { devices: null, remote: null })),
+    );
   }, [enabled, version, interval]);
   return data;
 }

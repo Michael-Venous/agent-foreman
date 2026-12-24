@@ -33,6 +33,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { dispatchPriorityYields } from "./HardwareYieldService.ts";
+import { warmResources } from "./SessionBrief.ts";
 import {
   getNodeGraphStoreForStateDir,
   type HapiImportResult,
@@ -655,6 +656,8 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  // Have reservations ready before anyone opens Systems.
+  warmResources();
   yield* Effect.forever(
     Effect.sleep("5 seconds").pipe(
       Effect.andThen(dispatchDueScheduledSends),

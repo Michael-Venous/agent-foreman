@@ -167,6 +167,49 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
   return payload;
 }
 
+/**
+ * Load now, then every `interval` while the page is visible. The server answers with its last
+ * reading and refreshes behind it, so look again shortly while a refresh is under way.
+ */
+export function pollJson<T extends { refreshing?: boolean }>(
+  path: string,
+  interval: number,
+  onValue: (value: T) => void,
+  onError: () => void,
+) {
+  let closed = false;
+  let pending = false;
+  let timer = 0;
+  let recheck = 250;
+  async function load() {
+    if (pending) return;
+    window.clearTimeout(timer);
+    // The visibility listener starts it again.
+    if (document.hidden) return;
+    pending = true;
+    let next = interval;
+    try {
+      const value = await requestJson<T>(path);
+      if (closed) return;
+      if (value.refreshing) next = recheck;
+      recheck = value.refreshing ? Math.min(recheck * 2, 1000) : 250;
+      onValue(value);
+    } catch {
+      if (!closed) onError();
+    } finally {
+      pending = false;
+      if (!closed) timer = window.setTimeout(load, next);
+    }
+  }
+  void load();
+  document.addEventListener("visibilitychange", load);
+  return () => {
+    closed = true;
+    window.clearTimeout(timer);
+    document.removeEventListener("visibilitychange", load);
+  };
+}
+
 let cachedActiveGraphSnapshot: NodeGraphSnapshot | null = null;
 
 function recordGraphSnapshot(
