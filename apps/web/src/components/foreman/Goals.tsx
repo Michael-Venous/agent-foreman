@@ -40,6 +40,7 @@ import {
   goalStatus,
   liveTasks,
   ownerNeeds,
+  taskHardware,
   type GoalTone,
 } from "./goalStatus";
 import { goalsBefore } from "./goalMap";
@@ -276,6 +277,7 @@ const lastFiles = (goal: Goal) =>
 function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
   const { busy, error, act } = useAction();
   const working = task.status === "working" || task.status === "preparing";
+  const hardware = taskHardware(task);
   return (
     <li className="flex items-start gap-2">
       {task.status === "done" ? (
@@ -302,6 +304,10 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="text-sm leading-tight">{task.title}</div>
         {task.wait ? <div className="text-xs text-muted-foreground">{task.wait}</div> : null}
+        {/* A task that waits for a device already names it. */}
+        {hardware && !task.wait?.startsWith("Waiting for the") ? (
+          <div className="text-xs text-muted-foreground first-letter:uppercase">{hardware}</div>
+        ) : null}
         {task.status === "done" && task.summary ? (
           <p className="line-clamp-3 text-xs text-muted-foreground" title={task.summary}>
             {plain(task.summary)}
@@ -733,7 +739,7 @@ export function GoalDetails({
         </div>
       ) : (
         <div className="flex flex-wrap gap-1.5">
-          {goal.status === "draft" ? (
+          {goal.status === "draft" || (goal.status === "paused" && goal.approval === null) ? (
             <Button
               size="xs"
               disabled={busy}

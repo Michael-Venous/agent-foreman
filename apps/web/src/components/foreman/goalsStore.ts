@@ -21,6 +21,12 @@ export interface GoalTask {
   readonly temporary: boolean;
   readonly after: readonly string[];
   readonly ownerGate: boolean;
+  /** Devices it can use, best first. Null when nobody said. */
+  readonly devices?: readonly string[] | null;
+  readonly heavy?: boolean;
+  /** The device planned for it while it runs. */
+  readonly device?: string | null;
+  readonly held?: string | null;
   readonly status: GoalTaskStatus;
   readonly wait: string | null;
   readonly summary: string | null;
@@ -61,6 +67,8 @@ export interface Goal {
   readonly managerId: string | null;
   readonly rank: number;
   readonly status: GoalStatus;
+  /** Null until the owner approved it, also while a draft is paused. */
+  readonly approval?: string | null;
   readonly summary: string | null;
   readonly finishedAt: number | null;
   readonly tasks: readonly GoalTask[];

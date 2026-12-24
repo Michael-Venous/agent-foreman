@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import type { GoalDevice } from "./GoalHardware.ts";
+
 /** draft: being planned. active: approved by the owner. review: checked and waiting for the owner. */
 export type GoalStatus = "draft" | "active" | "paused" | "review" | "done";
 /** waiting: not started. preparing: saving notes or compacting first. gate: finished, owner decides. */
@@ -65,6 +67,14 @@ export interface GoalTask {
   readonly after: readonly string[];
   readonly ownerGate: boolean;
   readonly model: { readonly instanceId: string; readonly model: string } | null;
+  /** Devices it can use, best first; any one will do. Empty for none, null when nobody said. */
+  readonly devices: readonly GoalDevice[] | null;
+  /** Loads the main PC's memory or CPU, so only one such task runs there at a time. */
+  readonly heavy: boolean;
+  /** The one it was given when it started. A plan; the `gpu` queue is the lock. */
+  readonly device: GoalDevice | null;
+  /** Why the manager holds it back. */
+  readonly held: string | null;
   readonly status: GoalTaskStatus;
   /** Why it has not started or moved, shown on the board. */
   readonly wait: string | null;
@@ -157,6 +167,10 @@ const toTask = (r: Row): GoalTask => ({
   after: parse<string[]>(r.after_json, []),
   ownerGate: r.owner_gate === 1,
   model: parse<GoalTask["model"]>(r.model_json, null),
+  devices: parse<GoalTask["devices"]>(r.devices_json, null),
+  heavy: r.heavy === 1,
+  device: nullable(r.device) as GoalTask["device"],
+  held: nullable(r.held),
   status: r.status as GoalTaskStatus,
   wait: nullable(r.wait),
   note: nullable(r.note),
@@ -221,6 +235,10 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
   after: ["after_json", (v) => JSON.stringify(v)],
   ownerGate: ["owner_gate", (v) => (v ? 1 : 0)],
   model: ["model_json", (v) => (v === null ? null : JSON.stringify(v))],
+  devices: ["devices_json", (v) => (v === null ? null : JSON.stringify(v))],
+  heavy: ["heavy", (v) => (v ? 1 : 0)],
+  device: ["device", (v) => v],
+  held: ["held", (v) => v],
   status: ["status", (v) => v],
   wait: ["wait", (v) => v],
   note: ["note", (v) => v],
@@ -280,6 +298,10 @@ export class GoalStore {
     this.addColumn("goals", "after_json", "TEXT NOT NULL DEFAULT '[]'");
     this.addColumn("goals", "place_json", "TEXT");
     this.addColumn("goal_items", "fix_id", "TEXT");
+    this.addColumn("goal_tasks", "devices_json", "TEXT");
+    this.addColumn("goal_tasks", "heavy", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("goal_tasks", "device", "TEXT");
+    this.addColumn("goal_tasks", "held", "TEXT");
   }
 
   private addColumn(table: string, name: string, type: string): void {

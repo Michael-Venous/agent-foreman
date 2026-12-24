@@ -425,6 +425,7 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
+  detail: Schema.optional(Schema.Literals(["brief", "full"])),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -494,6 +495,26 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadListItem = typeof OrchestratorMcpThreadListItem.Type;
 
+/** What finding a session needs. A flag appears only when it is true; `link` holds the title. */
+export const OrchestratorMcpThreadBrief = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.optional(Schema.String),
+  link: Schema.optional(Schema.String),
+  projectId: Schema.optional(ProjectId),
+  status: OrchestratorMcpThreadStatus,
+  model: Schema.String,
+  updatedAt: IsoDateTime,
+  waitingForInput: Schema.optional(Schema.Boolean),
+  blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  pinned: Schema.optional(Schema.Boolean),
+  settled: Schema.optional(Schema.Boolean),
+  snoozed: Schema.optional(Schema.Boolean),
+  group: Schema.optional(ThreadGroup),
+  parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  openPullRequestCount: Schema.optional(NonNegativeInt),
+});
+export type OrchestratorMcpThreadBrief = typeof OrchestratorMcpThreadBrief.Type;
+
 export const OrchestratorMcpThreadListResult = Schema.Struct({
   /** null with `allProjects`. */
   projectId: Schema.NullOr(ProjectId),
@@ -503,6 +524,12 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   total: NonNegativeInt,
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
+
+/** The tool's answer: brief threads, or whole ones with `detail: "full"`. */
+export const OrchestratorMcpThreadListAnswer = Schema.Struct({
+  ...OrchestratorMcpThreadListResult.fields,
+  threads: Schema.Array(Schema.Union([OrchestratorMcpThreadListItem, OrchestratorMcpThreadBrief])),
+});
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

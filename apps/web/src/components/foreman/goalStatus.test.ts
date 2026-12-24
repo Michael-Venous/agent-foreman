@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { goalNow, goalOfSession, goalSections, goalStatus, ownerNeeds } from "./goalStatus";
+import { goalNow, goalOfSession, goalSections, goalStatus, ownerNeeds, taskHardware } from "./goalStatus";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
 
 const goal = (patch: Partial<Goal> = {}): Goal => ({
@@ -88,5 +88,17 @@ describe("goal status", () => {
   it("names a session's goal only while it works on it", () => {
     expect(goalOfSession([goal({ tasks: [task()] })], "s")?.id).toBe("g");
     expect(goalOfSession([goal({ tasks: [task({ status: "done" })] })], "s")).toBeNull();
+  });
+});
+
+describe("hardware", () => {
+  it("says what a task needs, then what it was given", () => {
+    const plan = { devices: ["3090", "mac"], heavy: true };
+    expect(taskHardware(task({ ...plan, status: "waiting" }))).toBe(
+      "Needs the 3090 or Mac, heavy on the main PC",
+    );
+    expect(taskHardware(task({ ...plan, device: "mac", heavy: false }))).toBe("On the Mac");
+    expect(taskHardware(task({ ...plan, status: "done" }))).toBeNull();
+    expect(taskHardware(task({ devices: [] }))).toBeNull();
   });
 });

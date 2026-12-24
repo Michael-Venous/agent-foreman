@@ -27,6 +27,20 @@ export function taskTone(goal: Goal, task: GoalTask): GoalTone {
   return asked.length > 0 || (task.wait && HELD.test(task.wait)) ? "waiting" : "working";
 }
 
+const deviceName = (id: string) => (id === "mac" ? "Mac" : id);
+
+/** The hardware a task has or needs, or null when there is nothing to say. */
+export function taskHardware(task: GoalTask): string | null {
+  if (task.status === "done" || task.status === "cancelled") return null;
+  const device =
+    running(task) && task.device
+      ? `On the ${deviceName(task.device)}`
+      : task.devices?.length
+        ? `Needs the ${task.devices.map(deviceName).join(" or ")}`
+        : null;
+  return [device, task.heavy ? "heavy on the main PC" : null].filter(Boolean).join(", ") || null;
+}
+
 export interface OwnerNeed {
   readonly key: string;
   readonly kind: "review" | "gate" | "question" | "session";

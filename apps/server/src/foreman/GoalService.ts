@@ -21,6 +21,8 @@ import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
+  FINISHED,
+  STARTED,
   approveGoal,
   lastWorkTask,
   makeGoalEngine,
@@ -31,13 +33,17 @@ import {
   type GoalRuntime,
   type SessionState,
 } from "./GoalEngine.ts";
+import { allowedDevices, deviceName, goalDevices, unknownHardware } from "./GoalHardware.ts";
 import {
   getGoalStoreForStateDir,
   type Goal,
   type GoalStore,
+  type GoalTask,
   type GoalView,
 } from "./GoalStore.ts";
+import { readHardwarePolicy } from "./HardwarePolicy.ts";
 import { getNodeGraphStoreForStateDir, type T3NodeGraphStore } from "./NodeGraphStore.ts";
+import { hardwareState, readComputer } from "./SessionBrief.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, runCleanup } from "./SessionCleanup.ts";
 
 const RUNNING = new Set<OrchestrationV2ThreadShell["status"]>([
@@ -231,6 +237,15 @@ const makeRuntime = Effect.gen(function* () {
           ),
         { discard: true },
       ),
+    hardware: () =>
+      Effect.promise(() => hardwareState().catch(() => unknownHardware)),
+    pins: (threadId) => {
+      try {
+        return readHardwarePolicy(graph.getMeta(`gpu-policy:${threadId}`)).allowed ?? null;
+      } catch {
+        return null;
+      }
+    },
   };
   return runtime;
 });
@@ -240,6 +255,9 @@ export interface Goals {
   readonly engine: GoalEngine;
   /** Applies a change now instead of at the next check. */
   readonly kick: Effect.Effect<void>;
+  /** Runs several changes with no task starting in between. */
+  readonly together: <A, E>(changes: Effect.Effect<A, E>) => Effect.Effect<A, E>;
+  readonly sessionNames: Effect.Effect<ReadonlyMap<string, string>>;
   /** Finds a session by ID or title, so agents can name one the way the owner does. */
   readonly findSession: (reference: string) => Effect.Effect<string, Error>;
   /** Deletes the finished sessions on a list the owner approved, and repeats daily from then on. */
@@ -275,6 +293,12 @@ export const goalActionFields = {
   }),
   after: texts,
   ownerGate: Schema.optional(Schema.Boolean),
+  devices: Schema.optional(Schema.Array(Schema.Literals(goalDevices))).annotate({
+    description: "Any one will do, best first. [] for work that needs none.",
+  }),
+  heavy: Schema.optional(Schema.Boolean).annotate({
+    description: "Loads the main PC's memory or CPU. One such task runs at a time.",
+  }),
   provider: text,
   model: text,
   text,
@@ -292,6 +316,8 @@ export const GoalActionInput = Schema.Struct({
     "accept",
     "answer",
     "remove",
+    "hold",
+    "release",
     "manager",
   ]),
   ...goalActionFields,
@@ -322,7 +348,10 @@ function waitsOn(
 
 const refuse = (message: string) => Effect.fail(new Error(message));
 
-/** Every change the board, the manager or another session makes. Returns the goal it touched. */
+/** All that may change once a task has started. */
+const RUNNING_FIELDS = new Set(["action", "goalId", "taskId", "devices", "heavy"]);
+
+/** Every change the board, the manager or another session makes. Returns what it touched. */
 export const goalAction = Effect.fn("foreman.goalAction")(function* (
   goals: Goals,
   input: GoalActionInput,
@@ -345,6 +374,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     return yield* refuse("Only the goals manager can do that. Save a new goal to suggest one.");
 
   let touched = target;
+  let taskId = task?.id ?? null;
   switch (input.action) {
     case "manager": {
       if (!owner || !input.sessionId) return yield* refuse("Choose a session.");
@@ -396,8 +426,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     case "save_task": {
       if (!target) return yield* refuse("Choose a goal.");
       if (!task && !input.title?.trim()) return yield* refuse("A task needs a title.");
-      if (task && task.status !== "waiting")
-        return yield* refuse("It already started. Use redo with a note, or remove it.");
+      if (
+        task &&
+        task.status !== "waiting" &&
+        (FINISHED.has(task.status) ||
+          Object.entries(input).some(([k, v]) => v !== undefined && !RUNNING_FIELDS.has(k)))
+      )
+        return yield* refuse(
+          "It already started, so only devices and heavy can change. Use redo with a note, or remove it.",
+        );
       const missing = input.after?.find((ref) => !store.getTask(ref) && !store.getGoal(ref));
       if (missing) return yield* refuse(`No task or goal ${missing}.`);
       if (input.after?.some((ref) => ref === target.id || ref === task?.id))
@@ -407,6 +444,19 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (input.provider && !input.model) return yield* refuse("Give the model with the provider.");
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
       const under = input.under && (yield* goals.findSession(input.under));
+      const devices = input.devices && [...new Set(input.devices)];
+      const wanted = {
+        threadId: sessionId || (task?.threadId ?? null),
+        devices: devices ?? task?.devices ?? null,
+      };
+      if (
+        (devices || sessionId) &&
+        wanted.devices?.length &&
+        allowedDevices(wanted, engine.pins).length === 0
+      )
+        return yield* refuse(
+          `That session is pinned to ${engine.pins(wanted.threadId!)!.join(", ")}. Change its pins first: gpu policy --contact ${wanted.threadId} --pin DEVICES.`,
+        );
       const asked = input.itemId ? store.getItem(input.itemId) : null;
       if (input.itemId && (asked?.kind !== "question" || asked.status !== "open"))
         return yield* refuse("That question is not open.");
@@ -430,17 +480,21 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         context: input.context,
         after: input.after,
         ownerGate: input.ownerGate,
+        devices,
+        heavy: input.heavy,
         model: input.provider
           ? { instanceId: input.provider, model: input.model! }
           : undefined,
       } as Parameters<GoalStore["updateTask"]>[1]);
+      taskId = saved.id;
       if (asked) store.setFix(asked.id, saved.id);
       if (target.status === "review") store.updateGoal(target.id, { status: "active" });
       break;
     }
     case "approve": {
       if (!target) return yield* refuse("Choose a goal.");
-      if (target.status !== "draft") return yield* refuse("It is already approved.");
+      if (target.status !== "draft" && !(target.status === "paused" && target.approval === null))
+        return yield* refuse("It is already approved.");
       if (!owner && target.doneWhen.length === 0)
         return yield* refuse("Add doneWhen first, so everyone agrees on what finished means.");
       if (!owner && !input.text?.trim())
@@ -456,9 +510,21 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     case "pause":
     case "resume": {
       if (!target) return yield* refuse("Choose a goal.");
-      const from = input.action === "pause" ? "active" : "paused";
-      if (target.status !== from) return yield* refuse(`This goal is not ${from}.`);
-      store.updateGoal(target.id, { status: input.action === "pause" ? "paused" : "active" });
+      const pause = input.action === "pause";
+      if (pause ? !["active", "draft"].includes(target.status) : target.status !== "paused")
+        return yield* refuse(`This goal is ${target.status}, so it can't ${input.action}.`);
+      // A draft put aside still needs the owner's approval afterwards.
+      const back = target.approval === null ? "draft" : "active";
+      store.updateGoal(target.id, { status: pause ? "paused" : back });
+      break;
+    }
+    case "hold":
+    case "release": {
+      if (!task) return yield* refuse("Choose a task. To stop a whole goal, pause it.");
+      if (task.status !== "waiting") return yield* refuse("It already started.");
+      const reason = input.text?.trim();
+      if (input.action === "hold" && !reason) return yield* refuse("Give the reason in text.");
+      store.updateTask(task.id, { held: input.action === "hold" ? reason! : null, wait: null });
       break;
     }
     // Lets a finished task that waits for the owner's look continue.
@@ -510,37 +576,143 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     }
   }
   yield* kick;
-  return touched ? store.getGoal(touched.id) : null;
+  return { goalId: touched?.id ?? null, taskId };
 });
 
-/** The plan in as few words as an agent needs. */
-export function describeGoals(views: readonly GoalView[]): string {
+type Change = { readonly goalId: string | null; readonly taskId: string | null };
+const decodeChange = Schema.decodeUnknownEffect(GoalActionInput, { onExcessProperty: "error" });
+
+/** Saves several changes at once. `#1` in a later one stands for what the first one made. */
+export const goalBatch = Effect.fn("foreman.goalBatch")(function* (
+  goals: Goals,
+  changes: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  actor: GoalActor,
+) {
+  if (changes.length === 0) return yield* refuse("Give the changes to save.");
+  const made: Change[] = [];
+  const each = { ...goals, kick: Effect.void };
+  const saveAll = Effect.gen(function* () {
+    for (const [index, change] of changes.entries()) {
+      const saved = yield* Effect.gen(function* () {
+        const real = (value: unknown, goal: boolean): unknown => {
+          const nth = typeof value === "string" ? /^#(\d+)$/.exec(value) : null;
+          if (!nth) return value;
+          const earlier = made[Number(nth[1]) - 1];
+          return (goal ? earlier?.goalId : (earlier?.taskId ?? earlier?.goalId)) ?? value;
+        };
+        const input = yield* decodeChange({
+          ...change,
+          ...(change.goalId === undefined ? {} : { goalId: real(change.goalId, true) }),
+          ...(change.taskId === undefined ? {} : { taskId: real(change.taskId, false) }),
+          ...(Array.isArray(change.after)
+            ? { after: change.after.map((ref) => real(ref, false)) }
+            : {}),
+        });
+        return yield* goalAction(each, input, actor);
+      }).pipe(
+        Effect.mapError((error) => {
+          const before = index === 0 ? "nothing was saved" : `1 to ${index} were saved`;
+          return new Error(`Change ${index + 1} failed, ${before}: ${String(error.message)}`);
+        }),
+      );
+      made.push(saved);
+    }
+  });
+  yield* goals.together(saveAll).pipe(Effect.ensuring(goals.kick));
+  return made;
+});
+
+type Names = ReadonlyMap<string, string>;
+const cut = (value: string, length: number) =>
+  value.length > length ? `${value.slice(0, length).trimEnd()}…` : value;
+
+function taskLine(task: GoalTask, names: Names, withId = false): string {
+  const name = task.threadId && names.get(task.threadId);
+  const repeated = name && [...names.values()].filter((n) => n === name).length > 1;
+  const id = task.threadId && (withId || !name || repeated) ? task.threadId : null;
+  const session = task.threadId
+    ? [name && `“${name}”`, id && (name ? `(${id})` : id)].filter(Boolean).join(" ")
+    : "a new temporary session";
+  const hardware = FINISHED.has(task.status)
+    ? []
+    : [
+        ...(STARTED.has(task.status) && task.device ? [`has the ${deviceName(task.device)}`] : []),
+        ...(task.devices === null
+          ? []
+          : [`devices ${task.devices.map(deviceName).join(" or ") || "none"}`]),
+        ...(task.heavy ? ["heavy"] : []),
+      ];
+  const facts = [
+    ...hardware,
+    ...(task.ownerGate ? ["owner gate"] : []),
+    ...(task.model ? [`${task.model.instanceId}/${task.model.model}`] : []),
+    ...(task.after.length > 0 ? [`after ${task.after.join(", ")}`] : []),
+  ];
+  const wait = task.held !== null && !STARTED.has(task.status) ? `On hold: ${task.held}` : task.wait;
+  return `${task.id} [${task.status}] ${task.title} @ ${session}${facts.map((f) => ` · ${f}`).join("")}${
+    wait ? ` — ${wait}` : ""
+  }`;
+}
+
+/** The plan in as few words as an agent needs. `full` adds what one goal's sessions are told. */
+export function describeGoals(
+  views: readonly GoalView[],
+  names: Names = new Map(),
+  full = false,
+): string {
   if (views.length === 0) return "No goals yet.";
   return views
     .map((view) => {
+      const met = view.doneWhen.filter((c) => c.met).length;
+      const head = `${view.id} [${view.status}] ${view.title}`;
+      if (!full && view.status === "done") return head;
       const lines = [
-        `${view.id} [${view.status}] ${view.title}: ${view.result}`,
-        ...view.doneWhen.map((c) => `  ${c.met ? "✓" : "·"} ${c.text}`),
-        ...(view.boundaries ? [`  Boundaries: ${view.boundaries}`] : []),
+        `${head}: ${view.result}`,
+        ...(full
+          ? [
+              ...view.doneWhen.map((c) => `  ${c.met ? "✓" : "·"} ${c.text}`),
+              ...(view.boundaries ? [`  Boundaries: ${view.boundaries}`] : []),
+              ...(view.approach ? [`  Approach: ${view.approach}`] : []),
+              `  Rank ${view.rank}${view.after.length > 0 ? `, after ${view.after.join(", ")}` : ""}`,
+            ]
+          : [
+              ...(view.doneWhen.length > 0 ? [`  ${met}/${view.doneWhen.length} done-when met`] : []),
+              ...(view.after.length > 0 ? [`  after ${view.after.join(", ")}`] : []),
+            ]),
         ...view.tasks
           .filter((t) => t.status !== "cancelled")
-          .map(
-            (t) =>
-              `  ${t.id} [${t.status}] ${t.title}${t.threadId
-                  ? ` @ ${t.threadId}`
-                  : " @ a new temporary session (set sessionId to use an existing one)"}${
-                t.after.length > 0 ? ` after ${t.after.join(", ")}` : ""
-              }${t.wait ? ` — ${t.wait}` : ""}${
-                t.status === "done" && t.summary ? ` — ${t.summary.slice(0, 300)}` : ""
-              }`,
-          ),
+          .flatMap((t) => [
+            `  ${taskLine(t, names, full)}${
+              t.status === "done" && t.summary ? ` — ${cut(t.summary, full ? 600 : 160)}` : ""
+            }`,
+            ...(full && t.brief && !FINISHED.has(t.status)
+              ? [`    Brief: ${t.brief.replaceAll("\n", "\n    ")}`]
+              : []),
+            ...(full && t.note ? [`    Change requested: ${t.note}`] : []),
+          ]),
         ...view.items
           .filter((i) => i.status === "open" && i.kind !== "extra")
-          .map((i) => `  ${i.id} ${i.kind}: ${i.text.slice(0, 400)}`),
+          .map((i) => `  ${i.id} ${i.kind}: ${cut(i.text, 400)}`),
       ];
       return lines.join("\n");
     })
     .join("\n\n");
+}
+
+/** What an edit saved, without the rest of the goal. */
+export function describeChange(store: GoalStore, change: Change, names: Names = new Map()): string {
+  const task = change.taskId ? store.getTask(change.taskId) : null;
+  const goal = change.goalId ? store.getGoal(change.goalId) : null;
+  if (task)
+    return `${taskLine(task, names)}${
+      task.brief && !FINISHED.has(task.status)
+        ? `\n  Brief, ${task.brief.length} characters: ${cut(task.brief.replace(/\s+/g, " "), 80)}`
+        : ""
+    }`;
+  if (!goal) return "Done.";
+  return `${goal.id} [${goal.status}] ${goal.title} · rank ${goal.rank} · ${goal.doneWhen.length} done-when${
+    goal.boundaries ? " · boundaries set" : ""
+  }${goal.after.length > 0 ? ` · after ${goal.after.join(", ")}` : ""}`;
 }
 
 /** One line for the manager's turns; the board itself is read only when needed. */
@@ -595,6 +767,11 @@ export const layer = Layer.effect(
       store,
       engine,
       kick: run.pipe(Effect.forkIn(scope), Effect.asVoid),
+      together: turn.withPermits(1),
+      sessionNames: threads.listProjectThreads({ includeSubagents: false }).pipe(
+        Effect.map((listed) => new Map(listed.map((t) => [String(t.id), t.title]))),
+        Effect.catch(() => Effect.succeed(new Map<string, string>())),
+      ),
       findSession: (reference) =>
         threads.listProjectThreads({ includeSubagents: false }).pipe(
           Effect.mapError((cause) => new Error(String(cause))),
@@ -620,6 +797,20 @@ export const layer = Layer.effect(
     yield* Effect.forever(Effect.sleep("10 seconds").pipe(Effect.andThen(run)), {
       disableYield: true,
     }).pipe(Effect.forkScoped);
+    let minute = 0;
+    yield* Effect.forever(
+      Effect.suspend(() =>
+        Effect.promise(() =>
+          Promise.all(
+            // The others are reached over SSH, so ask them less often.
+            (minute++ % 5 === 0 ? ["main", "render", "mac", "laptop"] : ["main"]).map((host) =>
+              readComputer(host).catch(() => undefined),
+            ),
+          ),
+        ),
+      ).pipe(Effect.andThen(Effect.sleep("1 minute"))),
+      { disableYield: true },
+    ).pipe(Effect.forkScoped);
     yield* Effect.forever(
       Effect.sleep("30 minutes").pipe(
         Effect.andThen(

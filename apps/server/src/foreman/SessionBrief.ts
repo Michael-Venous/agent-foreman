@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
+import type { HardwareState } from "./GoalHardware.ts";
 import { readHardwarePolicy } from "./HardwarePolicy.ts";
 import { liveReading } from "./liveReading.ts";
 import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
@@ -418,6 +419,43 @@ export const warmResources = () => void resourceStatus();
 
 // @effect-diagnostics-next-line globalDate:off -- Match the wall clock used by the local lock metadata and SQLite timestamps.
 const wallTime = () => Date.now();
+function minutes(at: number | null) {
+  const left = at === null ? null : Math.round((at - wallTime()) / 60_000);
+  return left === null || left < 0 ? "" : `, ${left} min left`;
+}
+const jobLine = (job: PublicJob) =>
+  `${job.session || job.contact || "someone"}${job.task ? ` (${excerpt(job.task, 60)})` : ""}`;
+/** One line per device: who has it, who waits, and how full it is. */
+export function describeDevices(devices: readonly LocalDeviceStatus[]) {
+  return devices.map((d) => {
+    const state =
+      d.personal !== null
+        ? "reserved by the owner"
+        : d.holder
+          ? `${jobLine(d.holder)}${minutes(d.holder.eta)}`
+          : d.busy
+            ? "no job, but in use outside the queue"
+            : "free";
+    const first = d.waiting.slice(0, 3).map((job) => job.session || "someone");
+    const more = d.waiting.length > 3 ? ` and ${d.waiting.length - 3} more` : "";
+    return `${d.id}: ${state}${
+      d.waiting.length > 0 ? `; queue: ${first.join(", ")}${more}` : ""
+    }${d.total > 0 ? `; ${Math.round(d.used / 1024)}/${Math.round(d.total / 1024)} GB` : ""}`;
+  });
+}
+
+function describePolicy(value: unknown) {
+  const { allowed, priority = {}, profile } = (value ?? {}) as {
+    allowed?: string[];
+    priority?: Record<string, number>;
+    profile?: boolean;
+  };
+  const levels = Object.entries(priority).map(([device, level]) => `${device}=${level}`);
+  return `Your pins: ${allowed?.join(", ") ?? "none, any device"}${
+    levels.length > 0 ? `; priority ${levels.join(", ")}` : ""
+  }${profile ? "; profile jobs" : ""}`;
+}
+
 export async function resourceReport(id: string) {
   // OpenCode uses a shared server. Pass the invoking thread explicitly to the host scheduler.
   const [devices, remote, policy] = await Promise.all([
@@ -427,11 +465,11 @@ export async function resourceReport(id: string) {
       .then(({ stdout }) => JSON.parse(stdout))
       .catch(() => null),
   ]);
-  return JSON.stringify({
-    policy,
-    configure: "gpu policy --contact " + quoteResourceArg(id),
-    ...mergeStatus(devices, remote ?? null),
-  });
+  const merged = mergeStatus(devices, remote ?? null).devices;
+  return [
+    policy ? describePolicy(policy.policy) : "Your pins could not be read; see `gpu policy`.",
+    ...(merged ? describeDevices(merged) : ["The queue could not be read; try `gpu status`."]),
+  ].join("\n");
 }
 
 const gpuBin = join(homedir(), ".local/bin/gpu");
@@ -454,6 +492,44 @@ export function monitorSystems() {
       readings.flatMap(({ host, value }) => (value === undefined ? [] : [[host, value]])),
     ),
     refreshing: readings.some((r) => r.refreshing),
+  };
+}
+
+type Readable = { memory_free?: number | null; disk_free?: number | null };
+const share = (percent: number | null | undefined) =>
+  typeof percent === "number" ? percent / 100 : null;
+const computers = new Map<string, HardwareState["computers"] extends ReadonlyMap<string, infer V> ? V : never>();
+/** Reads a computer's free memory and disk for the goal scheduler. */
+export async function readComputer(host: string) {
+  const reading = (await machines.find((m) => m.host === host)?.reading.current()) as
+    | Readable
+    | null
+    | undefined;
+  if (!reading) return;
+  computers.set(host, {
+    at: wallTime(),
+    memory: share(reading.memory_free),
+    disk: share(reading.disk_free),
+  });
+}
+
+/** What the goal scheduler plans with. It never waits for a slow driver or an offline computer. */
+export async function hardwareState(): Promise<HardwareState> {
+  const { devices, remote } = await resourceStatus();
+  // The render PC's guard also holds it for a moment after any remote login. Only a person counts.
+  const person = remote?.mode === "manual" || remote?.ownerOnDesktop === true;
+  return {
+    devices: new Map(
+      (devices ?? []).map((d) => [
+        d.id,
+        {
+          held: d.personal !== null || (person && d.holder !== null && d.holder === remote?.holder),
+          user: d.holder ? d.holder.root || d.holder.contact : null,
+          queue: d.waiting.map((job) => job.root || job.contact),
+        },
+      ]),
+    ),
+    computers,
   };
 }
 

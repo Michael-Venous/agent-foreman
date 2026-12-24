@@ -31,7 +31,7 @@ import {
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
-  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadListAnswer,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendInput,
@@ -246,9 +246,9 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
+    'List threads newest first, in one project or with `allProjects`. Find one with `titleContains`. Subagents are left out unless `includeSubagents`. `detail: "full"` adds every field. Page with `cursor`.',
   parameters: OrchestratorMcpThreadListInput,
-  success: OrchestratorMcpThreadListResult,
+  success: OrchestratorMcpThreadListAnswer,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -561,7 +561,7 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "The owner's goal board. `board` reads it. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done. `ownerGate` holds later tasks until the owner approves this one. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId.",
+    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices` and `heavy`; both can change while it runs. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
@@ -575,8 +575,12 @@ const GoalsTool = Tool.make("goals", {
       "redo",
       "answer",
       "remove",
+      "hold",
+      "release",
+      "batch",
     ]),
     ...goalActionFields,
+    changes: Schema.optional(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
   }),
   success: Schema.Struct({ result: Schema.String }),
   failure: OrchestratorMcpFailure,

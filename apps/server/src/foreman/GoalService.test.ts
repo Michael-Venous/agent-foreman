@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { applyReport, makeGoalEngine } from "./GoalEngine.ts";
 import {
+  describeChange,
   describeGoals,
   goalAction,
+  goalBatch,
   goalsReminder,
   matchSession,
   sessionState,
@@ -15,6 +17,7 @@ import {
   type GoalActor,
   type Goals,
 } from "./GoalService.ts";
+import { unknownHardware } from "./GoalHardware.ts";
 import { GoalStore } from "./GoalStore.ts";
 
 const owner: GoalActor = { kind: "owner" };
@@ -24,6 +27,7 @@ const worker: GoalActor = { kind: "session", threadId: "worker" };
 let dir: string;
 let store: GoalStore;
 let goals: Goals;
+let kicks = 0;
 
 const act = (input: GoalActionInput, actor: GoalActor = owner) =>
   Effect.runPromise(goalAction(goals, input, actor));
@@ -41,11 +45,15 @@ beforeEach(async () => {
     spawn: () => Effect.die("unused"),
     place: () => Effect.void,
     retire: () => Effect.void,
+    hardware: () => Effect.succeed(unknownHardware),
+    pins: (id) => (id === "pinned" ? ["7600"] : null),
   });
   goals = {
     store,
     engine,
-    kick: Effect.void,
+    kick: Effect.sync(() => void kicks++),
+    together: (changes) => changes,
+    sessionNames: Effect.succeed(new Map([["s", "film"]])),
     findSession: (reference) => Effect.succeed(reference),
     startCleanup: () => Effect.die("unused"),
     cleaning: () => false,
@@ -183,6 +191,98 @@ describe("goal actions", () => {
     applyReport(store, "worker", { state: "question", text: "Which card?", ask: "manager" });
     expect(only().items[0]).toMatchObject({ forManager: true });
     expect(describeGoals(store.listGoals())).toContain("Which card?");
+  });
+
+  it("saves several changes at once, with nothing starting in between", async () => {
+    kicks = 0;
+    const batch = (changes: ReadonlyArray<Record<string, unknown>>) =>
+      Effect.runPromise(goalBatch(goals, changes, manager));
+    const made = await batch([
+      { action: "save_goal", title: "Film", result: "Cut" },
+      { action: "save_task", goalId: "#1", title: "Bake", devices: ["3090", "3080"], heavy: true },
+      { action: "save_task", goalId: "#1", title: "Edit", after: ["#2"], devices: [] },
+      { action: "hold", taskId: "#3", text: "until the bake is reviewed" },
+    ]);
+    expect(kicks).toBe(1);
+    const film = store.listGoals().find((g) => g.title === "Film")!;
+    expect(film.tasks).toMatchObject([
+      { title: "Bake", devices: ["3090", "3080"], heavy: true, held: null },
+      { title: "Edit", devices: [], after: [film.tasks[0]!.id], held: "until the bake is reviewed" },
+    ]);
+    expect(describeChange(store, made[1]!)).toContain("devices 3090 or 3080 · heavy");
+    await expect(
+      batch([
+        { action: "save_goal", goalId: film.id, rank: 3 },
+        { action: "save_task", goalId: film.id, title: "x", device: "3090" },
+      ]),
+    ).rejects.toThrow("Change 2 failed, 1 to 1 were saved");
+    expect(store.getGoal(film.id)!.rank).toBe(3);
+    expect(store.getGoal(film.id) && store.listTasks(film.id)).toHaveLength(2);
+  });
+
+  it("holds a waiting task until it is released", async () => {
+    await act({ action: "save_task", goalId: only().id, title: "one" });
+    const taskId = only().tasks[0]!.id;
+    await expect(act({ action: "hold", taskId })).rejects.toThrow("reason");
+    await expect(act({ action: "hold", taskId, text: "x" }, worker)).rejects.toThrow("manager");
+    await act({ action: "hold", taskId, text: "disk is full" }, manager);
+    expect(describeGoals(store.listGoals())).toContain("On hold: disk is full");
+    await act({ action: "release", taskId }, manager);
+    expect(store.getTask(taskId)!.held).toBeNull();
+  });
+
+  it("changes only the hardware of a task that started", async () => {
+    await act({ action: "save_task", goalId: only().id, title: "one", sessionId: "s" });
+    const taskId = only().tasks[0]!.id;
+    store.updateTask(taskId, { status: "working", startedAt: 1 });
+    await act({ action: "save_task", taskId, devices: ["mac"], heavy: true });
+    expect(store.getTask(taskId)).toMatchObject({ devices: ["mac"], heavy: true });
+    await expect(act({ action: "save_task", taskId, brief: "new" })).rejects.toThrow("started");
+    store.updateTask(taskId, { status: "done" });
+    await expect(act({ action: "save_task", taskId, devices: [] })).rejects.toThrow("started");
+  });
+
+  it("refuses devices that the session's pins rule out", async () => {
+    const goalId = only().id;
+    const plan = { action: "save_task", goalId, title: "one", sessionId: "pinned" } as const;
+    await expect(act({ ...plan, devices: ["3090"] })).rejects.toThrow("pinned to 7600");
+    await act({ ...plan, devices: ["3090", "7600"] });
+  });
+
+  it("puts a draft aside without approving it", async () => {
+    const goalId = only().id;
+    await act({ action: "pause", goalId });
+    expect(only().status).toBe("paused");
+    await act({ action: "resume", goalId });
+    expect(only().status).toBe("draft");
+    await act({ action: "pause", goalId });
+    await act({ action: "approve", goalId });
+    await act({ action: "pause", goalId });
+    await act({ action: "resume", goalId });
+    expect(only().status).toBe("active");
+  });
+
+  it("shows names and saves words, and one goal in full", async () => {
+    const goalId = only().id;
+    await act({ action: "save_goal", goalId, boundaries: "No spending" });
+    await act({
+      action: "save_task",
+      goalId,
+      title: "work",
+      sessionId: "s",
+      brief: "Film the car",
+      ownerGate: true,
+      provider: "claudeAgent",
+      model: "claude-opus-5-6",
+    });
+    const names = new Map([["s", "film"]]);
+    const board = describeGoals(store.listGoals(), names);
+    expect(board).toContain("@ “film” · owner gate · claudeAgent/claude-opus-5-6");
+    expect(board).not.toContain("No spending");
+    const full = describeGoals(store.listGoals(), names, true);
+    expect(full).toContain("“film” (s)");
+    expect(full).toContain("Brief: Film the car");
+    expect(full).toContain("No spending");
   });
 
   it("finds a session by the name the owner uses, and only when it is clear", () => {

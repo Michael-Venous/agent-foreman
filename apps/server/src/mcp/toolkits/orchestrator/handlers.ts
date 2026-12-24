@@ -2,6 +2,8 @@ import {
   CommandId,
   MessageId,
   OrchestratorMcpFailure,
+  type OrchestratorMcpThreadBrief,
+  type OrchestratorMcpThreadListItem,
   ThreadId,
 } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
@@ -23,7 +25,14 @@ import {
   type NodeGraphSnapshot,
 } from "../../../foreman/NodeGraphStore.ts";
 import { applyReport } from "../../../foreman/GoalEngine.ts";
-import { describeGoals, getPrimaryGoals, goalAction } from "../../../foreman/GoalService.ts";
+import { hardwareLine } from "../../../foreman/GoalHardware.ts";
+import {
+  describeChange,
+  describeGoals,
+  getPrimaryGoals,
+  goalAction,
+  goalBatch,
+} from "../../../foreman/GoalService.ts";
 import { buildNodeGraphTeamStatus } from "../../../foreman/NodeGraphTeamContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -34,7 +43,33 @@ const groupsHidden = Effect.map(
   McpInvocationContext.McpInvocationContext,
   (scope) => scope.threadGroups !== true,
 );
-const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T): T =>
+  // Group is optional, so what is left is still a T.
+  thread as unknown as T;
+
+type ListedThread = OrchestratorMcpThreadListItem | OrchestratorMcpThreadBrief;
+/** Cuts a listed thread down to what finding it needs. An older linked machine sends all of it. */
+export const briefThread = (
+  thread: ListedThread,
+  allProjects: boolean,
+): OrchestratorMcpThreadBrief => ({
+  threadId: thread.threadId,
+  // A Markdown link already shows the title.
+  ...(thread.link?.startsWith("[") ? {} : { title: thread.title }),
+  ...(thread.link === undefined ? {} : { link: thread.link }),
+  ...(allProjects && thread.projectId ? { projectId: thread.projectId } : {}),
+  status: thread.status,
+  model: thread.model,
+  updatedAt: thread.updatedAt,
+  ...(thread.waitingForInput ? { waitingForInput: true } : {}),
+  ...(thread.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
+  ...(thread.pinned ? { pinned: true } : {}),
+  ...(thread.settled ? { settled: true } : {}),
+  ...(thread.snoozed ? { snoozed: true } : {}),
+  ...(thread.group ? { group: thread.group } : {}),
+  ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
+  ...(thread.openPullRequestCount ? { openPullRequestCount: thread.openPullRequestCount } : {}),
+});
 
 const goalsFailure = (error: unknown) =>
   new OrchestratorMcpFailure({
@@ -53,21 +88,32 @@ const handlers = {
   goals: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { goals, threadId } = yield* goalsCaller("goals");
-      const { action } = input;
+      const { changes = [], ...change } = input;
+      const { action } = change;
       if (action === "board")
         return {
           result: describeGoals(
             input.goalId
               ? goals.store.listGoals().filter((g) => g.id === input.goalId)
               : goals.store.listGoals({ finished: 5 }),
+            yield* goals.sessionNames,
+            input.goalId !== undefined,
           ),
         };
-      const goal = yield* goalAction(
-        goals,
-        { ...input, action },
-        { kind: "session", threadId },
+      const actor = { kind: "session", threadId } as const;
+      const saved = yield* (
+        action === "batch"
+          ? goalBatch(goals, changes, actor)
+          : Effect.map(goalAction(goals, { ...change, action }, actor), (one) => [one])
       ).pipe(Effect.mapError(goalsFailure));
-      return { result: goal ? describeGoals([goals.store.view(goal)]) : "Done." };
+      const names = yield* goals.sessionNames;
+      return {
+        result: saved
+          .map((one, i) =>
+            [...(saved.length > 1 ? [`#${i + 1}`] : []), describeChange(goals.store, one, names)].join(" "),
+          )
+          .join("\n"),
+      };
     }),
   ),
   goal_report: McpToolAccess.actsAsCaller((input) =>
@@ -99,8 +145,11 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_resources");
       const id = caller.thread.threadId;
+      const task = getPrimaryGoals()?.store.taskForThread(id);
+      const planned = task ? hardwareLine(task) : null;
+      const report = yield* Effect.promise(() => resourceReport(id));
       return {
-        status: yield* Effect.promise(() => resourceReport(id)),
+        status: planned ? `${planned}\n${report}` : report,
         run: resourceCommand(
           id,
           input.target,
@@ -259,13 +308,31 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.listThreads(scope, input);
+        const { detail, ...query } = input;
+        const listed = yield* service.listThreads(scope, {
+          ...query,
+          includeSubagents: input.includeSubagents === true,
+        });
+        const threads: ReadonlyArray<ListedThread> =
+          detail === "full"
+            ? listed.threads
+            : listed.threads.map((t) => briefThread(t, input.allProjects === true));
+        return { ...listed, threads };
       }),
     ),
-    (_input, _environmentId, listed) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...listed, threads: listed.threads.map(withoutGroup) } : listed,
-      ),
+    (input, _environmentId, listed) =>
+      Effect.map(groupsHidden, (hidden) => {
+        const threads: ReadonlyArray<ListedThread> = hidden
+          ? listed.threads.map((t) => withoutGroup(t))
+          : listed.threads;
+        return {
+          ...listed,
+          threads:
+            input.detail === "full"
+              ? threads
+              : threads.map((t) => briefThread(t, input.allProjects === true)),
+        };
+      }),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>
