@@ -531,6 +531,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   /** Sessions that stopped because they lack a device, with the end of their last turn. */
   const paused = new Map<string, number>();
+  /** Waiting tasks that had all they need while their session was in a turn, at the last look. */
+  let inTurn: ReadonlySet<string> = new Set();
 
   const follow = Effect.fnUntraced(function* (goal: Goal, task: GoalTask) {
     const session = yield* runtime.session(task.threadId!);
@@ -592,7 +594,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (goal.status !== "active") setWait(task, `Waiting for the ${wants(task)}`);
       return;
     }
-    if (announced) return setWait(task, task.announced ?? task.wait);
+    if (announced) return setWait(task, task.announced ?? "Waiting for what its session announced");
     if (runtime.now() - (session.latestRunCompletedAt ?? 0) < QUIET_MS) return;
     if (task.nudges > 0) return block(task, goal, "it ended without reporting a result");
     const run = yield* attempt(
@@ -838,7 +840,15 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       lenders,
       borrowers,
     };
-    const clear = (task: GoalTask) => task.has.every((d) => isClear(hardware, d, task.threadId));
+    const clear = (task: GoalTask) =>
+      task.has.every((device) => {
+        // A sharer's jobs are short and go after the owner's, so nobody waits for them to run out.
+        const user = hardware.devices.get(device)?.user;
+        const guest = running.some(
+          (t) => t.shared && t.threadId === user && t.devices?.includes(device),
+        );
+        return guest || isClear(hardware, device, task.threadId);
+      });
     /** Tasks that only a device keeps from working. */
     const lacking: GoalTask[] = [];
 
@@ -890,7 +900,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           store.updateTask(task.id, { has: [] });
       }
     // Work that others wait for goes first, then checks, then the goals' own order.
-    const urgency = (t: GoalTask) => (plan.borrowers.has(t.id) ? 0 : t.kind === "check" ? 1 : 2);
+    // A session often works on its next task already, so a check doesn't take that one's device.
+    const at = ready.filter(
+      (r) =>
+        r.task.has.length > 0 &&
+        satisfied(r.task) &&
+        (r.turn !== undefined || inTurn.has(r.task.id)),
+    );
+    const settled = new Set(at.map((r) => r.task.id));
+    inTurn = new Set(at.flatMap((r) => (r.turn === undefined ? [] : [r.task.id])));
+    const urgency = (t: GoalTask) =>
+      plan.borrowers.has(t.id) ? 0 : settled.has(t.id) ? 1 : t.kind === "check" ? 2 : 3;
     ready.sort((a, b) => urgency(a.task) - urgency(b.task));
 
     for (const [index, { view, task: { id }, session, runs, turn }] of ready.entries()) {

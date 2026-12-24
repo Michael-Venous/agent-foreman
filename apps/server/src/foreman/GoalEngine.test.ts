@@ -891,6 +891,43 @@ describe("hardware", () => {
     expect(has(last.id)).toEqual(["3080"]);
   });
 
+  it("lets no check take the device of a task whose session is already at work", async () => {
+    const checked = goal("Checked", true);
+    const work = task(checked, "work", { threadId: "b", devices: ["3080"] });
+    const build = task(goal("Build"), "build", { threadId: "a", devices: ["3080"] });
+    sessions.set("a", { ...idle, idle: false, busy: "Working" });
+    store.updateTask(work.id, { status: "working", startedAt: now, shared: true });
+    await tick();
+    expect(has(build.id)).toEqual(["3080"]);
+    done("b");
+    await tick();
+    await tick();
+    const check = store.listTasks(checked.id).find((t) => t.kind === "check")!;
+    expect([has(build.id), has(check.id)]).toEqual([["3080"], []]);
+    // Not in the moment between that turn and the start either.
+    end("a");
+    await tick();
+    expect(status(build.id)).toBe("working");
+    done("a");
+    await tick();
+    expect(has(check.id)).toEqual(["3080"]);
+  });
+
+  it("starts a task while others that share its device still run jobs there", async () => {
+    const guest = task(goal("Guest"), "guest", {
+      threadId: "b",
+      devices: ["3080"],
+      shared: true,
+    });
+    await tick();
+    use("3080", "b");
+    const build = task(goal("Build"), "build", { threadId: "a", devices: ["3080"] });
+    await tick();
+    expect(status(build.id)).toBe("working");
+    expect(told("a").at(-1)).toContain("the 3080 is yours alone");
+    expect(status(guest.id)).toBe("working");
+  });
+
   it("goes by goal rank when a task at work needs a device too", async () => {
     const build = task(goal("Build"), "build", { threadId: "a", devices: ["3080"] });
     const film = task(goal("Film"), "film", { threadId: "b", devices: [] });
