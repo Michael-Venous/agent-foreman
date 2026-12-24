@@ -50,6 +50,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { runStartCheck, startCheckOf } from "../foreman/StartCheck.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -1185,6 +1186,21 @@ export const layer = Layer.effect(
             return { task: active, threadId: null, dispatchFailed: false };
           }
         }
+        // Its own check decides whether there is anything to do, before a session starts.
+        const check =
+          webhook === undefined && active.runtimeMode === "full-access"
+            ? startCheckOf(active.prompt)
+            : null;
+        const checked =
+          check === null
+            ? null
+            : yield* Effect.promise(() => runStartCheck(check, { force: trigger === "manual" }));
+        if (checked?.start === false) {
+          if (trigger === "manual")
+            return yield* taskError(`Not started: ${checked.reason}`, { taskId: task.id });
+          yield* rescheduleMissedRun(active, yield* localNow, checked.reason);
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
         if (webhook !== undefined) {
           const reason =
@@ -1224,7 +1240,7 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
+        const prompt = webhook?.prompt ?? checked?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while

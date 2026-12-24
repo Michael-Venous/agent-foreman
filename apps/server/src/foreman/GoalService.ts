@@ -42,6 +42,7 @@ import {
   type GoalTask,
   type GoalView,
 } from "./GoalStore.ts";
+import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
 import { getNodeGraphStoreForStateDir, type T3NodeGraphStore } from "./NodeGraphStore.ts";
 import { hardwareState, readComputer } from "./SessionBrief.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, runCleanup } from "./SessionCleanup.ts";
@@ -902,6 +903,22 @@ export const layer = Layer.effect(
     yield* Effect.forever(Effect.sleep("10 seconds").pipe(Effect.andThen(run)), {
       disableYield: true,
     }).pipe(Effect.forkScoped);
+    yield* Effect.forever(
+      Effect.promise(() => limitsProblem()).pipe(
+        Effect.map((problem) => {
+          const manager = store.getMeta("manager");
+          if ((problem ?? "") === (store.getMeta(LIMITS_KEY) ?? "") || (problem && !manager)) return;
+          store.setMeta(LIMITS_KEY, problem ?? "");
+          if (problem)
+            store.addWake(
+              manager!,
+              `the improvement loops are stopped: ${problem}. Only the owner changes that. Put it back from Git and find out who changed it.`,
+            );
+        }),
+        Effect.andThen(Effect.sleep("10 minutes")),
+      ),
+      { disableYield: true },
+    ).pipe(Effect.forkScoped);
     let minute = 0;
     yield* Effect.forever(
       Effect.suspend(() =>
