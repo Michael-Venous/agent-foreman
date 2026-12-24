@@ -86,6 +86,17 @@ export function sessionState(
   };
 }
 
+/** An exact ID or title wins, then the only title containing the reference. */
+export function matchSession(
+  sessions: ReadonlyArray<{ readonly id: string; readonly title: string }>,
+  reference: string,
+): string | null {
+  const wanted = reference.trim().toLowerCase();
+  const exact = sessions.filter((s) => s.id === reference || s.title.toLowerCase() === wanted);
+  const found = exact.length > 0 ? exact : sessions.filter((s) => s.title.toLowerCase().includes(wanted));
+  return found.length === 1 ? found[0]!.id : null;
+}
+
 /** The first free spot in rows below a node, so new sessions never cover others. */
 export function freeSpot(graph: T3NodeGraphStore, under: string): { x: number; y: number } | null {
   const nodes = graph
@@ -226,10 +237,12 @@ export interface Goals {
   readonly engine: GoalEngine;
   /** Applies a change now instead of at the next check. */
   readonly kick: Effect.Effect<void>;
-  /** Deletes finished sessions. `ids` is the list the owner approved, which also turns on daily runs. */
-  readonly cleanup: (ids?: readonly string[]) => Effect.Effect<CleanupResult>;
+  /** Finds a session by ID or title, so agents can name one the way the owner does. */
+  readonly findSession: (reference: string) => Effect.Effect<string, Error>;
+  /** Deletes the finished sessions on a list the owner approved, and repeats daily from then on. */
+  readonly startCleanup: (ids: readonly string[]) => Effect.Effect<void>;
+  readonly cleaning: () => boolean;
 }
-export type CleanupResult = Effect.Success<ReturnType<typeof runCleanup>>;
 
 let primary: Goals | null = null;
 /** MCP handlers and routes reach the running service here, as they do the node graph's store. */
@@ -252,7 +265,7 @@ export const goalActionFields = {
   }),
   rank: Schema.optional(Schema.Finite).annotate({ description: "Lower runs first." }),
   brief: text,
-  sessionId: text,
+  sessionId: Schema.optional(Schema.String).annotate({ description: "ID or title." }),
   under: text,
   context: Schema.optional(Schema.Literals(["auto", "keep", "compact", "clear"])).annotate({
     description: "auto: keep for the same goal, clear for a new one.",
@@ -381,13 +394,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (input.after && waitsOn(store, input.after, new Set([target.id, ...(task ? [task.id] : [])])))
         return yield* refuse("These tasks would wait for each other.");
       if (input.provider && !input.model) return yield* refuse("Give the model with the provider.");
+      const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
+      const under = input.under && (yield* goals.findSession(input.under));
       const saved = task ?? store.createTask(target.id, { title: input.title!.trim() });
       store.updateTask(saved.id, {
         title: input.title?.trim() || undefined,
         brief: input.brief,
-        threadId: input.sessionId,
-        temporary: input.sessionId ? false : task ? undefined : true,
-        under: input.under,
+        threadId: sessionId || undefined,
+        temporary: sessionId ? false : task ? undefined : true,
+        under: under || undefined,
         context: input.context,
         after: input.after,
         ownerGate: input.ownerGate,
@@ -401,6 +416,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     case "approve": {
       if (!target) return yield* refuse("Choose a goal.");
       if (target.status !== "draft") return yield* refuse("It is already approved.");
+      if (!owner && target.doneWhen.length === 0)
+        return yield* refuse("Add doneWhen first, so everyone agrees on what finished means.");
       if (!owner && !input.text?.trim())
         return yield* refuse("Quote the owner's go-ahead in text. Don't approve without one.");
       approveGoal(
@@ -484,7 +501,9 @@ export function describeGoals(views: readonly GoalView[]): string {
           .filter((t) => t.status !== "cancelled")
           .map(
             (t) =>
-              `  ${t.id} [${t.status}] ${t.title}${t.threadId ? ` @ ${t.threadId}` : " @ new session"}${
+              `  ${t.id} [${t.status}] ${t.title}${t.threadId
+                  ? ` @ ${t.threadId}`
+                  : " @ a new temporary session (set sessionId to use an existing one)"}${
                 t.after.length > 0 ? ` after ${t.after.join(", ")}` : ""
               }${t.wait ? ` — ${t.wait}` : ""}${
                 t.status === "done" && t.summary ? ` — ${t.summary.slice(0, 300)}` : ""
@@ -525,27 +544,51 @@ export const layer = Layer.effect(
       ),
     );
     const orchestrator = yield* OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
     const graph = getNodeGraphStoreForStateDir(config.stateDir);
-    const cleaning = yield* Semaphore.make(1);
-    const cleanup: Goals["cleanup"] = (ids) =>
-      Effect.gen(function* () {
-        if (ids) store.setMeta(CLEANUP_APPROVED_KEY, String(Date.now()));
-        const result = yield* runCleanup({
-          stateDir: config.stateDir,
-          graph,
-          orchestrator,
-          now: Date.now(),
-          ...(ids ? { ids } : {}),
-        });
-        store.setMeta(CLEANUP_LAST_KEY, JSON.stringify({ at: Date.now(), ...result }));
-        yield* Effect.logInfo("foreman.cleanup.completed", result);
-        return result;
-      }).pipe(cleaning.withPermits(1));
+    let cleaning = false;
+    const cleanup = (ids?: readonly string[]) =>
+      Effect.suspend(() => {
+        if (cleaning) return Effect.void;
+        cleaning = true;
+        return Effect.gen(function* () {
+          const result = yield* runCleanup({
+            stateDir: config.stateDir,
+            graph,
+            orchestrator,
+            now: Date.now(),
+            ...(ids ? { ids } : {}),
+          });
+          store.setMeta(CLEANUP_LAST_KEY, JSON.stringify({ at: Date.now(), ...result }));
+          yield* Effect.logInfo("foreman.cleanup.completed", result);
+        }).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("foreman.cleanup.failed", { cause })),
+          Effect.ensuring(Effect.sync(() => void (cleaning = false))),
+        );
+      });
     const goals: Goals = {
       store,
       engine,
       kick: run.pipe(Effect.forkIn(scope), Effect.asVoid),
-      cleanup,
+      findSession: (reference) =>
+        threads.listProjectThreads({ includeSubagents: false }).pipe(
+          Effect.mapError((cause) => new Error(String(cause))),
+          Effect.flatMap((listed) => {
+            const found = matchSession(
+              listed.map((t) => ({ id: String(t.id), title: t.title })),
+              reference,
+            );
+            return found === null
+              ? refuse(`No single session matches “${reference}”. Use its ID from t3_thread_list.`)
+              : Effect.succeed(found);
+          }),
+        ),
+      startCleanup: (ids) =>
+        Effect.suspend(() => {
+          store.setMeta(CLEANUP_APPROVED_KEY, String(Date.now()));
+          return cleanup(ids).pipe(Effect.forkIn(scope), Effect.asVoid);
+        }),
+      cleaning: () => cleaning,
     };
     primary = goals;
     yield* Effect.addFinalizer(() => Effect.sync(() => void (primary = null)));
@@ -559,11 +602,10 @@ export const layer = Layer.effect(
             const last = JSON.parse(store.getMeta(CLEANUP_LAST_KEY) ?? "{}") as { at?: number };
             return store.getMeta(CLEANUP_APPROVED_KEY) !== null &&
               Date.now() - (last.at ?? 0) > 86_400_000
-              ? cleanup().pipe(Effect.asVoid)
+              ? cleanup()
               : Effect.void;
           }),
         ),
-        Effect.catchCause((cause) => Effect.logWarning("foreman.cleanup.failed", { cause })),
       ),
       { disableYield: true },
     ).pipe(Effect.forkScoped);

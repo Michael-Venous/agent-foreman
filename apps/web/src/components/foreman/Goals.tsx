@@ -25,6 +25,7 @@ import { Textarea } from "../ui/textarea";
 import {
   goalAction,
   setGoalsOpen,
+  startCleanup,
   useGoals,
   type CleanupResult,
   type Goal,
@@ -52,6 +53,9 @@ const TONES: Record<GoalTone, { readonly text: string; readonly dot: string }> =
   draft: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
   done: { text: "text-emerald-500", dot: "bg-emerald-500" },
 };
+
+/** Reports are written for chat, where backticks mark code. */
+const plain = (text: string) => text.replaceAll("`", "");
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -213,7 +217,7 @@ function Needs({ goal }: { goal: Goal }) {
         const task = need.task ? { taskId: need.task.id } : {};
         return (
           <div key={need.key} className="space-y-2">
-            <p className="text-sm whitespace-pre-wrap">{need.text}</p>
+            <p className="text-sm whitespace-pre-wrap">{plain(need.text)}</p>
             <Files files={need.item?.files ?? need.task?.files ?? lastFiles(goal)} />
             {need.kind === "question" ? (
               <Reply
@@ -296,7 +300,7 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
         {task.wait ? <div className="text-xs text-muted-foreground">{task.wait}</div> : null}
         {task.status === "done" && task.summary ? (
           <p className="line-clamp-3 text-xs text-muted-foreground" title={task.summary}>
-            {task.summary}
+            {plain(task.summary)}
           </p>
         ) : null}
         {task.threadId ? (
@@ -505,7 +509,7 @@ function Extras({ goal }: { goal: Goal }) {
           <div className="text-[11px] font-medium text-muted-foreground">
             {item.kind === "look" ? "Early look" : "Idea"}
           </div>
-          <p className="text-sm whitespace-pre-wrap">{item.text}</p>
+          <p className="text-sm whitespace-pre-wrap">{plain(item.text)}</p>
           <Files files={item.files} />
           {replying === item.id ? (
             <Reply
@@ -551,7 +555,7 @@ function Extras({ goal }: { goal: Goal }) {
         <Field label="Also improved">
           <ul className="list-disc space-y-0.5 pl-4 text-xs">
             {extras.map((item) => (
-              <li key={item.id}>{item.text}</li>
+              <li key={item.id}>{plain(item.text)}</li>
             ))}
           </ul>
         </Field>
@@ -591,7 +595,12 @@ function GoalDetails({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
                 <span className="min-w-0">
                   {line.text}
                   {line.evidence ? (
-                    <span className="block text-xs text-muted-foreground">{line.evidence}</span>
+                    <span
+                      className="line-clamp-2 text-xs text-muted-foreground"
+                      title={line.evidence}
+                    >
+                      {plain(line.evidence)}
+                    </span>
                   ) : null}
                 </span>
               </li>
@@ -728,7 +737,7 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
             </span>
           </span>
           {open ? null : (
-            <span className="line-clamp-2 text-xs text-muted-foreground">{goalNow(goal)}</span>
+            <span className="line-clamp-2 text-xs text-muted-foreground">{plain(goalNow(goal))}</span>
           )}
           {total > 0 && goal.status !== "done" ? (
             <span className="flex items-center gap-2">
@@ -767,12 +776,15 @@ interface Candidate {
 const size = (bytes: number) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
 const cleaned = (result: CleanupResult) =>
-  `${result.subagents} finished subagents and ${result.conversations} old conversations deleted, ${size(result.bytes)} freed`;
+  `${result.subagents} finished subagents and ${result.conversations} old conversations deleted${
+    result.bytes >= 1e6 ? `, ${size(result.bytes)} freed` : ""
+  }`;
 
 function Cleanup({ board }: { board: GoalBoard }) {
   const { busy, error, run } = useAction();
   const [list, setList] = useState<readonly Candidate[] | null>(null);
-  const { last, approved } = board.cleanup;
+  const { last, approved, running } = board.cleanup;
+  const bytes = (list ?? []).reduce((sum, c) => sum + c.bytes, 0);
   return (
     <section className="space-y-2 rounded-xl border border-border p-3 text-xs">
       <div className="flex items-center justify-between gap-2">
@@ -780,7 +792,7 @@ function Cleanup({ board }: { board: GoalBoard }) {
         <Button
           size="xs"
           variant="outline"
-          disabled={busy}
+          disabled={busy || running}
           onClick={() =>
             void run(async () =>
               setList(
@@ -796,7 +808,9 @@ function Cleanup({ board }: { board: GoalBoard }) {
         </Button>
       </div>
       <p className="text-muted-foreground">
-        {last
+        {running
+          ? "Deleting now."
+          : last
           ? `${new Date(last.at).toLocaleDateString()}: ${cleaned(last)}.`
           : "Subagents finished for 7 days and conversations cleared 14 days ago."}{" "}
         {approved ? "Runs daily." : "Off until you approve the first list."}
@@ -831,16 +845,14 @@ function Cleanup({ board }: { board: GoalBoard }) {
               disabled={busy}
               onClick={() =>
                 void run(async () => {
-                  await requestJson("/api/foreman/cleanup", {
-                    method: "POST",
-                    body: JSON.stringify({ ids: list.map((c) => c.id) }),
-                  });
+                  await startCleanup(list.map((c) => c.id));
                   setList(null);
                 })
               }
             >
-              {busy ? "Deleting…" : `Delete ${list.length} (${size(list.reduce((n, c) => n + c.bytes, 0))})`}
-              {approved || busy ? "" : " and repeat daily"}
+              {`Delete ${list.length}${bytes >= 1e6 ? ` (${size(bytes)})` : ""}${
+                approved ? "" : " and repeat daily"
+              }`}
             </Button>
           </>
         )
@@ -910,10 +922,11 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
         "flex h-dvh flex-col border-l border-border bg-background text-foreground [-webkit-app-region:no-drag]",
         overGraph
           ? "fixed inset-y-0 right-0 z-[210] w-full shadow-2xl sm:w-[26rem]"
-          : "w-[26rem] shrink-0 max-lg:fixed max-lg:inset-0 max-lg:z-[60] max-lg:w-full",
+          : // The window's own buttons stay in the top right corner, above the panel.
+            "w-[26rem] shrink-0 lg:pt-[var(--workspace-topbar-height)] max-lg:fixed max-lg:inset-0 max-lg:z-[60] max-lg:w-full",
       )}
     >
-      <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border px-3 max-lg:pt-safe wco:pr-(--workspace-native-controls-inset)">
+      <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border px-3 max-lg:pt-safe">
         <TargetIcon className="size-4" />
         <h2 className="flex-1 text-sm font-semibold">Goals</h2>
         {board?.managerId ? <SessionLink threadId={board.managerId}>Manager</SessionLink> : null}

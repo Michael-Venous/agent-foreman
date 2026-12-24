@@ -39,6 +39,14 @@ In Nodes, select **Overview** for all workspaces or tap a card's status for one 
 
 Choose context before the first message. **Personal** includes T3 Code tools. **Lean** omits T3 Code tools and retains the provider's own project and user configuration. All agent providers default to Personal unless the user selected Lean. For **Qwen · Bare**, use a new conversation. It sends only text turns to the local router on port 8100, and keeps its conversation files under the T3 Code state directory. To register it on this host, use a local ACP provider with instance ID `qwen-bare`, command `/usr/bin/node` and the absolute path to `scripts/qwen-bare.mjs` as its only argument.
 
+## Goals
+
+**Goals** beside Systems and Nodes opens the board next to the chat. A goal holds a result, its done-when checks, boundaries and the sessions working on it. Drafts do nothing until the owner selects **Start** or tells the manager session to go ahead. The badge counts only what the owner must answer or approve.
+
+`foreman/GoalEngine.ts` runs approved goals every 10 seconds without model turns. It starts a task when the tasks or goals in `after` are done and its session is free, saves notes and clears a session that moves to a new goal, asks a fresh session to check finished work, returns the first failure to the worker, and wakes the manager session for a second failure, a stuck session or a question. Workers use `goal_report`; the manager plans with `goals`. New sessions appear below their parent in Nodes and leave when the goal is approved. Goals live in `foreman-goals.sqlite` in the state directory.
+
+**Old session cleanup** on the board lists subagents finished for 7 days and Claude or Codex conversations replaced 14 days ago. Nothing is deleted until the owner approves the first list. It then runs daily and skips running, pinned and on-graph sessions.
+
 ## Hardware reservations
 
 Open **Nodes → Overview → session → Hardware**. Choose **Only** for a pin, exclude individual devices, or rank each device from Shared to P3. Apply changes once. A pin limits that session and its workers. Priority is for ready work, so other sessions can borrow idle devices. The profiling switch limits backlog and requires short ETAs.

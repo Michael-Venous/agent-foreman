@@ -114,6 +114,7 @@ const goalBoard = (goals: Goals) => ({
   limit: Number(goals.store.getMeta("limit") ?? DEFAULT_LIMIT),
   cleanup: {
     approved: goals.store.getMeta(CLEANUP_APPROVED_KEY) !== null,
+    running: goals.cleaning(),
     last: JSON.parse(goals.store.getMeta(CLEANUP_LAST_KEY) ?? "null") as unknown,
   },
 });
@@ -169,7 +170,8 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       const body = yield* readJsonBody();
       if (!Array.isArray(body.ids)) return jsonOk({ error: "Expected the reviewed list." }, 400);
       const ids = body.ids.filter((id): id is string => typeof id === "string");
-      return jsonOk({ result: yield* goals.cleanup(ids) });
+      yield* goals.startCleanup(ids);
+      return jsonOk(goalBoard(goals));
     }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(

@@ -4,7 +4,7 @@ This is the owner's T3 Code fork. Preserve legacy `agent-foreman` and `foreman` 
 
 ## Where to work
 
-- `apps/server` contains the Node server, CLI and MCP gateway. Graph storage, migration, scheduling and routes live under `src/foreman/`. Preserve Freeze checks in `src/mcp/threadAccess.ts`.
+- `apps/server` contains the Node server, CLI and MCP gateway. Graph storage, goals, migration, scheduling and routes live under `src/foreman/`. Preserve Freeze checks in `src/mcp/threadAccess.ts`.
 - `apps/web` contains the React client. Graph and thread controls live in `src/components/foreman/`.
 - `packages/` holds shared contracts, client runtime and provider integrations.
 
@@ -14,5 +14,5 @@ Use the repository's Node and pnpm versions. Run focused tests, for example `pnp
 
 Production uses `agent-foreman.service` on loopback port 3006 via Tailscale Serve. Check live work and pending deployments before restarting. Activate builds when idle to avoid interrupting sessions.
 
-- Keep runtime state in `~/.local/state/agent-foreman/`. Keep databases, logs, credentials and transcripts outside Git. Never delete native provider histories.
+- Keep runtime state in `~/.local/state/agent-foreman/`. Keep databases, logs, credentials and transcripts outside Git. Delete native provider histories only through the reviewed cleanup in `src/foreman/SessionCleanup.ts` and `SessionPruneService.ts`.
 - Commit and push finished changes to `main` without attribution trailers. Preserve the gitleaks hook and [upstream MIT attribution](THIRD_PARTY_MIT_T3CODE.txt).

@@ -72,6 +72,7 @@ export interface GoalBoard {
   readonly limit: number;
   readonly cleanup: {
     readonly approved: boolean;
+    readonly running: boolean;
     readonly last: (CleanupResult & { readonly at: number }) | null;
   };
 }
@@ -166,6 +167,16 @@ export function setGoalsOpen(open: boolean) {
     void refreshGoals();
     schedule();
   }
+}
+
+/** Deletes the listed sessions in the background; the board shows when it is done. */
+export async function startCleanup(ids: readonly string[]) {
+  receive(
+    await requestJson<GoalBoard>("/api/foreman/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  );
 }
 
 /** Sends one change and shows the board it returns. Throws with the server's reason. */

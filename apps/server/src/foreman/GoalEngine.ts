@@ -125,13 +125,19 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
             }`,
         ),
       )}`,
-      `You did not do this work. Try to find what is wrong with it: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. Finish with goal_report: "pass", or "fail" with the exact problems.`,
+      `You did not do this work. Try to find what is wrong with it: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. Finish with goal_report: "pass" with what the owner now has, or "fail" with the exact problems.`,
     ].join("\n\n");
   }
+  const others = store
+    .listTasks(goal.id)
+    .filter((t) => t.id !== task.id && t.kind === "work" && !FINISHED.has(t.status));
   return [
     `[Goal task ${task.id}] ${task.title}`,
     ...(full ? [`Goal: ${goal.title}`, ...goalText(goal)] : []),
     ...(task.brief ? [`Your part: ${task.brief}`] : []),
+    ...(full && others.length > 0
+      ? [`Other sessions handle, so leave it to them:\n${list(others.map((t) => t.title))}`]
+      : []),
     ...(background.length > 0 ? [`Already done:\n${list(background)}`] : []),
     ...(full && goal.approach ? [`Ideas you may use or ignore: ${goal.approach}`] : []),
     ...(task.note ? [`Change requested: ${task.note}`] : []),
@@ -258,15 +264,16 @@ export function applyReport(
       return task.ownerGate ? "Recorded. The owner reviews it next." : "Recorded.";
     }
     case "pass":
-      store.updateTask(task.id, { status: "done", summary: report.text, files });
+      store.updateTask(task.id, { status: "done", summary: report.text, files, wait: null });
       store.updateGoal(goal.id, {
         status: "review",
+        summary: report.text,
         checkFailures: 0,
         doneWhen: withEvidence(goal.doneWhen, report.evidence, true),
       });
       return "Recorded.";
     case "fail": {
-      store.updateTask(task.id, { status: "done", summary: report.text, files });
+      store.updateTask(task.id, { status: "done", summary: report.text, files, wait: null });
       store.addItem({
         goalId: goal.id,
         taskId: task.id,

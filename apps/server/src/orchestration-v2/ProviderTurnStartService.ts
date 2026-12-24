@@ -2979,7 +2979,9 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
+      const managesGoals =
+        goalsReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) !== "";
+      const deliverySession = carriesPendingContext || managesGoals
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
       return runExecution.startRootRun({

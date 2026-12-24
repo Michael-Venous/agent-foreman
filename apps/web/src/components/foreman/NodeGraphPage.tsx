@@ -31,6 +31,7 @@ import {
   Trash2Icon,
   Undo2Icon,
   XIcon,
+  TargetIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -573,7 +574,8 @@ export function NodeGraphPage() {
   );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
-  const goals = useGoals().board?.goals ?? [];
+  const { board: goalBoard, open: goalsOpen } = useGoals();
+  const goals = goalBoard?.goals ?? [];
   const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
   const isPopout = isNodesPopoutWindow();
 
@@ -2788,6 +2790,7 @@ export function NodeGraphPage() {
       onClick={!isPopout ? closeModal : undefined}
       className={cn(
         "fixed inset-0 z-[200]",
+        goalsOpen && "sm:right-[26rem]",
         isPopout
           ? "flex flex-col bg-background text-foreground"
           : "flex items-center justify-center bg-black/70 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-5",
@@ -3501,9 +3504,10 @@ export function NodeGraphPage() {
                           e.stopPropagation();
                           setGoalsOpen(true);
                         }}
-                        className="max-w-20 truncate rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-[2px] text-[9.5px] font-medium leading-none text-violet-300"
+                        aria-label={`Goal: ${goalForNode.title}`}
+                        className="rounded border border-violet-500/40 bg-violet-500/15 p-[2px] text-violet-300 hover:bg-violet-500/30"
                       >
-                        {goalForNode.title}
+                        <TargetIcon className="size-3" />
                       </button>
                     ) : activeAssignmentForNode ? (
                       <span

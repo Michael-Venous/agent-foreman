@@ -157,9 +157,8 @@ export function previewCleanup(
         count += 1;
       return count;
     };
-    // A busy parent may still be reading its subagents.
     const subagents = [...threads.values()]
-      .filter((t) => removable(t.id) && !(t.parentId && running.has(t.parentId)))
+      .filter((t) => removable(t.id))
       .toSorted((a, b) => depth(b.id) - depth(a.id));
     const native = collectNativeSessionsForThreads(
       db,

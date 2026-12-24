@@ -9,6 +9,7 @@ import {
   describeGoals,
   goalAction,
   goalsReminder,
+  matchSession,
   type GoalActionInput,
   type GoalActor,
   type Goals,
@@ -44,7 +45,9 @@ beforeEach(async () => {
     store,
     engine,
     kick: Effect.void,
-    cleanup: () => Effect.die("unused"),
+    findSession: (reference) => Effect.succeed(reference),
+    startCleanup: () => Effect.die("unused"),
+    cleaning: () => false,
   };
   await act({ action: "save_goal", title: "Launch", result: "Live", doneWhen: ["a", " ", "b"] });
 });
@@ -66,6 +69,10 @@ describe("goal actions", () => {
   it("lets the manager approve only by quoting the owner", async () => {
     const goalId = only().id;
     await expect(act({ action: "approve", goalId }, manager)).rejects.toThrow("Quote");
+    await act({ action: "save_goal", title: "Vague", result: "Better" }, manager);
+    await expect(
+      act({ action: "approve", goalId: store.listGoals()[1]!.id, text: "go" }, manager),
+    ).rejects.toThrow("doneWhen");
     await act({ action: "approve", goalId, text: "yes go" }, manager);
     expect(only()).toMatchObject({ status: "active", approval: "“yes go”" });
   });
@@ -103,6 +110,20 @@ describe("goal actions", () => {
     applyReport(store, "worker", { state: "question", text: "Which card?", ask: "manager" });
     expect(only().items[0]).toMatchObject({ forManager: true });
     expect(describeGoals(store.listGoals())).toContain("Which card?");
+  });
+
+  it("finds a session by the name the owner uses, and only when it is clear", () => {
+    const sessions = [
+      { id: "1", title: "fumaris dev" },
+      { id: "2", title: "fumaris unreal" },
+      { id: "3", title: "Fumaris" },
+    ];
+    expect(matchSession(sessions, "Fumaris Dev")).toBe("1");
+    expect(matchSession(sessions, "unreal")).toBe("2");
+    expect(matchSession(sessions, "fumaris")).toBe("3");
+    expect(matchSession(sessions, "fumaris ")).toBe("3");
+    expect(matchSession(sessions, "fum")).toBeNull();
+    expect(matchSession(sessions, "2")).toBe("2");
   });
 
   it("reminds only the manager", () => {
