@@ -12,7 +12,7 @@ This is the owner's T3 Code fork. Preserve legacy `agent-foreman` and `foreman` 
 
 Use the repository's Node and pnpm versions. Run focused tests, for example `pnpm --filter t3 exec vp test run src/foreman/NodeGraphStore.test.ts`. Build bundles with `pnpm build`.
 
-Production uses `agent-foreman.service` on loopback port 3006 via Tailscale Serve. Check live work and pending deployments before restarting. Activate builds when idle to avoid interrupting sessions.
+Production uses `agent-foreman.service` on loopback port 3006 via Tailscale Serve. Check live work and pending deployments before restarting. Activate builds when idle to avoid interrupting sessions. A restart stops everything sessions started from their shells, including `gpu run` jobs and their queue places; only `gpu submit` jobs and separate systemd units survive.
 
 - Keep runtime state in `~/.local/state/agent-foreman/`. Keep databases, logs, credentials and transcripts outside Git. Delete native provider histories only through the reviewed cleanup in `src/foreman/SessionCleanup.ts` and `SessionPruneService.ts`.
 - Commit and push finished changes to `main` without attribution trailers. Preserve the gitleaks hook and [upstream MIT attribution](THIRD_PARTY_MIT_T3CODE.txt).
