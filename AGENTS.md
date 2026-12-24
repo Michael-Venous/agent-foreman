@@ -10,7 +10,7 @@ This is the owner's T3 Code fork. Preserve legacy `agent-foreman` and `foreman` 
 
 ## Verify and deploy
 
-Use the repository's Node and pnpm versions. Run focused tests, for example `pnpm --filter t3 exec vp test run src/foreman/NodeGraphStore.test.ts`. Build bundles with `pnpm build`.
+Use the repository's Node and pnpm versions. Run focused tests, for example `pnpm --filter t3 exec vp test run src/foreman/NodeGraphStore.test.ts`. Build bundles with `pnpm build`. A type check of the server takes about 8 GB: run one at a time, because the main PC runs other sessions' jobs too.
 
 Production uses `agent-foreman.service` on loopback port 3006 via Tailscale Serve. Check live work and pending deployments before restarting. Activate builds when idle to avoid interrupting sessions. A restart stops everything sessions started from their shells, including `gpu run` jobs and their queue places; only `gpu submit` jobs and separate systemd units survive.
 
