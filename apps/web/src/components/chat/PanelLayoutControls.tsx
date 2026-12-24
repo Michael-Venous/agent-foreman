@@ -6,7 +6,7 @@ import {
   Minimize2Icon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
+import { memo, type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
@@ -21,6 +21,30 @@ import { TopNodesButton } from "../foreman/TopNodesButton";
 
 /** Matches the right inset of `ThreadPanelHeaderControl`. */
 const THREAD_PANEL_HEADER_INSET_PX = 12;
+
+/**
+ * The controls float over the header, so they publish their width and the header keeps its title
+ * clear of them however many buttons or badges they show.
+ */
+function usePublishedWidth(
+  ref: RefObject<HTMLElement | null>,
+  name: "--titlebar-controls-width" | "--thread-panel-control-width",
+) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the measured width of a floating element into CSS
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const publish = () => {
+      // Hidden controls keep their last width, so the title does not jump when they return.
+      if (element.offsetWidth > 0)
+        document.documentElement.style.setProperty(name, `${element.offsetWidth}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, name]);
+}
 
 export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
@@ -208,8 +232,11 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
 /** The thread panel toggle on a header whose right side the inline right panel covers. */
 export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
+  const controlsRef = useRef<HTMLDivElement | null>(null);
+  usePublishedWidth(controlsRef, "--thread-panel-control-width");
   return (
     <div
+      ref={controlsRef}
       className={cn(
         "absolute top-[var(--workspace-controls-top)] right-[calc(env(safe-area-inset-right)+0.75rem)] z-50 flex h-[var(--workspace-topbar-height)] items-center [-webkit-app-region:no-drag]",
         mobileSidebarSheetMounted && "hidden",
@@ -233,6 +260,7 @@ export function WorkspaceTitlebarControls(props: {
 }) {
   const { rightPanelOpen, maximized } = props;
   const controlsRef = useRef<HTMLDivElement | null>(null);
+  usePublishedWidth(controlsRef, "--titlebar-controls-width");
   const previous = useRef({ rightPanelOpen, maximized });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the toggle's slide before the commit that swapped it in paints; the animation is cancelled on change or unmount.
   useLayoutEffect(() => {

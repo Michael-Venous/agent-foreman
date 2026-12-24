@@ -139,6 +139,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-controls-left: calc(env(safe-area-inset-left) + var(--workspace-controls-left-inset));
   --workspace-controls-right: calc(env(safe-area-inset-right) + 0.75rem);
   --workspace-native-controls-inset: 0px;
+  /* Measured by the floating titlebar controls; the fallback only covers the first paint. */
+  --chat-header-controls-width: var(--titlebar-controls-width, 9rem);
   --workspace-titlebar-scroll-fade-height: 1.5rem;
   --chat-content-max-width: 46rem;
   --html-preview-max-width: var(--chat-content-max-width);
@@ -163,6 +165,13 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
     --glass-blur: 16px;
     --glass-saturation: 1.08;
+  }
+}
+
+/* The open goal board sits under the controls, so the chat header beside it needs no space. */
+@media (width >= 64rem) {
+  :root:has([data-goals-drawer]) {
+    --chat-header-controls-width: 0px;
   }
 }
 

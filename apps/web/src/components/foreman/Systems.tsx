@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CpuIcon, ExternalLinkIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { cn } from "~/lib/utils";
 import { useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
@@ -478,7 +479,7 @@ export function SystemsPage() {
     document.body,
   );
 }
-export function SystemsButton() {
+export function SystemsButton({ className }: { className?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -487,7 +488,10 @@ export function SystemsButton() {
         title="Systems and reservations"
         aria-label="Systems and reservations"
         onClick={() => setOpen(true)}
-        className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-border/70 px-2 text-xs font-medium hover:bg-accent [-webkit-app-region:no-drag]"
+        className={cn(
+          "inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-border/70 px-2 text-xs font-medium hover:bg-accent [-webkit-app-region:no-drag]",
+          className,
+        )}
       >
         <CpuIcon className="size-4" />
         <span className="hidden lg:inline">Systems</span>

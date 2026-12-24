@@ -74,7 +74,8 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
         {windowPinned ? <span className="hidden lg:inline">Pinned</span> : null}
       </button>
       <GoalsButton />
-      <SystemsButton />
+      {/* Phones open Systems from the Nodes toolbar, which leaves room for the title. */}
+      <SystemsButton className="max-sm:hidden" />
       <button
         type="button"
         onClick={handleClick}
@@ -90,7 +91,7 @@ export const TopNodesButton = memo(function TopNodesButton(props: { readonly cla
         )}
       >
         <NetworkIcon className="size-3.5 shrink-0" />
-        <span>Nodes</span>
+        <span className="max-sm:hidden">Nodes</span>
         {attentionCount > 0 ? (
           <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-400">
             {attentionCount}

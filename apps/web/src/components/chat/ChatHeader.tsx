@@ -274,7 +274,9 @@ export const ChatHeader = memo(function ChatHeader({
       ref={breadcrumbContainerRef}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-24 sm:pr-28" : "pr-36 sm:pr-44",
+        rightPanelOpen
+          ? "pr-[calc(var(--thread-panel-control-width,6rem)+0.5rem)]"
+          : "pr-[calc(var(--chat-header-controls-width)+0.5rem)]",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
@@ -305,13 +307,15 @@ export const ChatHeader = memo(function ChatHeader({
                 <ProjectFavicon project={activeProject} className="size-3.5" />
                 <MiddleTruncate
                   data-slot="workspace-breadcrumb-text"
+                  // Phones have room for the session title only; the icon still names the project.
+                  className="max-sm:hidden"
                   value={activeProjectName ?? ""}
                   showTitle={false}
                   variant="cap-aligned"
                 />
               </SharedTooltipTrigger>
             </WorkspaceBreadcrumbItem>
-            <WorkspaceBreadcrumbSeparator>
+            <WorkspaceBreadcrumbSeparator className="max-sm:hidden">
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
             </WorkspaceBreadcrumbSeparator>
           </>
