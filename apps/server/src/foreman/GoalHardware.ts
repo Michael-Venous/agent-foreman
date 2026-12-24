@@ -142,7 +142,11 @@ export function hardwareLine(task: GoalTask): string | null {
     : "";
   if (task.device === null)
     return `Hardware: no device is planned for this task. Queue short jobs with \`gpu\`; if it needs a device for long, ask the manager.${heavy}`;
-  return `Hardware: the ${deviceName(task.device)} is planned for you, so run this task's jobs there, still through \`gpu\`. Other tasks have the other devices.${heavy}`;
+  const main = deviceName(task.device);
+  const others = task.devices.filter((d) => d !== task.device).map(deviceName);
+  if (others.length > 0)
+    return `Hardware: the ${main} is this task's main device. You may also use the ${others.join(", ")} when free, between other tasks' jobs. Run everything through \`gpu\`, and don't change your pins for this.${heavy}`;
+  return `Hardware: the ${main} is planned for you, so run this task's jobs there, still through \`gpu\`. Other tasks have the other devices.${heavy}`;
 }
 
 const IDLE_MS = 15 * 60_000;

@@ -463,7 +463,11 @@ describe("hardware", () => {
     ]);
     expect(wait(last.id)).toBe("Waiting for the 3090, after Film");
     const told = (id: string) => sent.find((m) => m.threadId === id)!.text;
-    expect(told("b")).toContain("the 3080 is planned for you");
+    expect(told("a")).toContain("the 3090 is planned for you");
+    expect(told("b")).toContain(
+      "the 3080 is this task's main device. You may also use the 3090 when free",
+    );
+    expect(told("b")).toContain("don't change your pins");
     expect(told(store.getTask(notes.id)!.threadId!)).toContain("no device is planned");
     expect(told(store.getTask(old.id)!.threadId!)).not.toContain("Hardware");
     done("a");
