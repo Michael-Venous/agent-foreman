@@ -239,7 +239,8 @@ async function main() {
     fail(`Dependencies differ. Update ${LIVE} and run pnpm install there first.`);
 
   say("Building");
-  run("pnpm", ["build"], { stdio: ["ignore", "ignore", "inherit"], maxBuffer: 1e9 });
+  // Through a shell, because pnpm can be a script without a first line that names one.
+  run("bash", ["-c", "pnpm build"], { stdio: ["ignore", "ignore", "inherit"], maxBuffer: 1e9 });
   if (client) {
     for (const name of wanted(true)) put(name);
     record(`${commit} client files only`);
