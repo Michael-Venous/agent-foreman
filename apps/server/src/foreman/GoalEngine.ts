@@ -1,13 +1,23 @@
 import * as Effect from "effect/Effect";
 
 import {
-  chooseDevice,
-  freeDevices,
+  IDLE_MS,
+  accessOf,
+  deviceList,
   hardwareLine,
-  makeHardwareWatch,
-  planOf,
+  heavyBlocks,
+  isClear,
+  keep,
+  loadsMain,
+  makeComputerWatch,
+  makeIdleWatch,
+  pick,
+  satisfied,
+  waitText,
   type GoalDevice,
   type HardwareState,
+  type Notice,
+  type Plan,
 } from "./GoalHardware.ts";
 import type {
   Goal,
@@ -60,8 +70,6 @@ export interface GoalRuntime {
   /** Takes finished temporary sessions off the graph; the daily cleanup deletes them later. */
   readonly retire: (threadIds: readonly string[]) => Effect.Effect<void>;
   readonly hardware: () => Effect.Effect<HardwareState>;
-  /** The devices a session is limited to, or null for all. */
-  readonly pins: (threadId: string) => readonly string[] | null;
 }
 
 const QUIET_MS = 60_000;
@@ -87,6 +95,28 @@ export function waitsFor(store: GoalStore, ref: string): readonly string[] {
   return [...(store.getGoal(ref)?.after ?? []), ...store.listTasks(ref).flatMap((t) => t.after)];
 }
 
+/** A goal whose work is done but not confirmed. After a failed check that includes the repairs. */
+const unchecked = (store: GoalStore, goal: Goal) =>
+  goal.check &&
+  goal.status !== "review" &&
+  goal.status !== "done" &&
+  (goal.checkFailures > 0 ||
+    store
+      .listTasks(goal.id)
+      .every((t) => t.kind === "check" || t.status === "done" || t.status === "cancelled"));
+
+/** Unfinished tasks of other goals that build on this task or its goal. */
+export const dependents = (store: GoalStore, task: GoalTask): readonly GoalTask[] =>
+  store
+    .listGoals({ finished: 0 })
+    .filter((g) => g.id !== task.goalId)
+    .flatMap((g) => g.tasks)
+    .filter(
+      (t) =>
+        t.status === "waiting" &&
+        waitsFor(store, t.id).some((ref) => ref === task.id || ref === task.goalId),
+    );
+
 /** Names what a task still waits for, or null when it can start. */
 export function openDependency(store: GoalStore, task: GoalTask): string | null {
   for (const ref of waitsFor(store, task.id)) {
@@ -94,6 +124,9 @@ export function openDependency(store: GoalStore, task: GoalTask): string | null 
     if (dependency) {
       if (dependency.status === "gate") return `your OK on “${dependency.title}”`;
       if (dependency.status !== "done") return `“${dependency.title}”`;
+      // Within a goal nothing waits for the check, which itself waits for all of the goal's work.
+      const goal = dependency.goalId === task.goalId ? null : store.getGoal(dependency.goalId);
+      if (goal && unchecked(store, goal)) return `the check of “${goal.title}”`;
       continue;
     }
     const goal = store.getGoal(ref);
@@ -117,6 +150,8 @@ const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join
 
 const HANDOFF = `[Goals] This conversation is about to be cleared for a new goal. In your project's notes, save only what isn't there yet: decisions, owner feedback, unfinished work and how to resume it. Leave no jobs running. Then stop; no summary needed.`;
 
+const PASSED_ON = `Other goals build on this. The board gives them your result once this goal's check has passed, so don't send it to them yourself.`;
+
 const goalText = (goal: Goal) => [
   `Result: ${goal.result}`,
   ...(goal.doneWhen.length > 0
@@ -127,7 +162,7 @@ const goalText = (goal: Goal) => [
 
 export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: boolean): string {
   const background = task.after.flatMap((ref) => {
-    const dependency = store.getTask(ref);
+    const dependency = store.getTask(ref) ?? store.getGoal(ref);
     return dependency?.summary ? [`${dependency.title}: ${dependency.summary}`] : [];
   });
   if (task.kind === "check") {
@@ -145,7 +180,8 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
             }`,
         ),
       )}`,
-      `You did not do this work. Try to find what is wrong with it: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. Finish with goal_report: "pass" with what the owner now has, or "fail" with the exact problems.`,
+      ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
+      `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem.`,
     ].join("\n\n");
   }
   const others = store
@@ -162,6 +198,7 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
     ...(background.length > 0 ? [`Already done:\n${list(background)}`] : []),
     ...(full && goal.approach ? [`Ideas you may use or ignore: ${goal.approach}`] : []),
     ...(task.note ? [`Change requested: ${task.note}`] : []),
+    ...(dependents(store, task).length > 0 ? [PASSED_ON] : []),
     ...(full
       ? [
           `You own the method. Fix small safe things you notice, as separate changes, and list them as extras. Show bigger ideas with quick proof instead of building them. Publishing, spending, prices and contacting people need the owner's OK in this goal.`,
@@ -172,7 +209,7 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
 }
 
 export interface GoalReport {
-  readonly state: "done" | "question" | "look" | "idea" | "changed" | "waiting" | "pass" | "fail";
+  readonly state: "done" | "question" | "look" | "idea" | "changed" | "waiting" | "failing" | "pass" | "fail";
   readonly minutes?: number | undefined;
   readonly text: string;
   readonly files?: readonly string[] | undefined;
@@ -231,9 +268,9 @@ export function applyReport(
   const add = (kind: "question" | "look" | "idea", forManager = false) =>
     store.addItem({ goalId: goal.id, taskId: task.id, kind, text: report.text, files, forManager });
   const checking = task.kind === "check";
-  if (checking !== (report.state === "pass" || report.state === "fail"))
+  if (checking !== ["failing", "pass", "fail"].includes(report.state))
     if (report.state !== "question" && report.state !== "waiting")
-      throw new Error(checking ? 'Report "pass" or "fail".' : `"${report.state}" is for checkers.`);
+      throw new Error(checking ? 'Report "failing", "pass" or "fail".' : `"${report.state}" is for checkers.`);
 
   if (report.state === "done" || report.state === "pass" || report.state === "fail")
     for (const item of store.listItems(goal.id))
@@ -282,8 +319,22 @@ export function applyReport(
         summary: report.text,
         doneWhen: withEvidence(goal.doneWhen, report.evidence, null),
       });
-      return task.ownerGate ? "Recorded. The owner reviews it next." : "Recorded.";
+      return [
+        task.ownerGate ? "Recorded. The owner reviews it next." : "Recorded.",
+        ...(goal.check && dependents(store, task).length > 0 ? [PASSED_ON] : []),
+      ].join(" ");
     }
+    case "failing":
+      if (store.listItems(goal.id).some((i) => i.taskId === task.id && i.kind === "finding"))
+        return "The first failure was already sent. Keep the rest for your full verdict.";
+      store.addItem({
+        goalId: goal.id,
+        taskId: task.id,
+        kind: "finding",
+        text: report.text,
+        files,
+      });
+      return "Its session is told now. Keep checking, then report the full verdict.";
     case "pass":
       store.updateTask(task.id, { status: "done", summary: report.text, files, wait: null });
       store.updateGoal(goal.id, {
@@ -303,6 +354,9 @@ export function applyReport(
         files,
         status: "closed",
       });
+      // The full verdict covers an early failure that was not passed on yet.
+      for (const item of store.listItems(goal.id))
+        if (item.taskId === task.id && item.kind === "finding") store.closeItem(item.id, null);
       const failures = goal.checkFailures + 1;
       store.updateGoal(goal.id, { checkFailures: failures });
       const work = lastWorkTask(store, goal.id);
@@ -327,6 +381,17 @@ export function approveGoal(
   if (from === "board" && store.listTasks(goal.id).length === 0)
     wakeManager(store, goal, "the owner approved it. Add its tasks.");
 }
+
+/** Work that leaves the owner's machines stays theirs to sign off. */
+const PUBLISHES = /\b(publish|upload|releas|launch|go(es)? live)/i;
+
+/** Whether a goal that passed its check still needs the owner. */
+export const needsOwner = (view: GoalView) =>
+  !view.check ||
+  view.tasks.some((t) => t.ownerGate && t.status !== "cancelled") ||
+  view.items.some((i) => i.kind === "question" && i.status === "open") ||
+  [view.title, view.result, ...view.doneWhen.map((c) => c.text), ...view.tasks.map((t) => t.title)]
+    .some((line) => PUBLISHES.test(line));
 
 export const openTasks = (view: GoalView) => view.tasks.filter((t) => !FINISHED.has(t.status));
 
@@ -380,6 +445,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       wait: null,
       nudges: 0,
       prepRunId: null,
+      told: accessOf(task),
     });
   });
 
@@ -476,7 +542,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         runtime.send({
           threadId: task.threadId!,
           key: key(task, `resume:${session.latestRunRequestedAt}`),
-          text: `[Goals] A restart of Manager stopped your turn. Check what was running, then continue “${task.title}”.`,
+          text: `[Goals] A restart of Manager stopped your turn. Check what was running, then continue “${task.title}”.${
+            task.brief ? `\n\nYour part, as it stands now: ${task.brief}` : ""
+          }`,
           mode: "queue",
           from: managerOf(store, goal),
         }),
@@ -510,7 +578,19 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const work = live.filter((t) => t.kind === "work");
     if (work.length === 0 || live.some((t) => t.status !== "done")) return;
     if (view.check) {
-      store.createTask(view.id, { title: "Independent check", kind: "check", temporary: true });
+      // It checks on the hardware the work was done on, and goes before other waiting tasks.
+      const planned = work
+        .filter((t) => t.devices !== null)
+        .toSorted((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+      const { devices = null, allDevices = false } =
+        planned.find((t) => t.devices!.length > 0) ?? planned[0] ?? {};
+      store.createTask(view.id, {
+        title: "Independent check",
+        kind: "check",
+        temporary: true,
+        devices,
+        allDevices,
+      });
       return;
     }
     store.updateGoal(view.id, {
@@ -549,7 +629,23 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       wakeManager(store, view, `the work for ${item.id} ${why}. Still open: ${item.text}`);
     };
     for (const item of view.items) {
-      if (item.status !== "open" || item.fixId === null) continue;
+      if (item.status !== "open") continue;
+      if (item.kind === "finding") {
+        const work = lastWorkTask(store, view.id);
+        store.closeItem(item.id, null);
+        // Its session may be on another goal by now. The full verdict still reaches it.
+        if (work?.threadId && store.taskForThread(work.threadId)?.goalId === view.id)
+          yield* runtime
+            .send({
+              threadId: work.threadId,
+              key: `goal-finding:${item.id}`,
+              text: `[Goals] The check of “${view.title}” already confirmed a failure: ${item.text}\n\nFind the cause and prepare the fix without changing what is being checked, and don't report it done yet. The task reopens with the full verdict.`,
+              mode: "auto",
+            })
+            .pipe(Effect.ignore);
+        continue;
+      }
+      if (item.fixId === null) continue;
       const fix = store.getTask(item.fixId);
       if (fix?.status === "done")
         yield* answer(item.id, `“${fix.title}” is done. ${fix.summary ?? ""}`.trim()).pipe(
@@ -589,10 +685,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   });
 
-  const watch = makeHardwareWatch();
+  const idleWatch = makeIdleWatch();
+  const computerWatch = makeComputerWatch();
 
   /** Wakes the manager the first time something is noticed, and again only after it was solved. */
-  const report = (found: ReturnType<ReturnType<typeof makeHardwareWatch>>) => {
+  const report = (found: {
+    readonly notices: ReadonlyArray<Notice & { readonly also?: readonly string[] }>;
+    readonly clear: readonly string[];
+  }) => {
     const before = store.getMeta("notices") ?? "{}";
     const seen = Object.entries(JSON.parse(before) as Record<string, number>).filter(
       // Low memory or disk stays known until it recovers; the rest names tasks that come and go.
@@ -604,52 +704,149 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const manager = store.getMeta("manager");
     for (const notice of found.notices) {
       if (!manager || known.has(notice.key)) continue;
-      known.set(notice.key, runtime.now());
+      for (const key of [notice.key, ...(notice.also ?? [])]) known.set(key, runtime.now());
       store.addWake(manager, notice.text);
     }
     const after = JSON.stringify(Object.fromEntries(known));
     if (after !== before) store.setMeta("notices", after);
   };
 
-  /** Tells a session at work that the manager planned other hardware for it. */
-  const replan = Effect.fnUntraced(function* (task: GoalTask, device: GoalDevice | null) {
-    store.updateTask(task.id, { device });
-    const changed = store.getTask(task.id)!;
-    // A task still saving its notes reads this when it starts.
-    if (task.status !== "working") return;
-    yield* runtime
-      .send({
-        threadId: task.threadId!,
-        key: `goal-device:${task.id}:${device}:${changed.updatedAt}`,
-        text: `[Goals] ${hardwareLine(changed)} Finish a job that is already running first.`,
-        mode: "auto",
-      })
-      .pipe(Effect.ignore);
-  });
+  const nameFor = (task: GoalTask) => (other: GoalTask) =>
+    other.goalId === task.goalId
+      ? `“${other.title}”`
+      : (store.getGoal(other.goalId)?.title ?? other.title);
 
-  /** Starts every ready task that its hardware allows, in goal rank order. */
+  const fixOf = (task: GoalTask) =>
+    store
+      .listItems(task.goalId)
+      .flatMap((i) =>
+        i.taskId === task.id && i.status === "open" && i.fixId !== null
+          ? [store.getTask(i.fixId)]
+          : [],
+      )
+      .filter((fix) => fix !== null && !FINISHED.has(fix.status));
+
+  /** Running tasks that wait for other work, and all the work that they wait for. */
+  const loans = (running: readonly GoalTask[]) => {
+    const lenders = new Set<string>();
+    const borrowers = new Set<string>();
+    const queue: GoalTask[] = [];
+    const add = (tasks: ReadonlyArray<GoalTask | null>) => {
+      for (const task of tasks)
+        if (task && !FINISHED.has(task.status) && !borrowers.has(task.id)) {
+          borrowers.add(task.id);
+          queue.push(task);
+        }
+    };
+    for (const task of running) {
+      const fixes = fixOf(task);
+      if (fixes.length > 0) lenders.add(task.id);
+      add(fixes);
+    }
+    for (let task = queue.pop(); task; task = queue.pop()) {
+      const { threadId, goalId } = task;
+      add(fixOf(task));
+      add(running.filter((t) => t.threadId !== null && t.threadId === threadId));
+      for (const ref of waitsFor(store, task.id)) {
+        const other = store.getTask(ref);
+        // Another goal's work counts once its check passed, so that check is waited for too.
+        if (!other) add(store.listTasks(ref));
+        else {
+          add([other]);
+          if (other.goalId !== goalId)
+            add(store.listTasks(other.goalId).filter((t) => t.kind === "check"));
+        }
+      }
+    }
+    return { lenders, borrowers };
+  };
+
+  /** Records who has a device and takes it from whoever lent it. */
+  const give = (plan: Plan, task: GoalTask, has: readonly GoalDevice[]): GoalTask => {
+    const now = store.getTask(task.id)!;
+    if (now.has.join() !== has.join()) store.updateTask(task.id, { has });
+    for (const device of has) {
+      for (const other of [plan.owners.get(device), plan.kept.get(device)?.task])
+        if (other && other.id !== task.id) {
+          const before = store.getTask(other.id)!;
+          store.updateTask(other.id, { has: before.has.filter((d) => d !== device) });
+        }
+      plan.owners.delete(device);
+      plan.kept.delete(device);
+    }
+    return store.getTask(task.id)!;
+  };
+
+  /**
+   * Gives each device to one task and starts every ready task that has what it needs, in goal rank
+   * order. No running task ever keeps one device while it waits for another, so none can deadlock.
+   */
   const schedule = Effect.gen(function* () {
     const hardware = yield* runtime.hardware();
     const views = store.listGoals({ finished: 0 });
-    const running = () =>
-      store
-        .listGoals({ finished: 0 })
-        .flatMap((v) => v.tasks)
-        .filter((t) => STARTED.has(t.status));
-    const plan = () => planOf(running(), hardware, runtime.pins);
+    const active = views.filter((v) => v.status === "active");
+    const running = active.flatMap((v) => v.tasks).filter((t) => STARTED.has(t.status));
+    const { lenders, borrowers } = loans(running);
+    // Work under way in a paused goal still fills the memory. A task that waits for its device
+    // doesn't: it would keep memory from the work that has the device, and wait for it for ever.
+    const heavy = views
+      .flatMap((v) => v.tasks)
+      .filter((t) => STARTED.has(t.status) && satisfied(t) && loadsMain(t, t.has));
+    const plan: Plan = {
+      hardware,
+      owners: new Map(),
+      kept: new Map(),
+      heavy: heavy.find((t) => !lenders.has(t.id)) ?? heavy[0] ?? null,
+      lenders,
+      borrowers,
+    };
+    const clear = (task: GoalTask) => task.has.every((d) => isClear(hardware, d, task.threadId));
+    /** Tasks that only a device keeps from working. */
+    const lacking: GoalTask[] = [];
 
-    for (const task of running()) {
-      if (task.devices === null) continue;
-      if (task.device === null ? !task.devices.length : task.devices.includes(task.device)) continue;
-      // It keeps the old device until one it can use instead is free.
-      const next = task.devices.length > 0 ? freeDevices(plan(), task)[0] : null;
-      if (next !== undefined) yield* replan(task, next);
+    // What the manager took off a running task's list, or gave to two tasks, goes back first.
+    for (const task of running) {
+      const has = task.shared
+        ? []
+        : task.has.filter((d) => task.devices?.includes(d) && !plan.owners.has(d));
+      const kept = task.allDevices ? has : has.slice(0, 1);
+      if (kept.length !== task.has.length) store.updateTask(task.id, { has: kept });
+      for (const device of kept) plan.owners.set(device, store.getTask(task.id)!);
+    }
+    for (const { id } of running) {
+      let task = store.getTask(id)!;
+      if (task.devices === null || plan.lenders.has(id)) continue;
+      if (!satisfied(task)) {
+        const has = pick(plan, task);
+        for (const device of has ? [] : task.has) plan.owners.delete(device);
+        task = give(plan, task, has ?? []);
+        for (const device of task.has) plan.owners.set(device, task);
+      }
+      const ready = satisfied(task) && clear(task);
+      if (!satisfied(task)) lacking.push(task);
+      const access = accessOf(task);
+      if (task.status !== "working" || access.join() === task.told.join()) continue;
+      const lost = task.told.some((d) => !access.includes(d));
+      if (!ready && !lost) continue;
+      const sent = yield* runtime
+        .send({
+          threadId: task.threadId!,
+          key: `goal-device:${task.id}:${access.join("+")}:${task.updatedAt}`,
+          text: `[Goals] ${hardwareLine(task)}`,
+          mode: "auto",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+      if (sent) store.updateTask(task.id, { told: access });
     }
 
     const ready: Array<{ view: GoalView; task: GoalTask; session: SessionState | null }> = [];
-    const busy = new Set(running().map((t) => t.threadId));
-    for (const view of views) {
-      if (view.status !== "active") continue;
+    const busy = new Set(
+      views.flatMap((v) => v.tasks).flatMap((t) => (STARTED.has(t.status) ? [t.threadId] : [])),
+    );
+    for (const view of active)
       for (const task of view.tasks) {
         if (task.status !== "waiting") continue;
         const dependency = openDependency(store, task);
@@ -663,46 +860,116 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           else if (!session.idle) setWait(task, session.busy ?? "Session is busy");
           else ready.push({ view, task, session });
         }
+        if (task.has.length > 0 && ready.at(-1)?.task.id !== task.id)
+          store.updateTask(task.id, { has: [] });
       }
-    }
+    // Work that others wait for goes first, then checks, then the goals' own order.
+    const urgency = (t: GoalTask) => (plan.borrowers.has(t.id) ? 0 : t.kind === "check" ? 1 : 2);
+    ready.sort((a, b) => urgency(a.task) - urgency(b.task));
 
-    const waiting: Array<{ task: GoalTask; devices: readonly GoalDevice[] }> = [];
-    const notices: Array<{ key: string; text: string }> = [];
-    for (const [index, { view, task, session }] of ready.entries()) {
+    for (const [index, { view, task: { id }, session }] of ready.entries()) {
+      let task = store.getTask(id)!;
       if (task.threadId !== null && busy.has(task.threadId)) {
         setWait(task, "Next for its session");
+        if (task.has.length > 0) store.updateTask(id, { has: [] });
         continue;
       }
-      const choice = chooseDevice(
-        plan(),
-        task,
-        ready.slice(index + 1).map((r) => r.task),
-        (other) =>
-          other.goalId === task.goalId
-            ? `“${other.title}”`
-            : (store.getGoal(other.goalId)?.title ?? other.title),
-      );
-      if (!choice.start) {
-        setWait(task, choice.wait);
-        waiting.push({ task, devices: choice.devices });
-        if (choice.pinned)
-          notices.push({
-            key: `pins:${task.id}`,
-            text: `“${task.title}” (${task.id}) can't start: its session's pins rule out every device it needs. Change either.`,
-          });
+      const later = ready.slice(index + 1).map((r) => r.task);
+      const has = pick(plan, task, later);
+      if (has === null) {
+        setWait(task, waitText(plan, task, nameFor(task)));
+        task = give(plan, task, keep(plan, task));
+        for (const device of task.has) plan.kept.set(device, { task, whole: false });
+        lacking.push(task);
         continue;
       }
-      if (choice.device !== task.device) store.updateTask(task.id, { device: choice.device });
-      yield* start(view, store.getTask(task.id)!, session);
-      const after = store.getTask(task.id)!;
-      if (STARTED.has(after.status)) busy.add(after.threadId);
+      task = give(plan, task, has);
+      if (!clear(task)) {
+        setWait(task, `Next on the ${deviceList(has, "and")}, after a job still running there`);
+        for (const device of has) plan.kept.set(device, { task, whole: true });
+        continue;
+      }
+      yield* start(view, task, session);
+      const after = store.getTask(id)!;
+      if (!STARTED.has(after.status)) continue;
+      busy.add(after.threadId);
+      for (const device of has) plan.owners.set(device, after);
+      if (loadsMain(after, has)) plan.heavy = after;
     }
-    const found = watch({ now: runtime.now(), plan: plan(), running: running(), waiting });
-    report({ notices: [...notices, ...found.notices], clear: found.clear });
+
+    const found = computerWatch(hardware);
+    const idle = yield* idleNotice(plan, lacking);
+    report({ notices: [...(idle ? [idle] : []), ...found.notices], clear: found.clear });
+  });
+
+  /** One message for all devices that sit unused while a task that could start now needs them. */
+  const idleNotice = Effect.fnUntraced(function* (plan: Plan, lacking: readonly GoalTask[]) {
+    const held = new Map([
+      ...[...plan.kept].map(([device, { task }]) => [device, task] as const),
+      ...plan.owners,
+    ]);
+    const now = runtime.now();
+    const known = JSON.parse(store.getMeta("notices") ?? "{}") as Record<string, number>;
+    const unused = new Map<GoalDevice, number>();
+    for (const [device, at] of idleWatch.read(now, plan.hardware, held)) {
+      const task = held.get(device)!;
+      if (now - at < IDLE_MS || !idleWatch.isNew(device, at)) continue;
+      if (STARTED.has(task.status)) {
+        const session = yield* runtime.session(task.threadId!);
+        const turn = session.latestRunCompletedAt ?? 0;
+        if (!session.idle || now - turn < IDLE_MS || now < (task.holdUntil ?? 0)) continue;
+      }
+      unused.set(device, at);
+    }
+    const lines: string[] = [];
+    const keys: string[] = [];
+    for (const task of lacking) {
+      if (!task.devices?.length) continue;
+      const free = (d: GoalDevice) =>
+        !plan.hardware.devices.get(d)?.held && isClear(plan.hardware, d, task.threadId);
+      const taken = (d: GoalDevice) => held.has(d) && held.get(d)!.id !== task.id;
+      const spare = task.devices.filter((d) => taken(d) && unused.has(d));
+      const starts = task.allDevices
+        ? !heavyBlocks(plan, task, task.devices) &&
+          task.devices.every((d) => free(d) && (!taken(d) || unused.has(d)))
+        : spare.some((d) => !heavyBlocks(plan, task, [d]));
+      if (!starts) continue;
+      const fresh = spare.filter((d) => !(`idle:${held.get(d)!.id}:${d}:${task.id}` in known));
+      if (fresh.length === 0) continue;
+      for (const device of fresh) {
+        const holder = held.get(device)!;
+        keys.push(`idle:${holder.id}:${device}:${task.id}`);
+        idleWatch.report(device, unused.get(device)!);
+        lines.push(
+          `the ${deviceList([device], "or")} of “${holder.title}” (${holder.id}), which “${task.title}” (${task.id}) could use now`,
+        );
+      }
+    }
+    if (keys.length === 0) return null;
+    const minutes = IDLE_MS / 60_000;
+    return {
+      key: keys[0]!,
+      also: keys.slice(1),
+      text: `no job for ${minutes} minutes on ${lines.join("; ")}. Change a task's devices to move it, or leave it as it is; you won't be asked again.`,
+    };
+  });
+
+  /** Closes a goal and tidies its temporary sessions off the graph. */
+  const finish = Effect.fnUntraced(function* (goal: Goal, seen: boolean) {
+    store.updateGoal(goal.id, { status: "done", finishedAt: runtime.now(), seen });
+    const temporary = store
+      .listTasks(goal.id)
+      .flatMap((t) => (t.temporary && t.threadId ? [t.threadId] : []));
+    yield* runtime.retire(temporary);
   });
 
   const tick = Effect.gen(function* () {
     for (const view of store.listGoals({ finished: 0 })) {
+      if (view.status === "review" && !needsOwner(view)) {
+        // It passed and nothing in it is the owner's to decide, so nobody is asked or woken.
+        yield* finish(view, false);
+        continue;
+      }
       if (view.status === "draft" || view.status === "review") continue;
       yield* settle(view);
       // Paused goals start nothing new, but work under way still finishes and reports.
@@ -719,7 +986,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   return {
     tick,
     answer,
-    pins: runtime.pins,
+    finish,
     /** Tells sessions already at work that the goal changed. Later tasks read it when they start. */
     announce: Effect.fnUntraced(function* (goal: Goal) {
       for (const task of store.listTasks(goal.id)) {
@@ -733,14 +1000,6 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           })
           .pipe(Effect.ignore);
       }
-    }),
-    /** Accepts a goal and tidies its temporary sessions off the graph. */
-    finish: Effect.fnUntraced(function* (goal: Goal) {
-      store.updateGoal(goal.id, { status: "done", finishedAt: runtime.now() });
-      const temporary = store
-        .listTasks(goal.id)
-        .flatMap((t) => (t.temporary && t.threadId ? [t.threadId] : []));
-      yield* runtime.retire(temporary);
     }),
   };
 };

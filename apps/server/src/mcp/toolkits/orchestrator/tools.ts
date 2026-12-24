@@ -540,10 +540,10 @@ const BriefTool = Tool.make("update_brief", {
 
 const ResourcesTool = Tool.make("t3_resources", {
   description:
-    "Read session pins, priorities and device queues. Append your workload to the returned shell prefix. any = local GPUs. Remote targets require your SSH command. profile = short timed batches. background = submit and return a job ID for gpu wait.",
+    "See whose each device is and which ones you may use. Append your workload to the returned shell prefix. The target defaults to your goal task's devices; any = local GPUs. Remote targets require your SSH command. profile = short timed batches. background = submit and return a job ID for gpu wait.",
   parameters: Schema.Struct({
     target: Schema.optional(
-      Schema.Literals(["any", "3090", "4060", "3080", "7600", "mac", "laptop", "cpu"]),
+      Schema.Literals(["any", "3090", "4060", "3080", "7600", "mac", "laptop"]),
     ),
     task: Schema.optional(TrimmedNonEmptyString),
     profile: Schema.optional(Schema.Boolean),
@@ -561,7 +561,7 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices` and `heavy`; both can change while it runs. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId.",
+    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They and `brief` can change while it runs; only a change of devices messages its session. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
@@ -594,7 +594,7 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "Report on your goal task. `done`: finished and tested. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
+    "Report on your goal task. `done`: finished and tested. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
   parameters: Schema.Struct({
     state: Schema.Literals([
       "done",
@@ -603,6 +603,7 @@ const GoalReportTool = Tool.make("goal_report", {
       "idea",
       "changed",
       "waiting",
+      "failing",
       "pass",
       "fail",
     ]),

@@ -37,7 +37,6 @@ let failSends: boolean;
 let bootedAt: number;
 let devices: Map<string, { held: boolean; user: string | null; queue: string[] }>;
 let computers: Map<string, { at: number; memory: number | null; disk: number | null }>;
-let pins: Map<string, string[]>;
 let engine: ReturnType<typeof makeGoalEngine>;
 
 const runtime: GoalRuntime = {
@@ -70,7 +69,6 @@ const runtime: GoalRuntime = {
   place: (id, under) => Effect.sync(() => void placed.push([id, under])),
   retire: (ids) => Effect.sync(() => void retired.push(...ids)),
   hardware: () => Effect.sync(() => ({ devices, computers })),
-  pins: (id) => pins.get(id) ?? null,
 };
 
 const tick = () => Effect.runPromise(engine.tick);
@@ -115,7 +113,6 @@ beforeEach(() => {
   bootedAt = 0;
   devices = new Map(goalDevices.map((d) => [d, { held: false, user: null, queue: [] }]));
   computers = new Map();
-  pins = new Map();
   engine = makeGoalEngine(store, runtime);
 });
 afterEach(() => {
@@ -173,7 +170,7 @@ describe("goal engine", () => {
     expect(store.getGoal(first.id)!.status).toBe("review");
     await tick();
     expect(store.getTask(later.id)!.wait).toBe("Waiting for your OK on “First”");
-    await Effect.runPromise(engine.finish(store.getGoal(first.id)!));
+    await Effect.runPromise(engine.finish(store.getGoal(first.id)!, true));
     await tick();
     expect(status(later.id)).toBe("working");
   });
@@ -262,7 +259,7 @@ describe("goal engine", () => {
     const reviewed = store.getGoal(g.id)!;
     expect(reviewed.status).toBe("review");
     expect(reviewed.doneWhen[0]!.met).toBe(true);
-    await Effect.runPromise(engine.finish(reviewed));
+    await Effect.runPromise(engine.finish(reviewed, true));
     expect(retired).toEqual([checker]);
   });
 
@@ -442,37 +439,202 @@ describe("goal engine", () => {
   });
 });
 
-describe("hardware", () => {
-  const wait = (id: string) => store.getTask(id)!.wait;
-  const wakes = () => store.listWakes().map((w) => w.text);
+describe("checks", () => {
+  it("holds other goals' tasks until the check passed, but not after a part of the work", async () => {
+    const film = goal("Film", true);
+    const look = task(film, "look", { threadId: "a" });
+    const render = task(film, "render", { threadId: "a", after: [look.id] });
+    const bake = task(goal("Bake"), "bake", { threadId: "b", after: [look.id] });
+    const cut = task(goal("Cut"), "cut", { threadId: "c", after: [render.id] });
+    await tick();
+    expect(sent.at(-1)!.text).toContain("don't send it to them yourself");
+    done("a");
+    await tick();
+    expect(status(bake.id)).toBe("working");
+    const reply = applyReport(store, "a", { state: "done", text: "rendered" }, now);
+    expect(reply).toContain("once this goal's check has passed");
+    end("a");
+    await tick();
+    expect(store.getTask(cut.id)).toMatchObject({
+      status: "waiting",
+      wait: "Waiting for the check of “Film”",
+    });
+    const checker = () => store.listTasks(film.id).findLast((t) => t.kind === "check")!.threadId!;
+    applyReport(store, checker(), { state: "fail", text: "flicker" }, now);
+    end(checker());
+    await tick();
+    expect(status(render.id)).toBe("working");
+    // The repairs count as part of the check, also for what builds on an earlier task.
+    const late = task(goal("Late"), "late", { after: [look.id] });
+    await tick();
+    expect(store.getTask(late.id)!.wait).toBe("Waiting for the check of “Film”");
+    done("a", "rendered again");
+    await tick();
+    applyReport(store, checker(), { state: "pass", text: "good" }, now);
+    await tick();
+    expect([status(cut.id), status(late.id)]).toEqual(["working", "working"]);
+    expect(sent.find((m) => m.threadId === "c")!.text).toContain("rendered again");
+  });
 
-  it("gives each running task its own device and starts the rest in rank order", async () => {
+  it("passes on a checker's first failure once, and reopens only on the verdict", async () => {
+    const film = goal("Film", true);
+    const work = task(film, "work", { threadId: "a" });
+    await tick();
+    done("a");
+    await tick();
+    const id = store.listTasks(film.id)[1]!.threadId!;
+    expect(sent.at(-1)!.text).toContain("compare it with the full suite");
+    sent = [];
+    applyReport(store, id, { state: "failing", text: "3 of 40 tests fail" }, now);
+    expect(applyReport(store, id, { state: "failing", text: "more" }, now)).toContain("already");
+    await tick();
+    await tick();
+    expect(sent).toMatchObject([{ threadId: "a" }]);
+    expect(sent[0]!.text).toContain("3 of 40 tests fail");
+    expect(status(work.id)).toBe("done");
+    end("a");
+    applyReport(store, id, { state: "fail", text: "4 tests fail" }, now);
+    await tick();
+    expect(status(work.id)).toBe("working");
+    expect(() => applyReport(store, "a", { state: "failing", text: "x" }, now)).toThrow("checkers");
+  });
+
+  it("closes a goal that passed, unless something in it is the owner's to decide", async () => {
+    const pass = async (g: Goal, before: () => void = () => {}) => {
+      const work = task(g, "work", { threadId: "a" });
+      await tick();
+      before();
+      done("a");
+      await tick();
+      const check = store.listTasks(g.id).find((t) => t.kind === "check");
+      if (check) applyReport(store, check.threadId!, { state: "pass", text: "good" }, now);
+      await tick();
+      void work;
+      return store.getGoal(g.id)!;
+    };
+    expect(await pass(goal("Film", true))).toMatchObject({ status: "done", seen: false });
+    expect(retired).toHaveLength(1);
+    expect(store.listWakes()).toEqual([]);
+    expect(await pass(goal("Upload the film", true))).toMatchObject({ status: "review" });
+    expect(await pass(goal("Unchecked"))).toMatchObject({ status: "review" });
+    const asks = goal("Asks", true);
+    const open = await pass(asks, () => {
+      store.addItem({ goalId: asks.id, taskId: null, kind: "question", text: "Which title?" });
+    });
+    expect(open.status).toBe("review");
+  });
+});
+
+describe("hardware", () => {
+  const wakes = () => store.listWakes().map((w) => w.text);
+  const wait = (id: string) => store.getTask(id)!.wait;
+  const has = (id: string) => store.getTask(id)!.has;
+  const told = (id: string) => sent.filter((m) => m.threadId === id).map((m) => m.text);
+  const use = (device: string, user: string | null) => void (devices.get(device)!.user = user);
+  const minutes = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      now += MINUTE;
+      await tick();
+    }
+  };
+  /** A question that the work of `fix` answers. */
+  const ask = (asking: string, fix: string) => {
+    const task = store.getTask(asking)!;
+    const item = store.addItem({
+      goalId: task.goalId,
+      taskId: asking,
+      kind: "question",
+      text: "blocked",
+      forManager: true,
+    });
+    store.setFix(item.id, fix);
+    end(task.threadId!);
+  };
+
+  it("gives each device to one task and starts the rest in rank order", async () => {
     const film = goal("Film");
     const one = task(film, "bake", { threadId: "a", devices: ["3090"] });
     const next = task(goal("Next"), "render", { threadId: "b", devices: ["3090", "3080"] });
     const last = task(goal("Last"), "train", { threadId: "c", devices: ["3090"] });
-    const notes = task(goal("Notes"), "write", { devices: [] });
+    const notes = task(film, "notes", { devices: [] });
     const old = task(goal("Old"), "unplanned");
     await tick();
-    expect(store.getTask(one.id)).toMatchObject({ status: "working", device: "3090" });
-    expect(store.getTask(next.id)).toMatchObject({ status: "working", device: "3080" });
-    expect([status(last.id), status(notes.id), status(old.id)]).toEqual([
+    expect([has(one.id), has(next.id), has(last.id)]).toEqual([["3090"], ["3080"], []]);
+    expect([one, next, last, notes, old].map((t) => status(t.id))).toEqual([
+      "working",
+      "working",
       "waiting",
       "working",
       "working",
     ]);
     expect(wait(last.id)).toBe("Waiting for the 3090, after Film");
-    const told = (id: string) => sent.find((m) => m.threadId === id)!.text;
-    expect(told("a")).toContain("the 3090 is planned for you");
-    expect(told("b")).toContain(
-      "the 3080 is this task's main device. You may also use the 3090 when free",
-    );
-    expect(told("b")).toContain("don't change your pins");
-    expect(told(store.getTask(notes.id)!.threadId!)).toContain("no device is planned");
-    expect(told(store.getTask(old.id)!.threadId!)).not.toContain("Hardware");
+    expect(told("a")[0]).toContain("the 3090 is yours alone until this task is done");
+    expect(told(store.getTask(notes.id)!.threadId!)[0]).toContain("has no device");
+    expect(told(store.getTask(old.id)!.threadId!)[0]).not.toContain("Hardware");
     done("a");
     await tick();
-    expect(store.getTask(last.id)).toMatchObject({ status: "working", device: "3090" });
+    expect(has(last.id)).toEqual(["3090"]);
+  });
+
+  it("frees a device whenever its task finishes, fails, waits for the owner or is paused", async () => {
+    const film = goal("Film");
+    const first = task(film, "bake", { threadId: "a", devices: ["3090"] });
+    const next = task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
+    for (const stop of ["done", "stuck", "gate", "cancelled", "waiting"] as const) {
+      store.updateTask(first.id, { status: "working", has: ["3090"] });
+      store.updateTask(first.id, { status: stop });
+      expect(has(first.id)).toEqual([]);
+    }
+    await tick();
+    store.updateGoal(film.id, { status: "paused" });
+    expect(has(first.id)).toEqual([]);
+    end("a");
+    await tick();
+    expect(has(next.id)).toEqual(["3090"]);
+    store.updateGoal(film.id, { status: "active" });
+    await tick();
+    expect(has(first.id)).toEqual([]);
+    done("b");
+    sent = [];
+    await tick();
+    expect(has(first.id)).toEqual(["3090"]);
+    expect(told("a").filter((t) => t.includes("yours alone"))).toHaveLength(1);
+  });
+
+  it("starts a task only when the last session's running job is over", async () => {
+    use("3090", "someone");
+    const one = task(goal(), "bake", { threadId: "a", devices: ["3090"] });
+    const later = task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
+    await tick();
+    expect(wait(one.id)).toBe("Next on the 3090, after a job still running there");
+    // Kept for it, so `gpu` refuses new jobs of anyone else meanwhile.
+    expect([has(one.id), has(later.id)]).toEqual([["3090"], []]);
+    use("3090", null);
+    await tick();
+    expect([status(one.id), status(later.id)]).toEqual(["working", "waiting"]);
+  });
+
+  it("gives a task all the devices it needs at once, and keeps what is free until then", async () => {
+    const film = task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
+    await tick();
+    const both = task(goal("Release"), "release", {
+      threadId: "b",
+      devices: ["3090", "mac"],
+      allDevices: true,
+    });
+    const small = task(goal("Small"), "test", { threadId: "c", devices: ["mac"] });
+    await tick();
+    expect(wait(both.id)).toBe("Waiting for the 3090, after Film");
+    expect(has(both.id)).toEqual(["mac"]);
+    expect(wait(small.id)).toBe("Waiting for the Mac, after Release");
+    done("a");
+    await tick();
+    expect(status(film.id)).toBe("done");
+    expect(has(both.id)).toEqual(["3090", "mac"]);
+    expect(told("b")[0]).toContain("the 3090 and Mac are yours alone");
+    done("b");
+    await tick();
+    expect(status(small.id)).toBe("working");
   });
 
   it("leaves a device to a later task that can use nothing else", async () => {
@@ -480,113 +642,296 @@ describe("hardware", () => {
     const any = task(g, "any", { threadId: "a", devices: ["3090", "3080"] });
     const only = task(g, "only", { threadId: "b", devices: ["3090"] });
     await tick();
-    expect(store.getTask(any.id)!.device).toBe("3080");
-    expect(store.getTask(only.id)!.device).toBe("3090");
+    expect([has(any.id), has(only.id)]).toEqual([["3080"], ["3090"]]);
   });
 
-  it("respects owner holds, pins and the manager's hold", async () => {
+  it("respects owner holds and the manager's hold", async () => {
     const g = goal();
     devices.get("3090")!.held = true;
-    pins.set("b", ["7600"]);
     const held = task(g, "held", { threadId: "a", devices: ["3090"] });
-    const pinned = task(g, "pinned", { threadId: "b", devices: ["3080"] });
+    const both = task(g, "both", { threadId: "b", devices: ["3090", "mac"], allDevices: true });
     const back = task(g, "back", { threadId: "c", held: "after the holidays" });
     await tick();
-    await tick();
     expect(wait(held.id)).toBe("Waiting for the 3090, reserved by its owner");
-    expect(wait(pinned.id)).toContain("pins rule out the 3080");
+    expect(has(both.id)).toEqual([]);
     expect(wait(back.id)).toBe("On hold: after the holidays");
-    expect(wakes().filter((w) => w.includes("pins"))).toHaveLength(1);
     devices.get("3090")!.held = false;
     store.updateTask(back.id, { held: null });
     await tick();
     expect([status(held.id), status(back.id)]).toEqual(["working", "working"]);
   });
 
+  it("lets a task share a device only where the manager said so", async () => {
+    const one = task(goal(), "tests", { threadId: "a", devices: ["3080"] });
+    const two = task(goal("Next"), "looks", { threadId: "b", devices: ["3080"], shared: true });
+    await tick();
+    expect([status(one.id), status(two.id)]).toEqual(["working", "working"]);
+    expect([has(one.id), has(two.id)]).toEqual([["3080"], []]);
+    expect(told("b")[0]).toContain("share the 3080");
+    sent = [];
+    store.updateTask(two.id, { shared: false });
+    await tick();
+    expect(told("b")).toEqual([expect.stringContaining("waiting for the 3080")]);
+  });
+
   it("runs one heavy task at a time on the main PC", async () => {
     const g = goal();
-    const cpu = task(g, "sim", { threadId: "a", heavy: true, devices: [] });
+    const sim = task(g, "sim", { threadId: "a", heavy: true, devices: [] });
     const card = task(g, "bake", { threadId: "b", heavy: true, devices: ["3090"] });
     const away = task(g, "remote", { threadId: "c", heavy: true, devices: ["3090", "3080"] });
+    const light = task(g, "light", { devices: ["3090"] });
     await tick();
-    expect([status(cpu.id), status(card.id), status(away.id)]).toEqual([
+    expect([sim, card, away, light].map((t) => status(t.id))).toEqual([
       "working",
       "waiting",
       "working",
+      "working",
     ]);
-    expect(store.getTask(away.id)!.device).toBe("3080");
-    expect(wait(card.id)).toBe("Waiting for the 3090, after “sim”");
+    expect(has(away.id)).toEqual(["3080"]);
     done("a");
+    done(store.getTask(light.id)!.threadId!);
     await tick();
     expect(status(card.id)).toBe("working");
   });
 
-  it("moves a running task to other hardware when the manager changes it", async () => {
+  it("messages a session only when its access changes", async () => {
     const g = goal();
-    const one = task(g, "one", { threadId: "a" });
+    const one = task(g, "one", { threadId: "a", devices: [] });
     const two = task(g, "two", { threadId: "b", devices: ["3080"] });
     await tick();
     sent = [];
     await tick();
-    expect(sent).toEqual([]);
+    store.updateTask(two.id, { devices: ["3080", "mac"], heavy: true });
     store.updateTask(one.id, { devices: ["3080"] });
     await tick();
-    expect(store.getTask(one.id)!.device).toBeNull();
+    expect(sent).toEqual([]);
     store.updateTask(two.id, { devices: [] });
     await tick();
     await tick();
-    expect(store.getTask(one.id)!.device).toBe("3080");
-    expect(sent.map((m) => m.threadId).toSorted()).toEqual(["a", "b"]);
+    expect(has(one.id)).toEqual(["3080"]);
+    expect(told("a")).toEqual([expect.stringContaining("the 3080 is yours alone")]);
+    expect(told("b")).toEqual([expect.stringContaining("has no device")]);
   });
 
-  it("wakes the manager once about an unused device that another task waits for", async () => {
-    task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
-    task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
-    const minutes = async (n: number) => {
-      for (let i = 0; i < n; i++) {
-        now += MINUTE;
+  it("checks on the hardware of the work, before any other waiting task", async () => {
+    const next = task(goal("Next"), "render", { threadId: "b", devices: ["3090"], held: "later" });
+    const film = goal("Film", true);
+    task(film, "bake", { threadId: "a", devices: ["3090"] });
+    await tick();
+    store.updateTask(next.id, { held: null });
+    done("a");
+    await tick();
+    const check = store.listTasks(film.id).find((t) => t.kind === "check")!;
+    expect(has(check.id)).toEqual(["3090"]);
+    expect(told(check.threadId!)[0]).toContain("the 3090 is yours alone");
+    expect(status(next.id)).toBe("waiting");
+  });
+
+  it("lends a blocked task's device to the work it waits for, and to nobody else", async () => {
+    const one = task(goal("Film"), "bake", { threadId: "a", devices: ["3090"], heavy: true });
+    await tick();
+    task(goal("Greedy"), "render", { threadId: "c", devices: ["3090"] });
+    const fix = task(goal("Tools"), "fix", { threadId: "b", devices: ["3090"], heavy: true });
+    ask(one.id, fix.id);
+    await tick();
+    expect([has(one.id), has(fix.id)]).toEqual([[], ["3090"]]);
+    sent = [];
+    done("b", "fixed");
+    await tick();
+    expect(has(one.id)).toEqual(["3090"]);
+    expect(told("a")).toEqual([expect.stringContaining("“fix” is done")]);
+  });
+
+  it("solves two blocked tasks that hold each other's device", async () => {
+    const one = task(goal("One"), "one", { threadId: "a", devices: ["3090"] });
+    const two = task(goal("Two"), "two", { threadId: "b", devices: ["mac"] });
+    await tick();
+    const fixOne = task(goal("Fix one"), "x", { devices: ["mac"] });
+    const fixTwo = task(goal("Fix two"), "y", { devices: ["3090"] });
+    ask(one.id, fixOne.id);
+    ask(two.id, fixTwo.id);
+    await tick();
+    expect([status(fixOne.id), status(fixTwo.id)]).toEqual(["working", "working"]);
+    done(store.getTask(fixOne.id)!.threadId!);
+    done(store.getTask(fixTwo.id)!.threadId!);
+    await tick();
+    expect([has(one.id), has(two.id)]).toEqual([["3090"], ["mac"]]);
+  });
+
+  it("always finishes, and never gives a device to two tasks, whatever the plan", async () => {
+    let seed = Number(process.env.SIM_SEED ?? 7);
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const chance = (p: number) => random() < p;
+    const some = () => goalDevices.filter(() => chance(0.35));
+    const waking = { ...idle, idle: false, busy: "Working" };
+    for (let round = 0; round < Number(process.env.SIM_ROUNDS ?? 10); round++) {
+      sessions = new Map([["manager", waking]]);
+      const left = new Map<string, number>();
+      const jobs = new Map<string, { user: string; left: number }>();
+      const goals = Array.from({ length: 5 }, (_, i) => goal(`G${round}.${i}`, chance(0.5)));
+      const made: string[] = [];
+      const add = (g: Goal) => {
+        const list = some();
+        const t = task(g, `t${made.length}`, {
+          devices: chance(0.1) ? null : list,
+          allDevices: list.length > 1 && chance(0.4),
+          shared: list.length > 0 && chance(0.1),
+          heavy: chance(0.3),
+          after: made.length > 0 && chance(0.4) ? [made[Math.floor(random() * made.length)]!] : [],
+        });
+        // Only earlier goals are waited for, so the plan itself has no loops.
+        if (t.after.some((ref) => store.getTask(ref)!.goalId > g.id && g !== goals.at(-1)))
+          store.updateTask(t.id, { after: [] });
+        return t;
+      };
+      for (const g of goals) for (let i = 0; i < 2; i++) made.push(add(g).id);
+      let fixes = 0;
+      const views = () => store.listGoals().filter((g) => goals.some((x) => x.id === g.id));
+      const finished = () => views().every((g) => g.status === "done" || g.status === "review");
+      for (let step = 0; step < 900 && !finished(); step++) {
+        now += 10_000;
         await tick();
+        const holders = views()
+          .flatMap((g) => g.tasks)
+          .flatMap((t) => t.has.map((d) => [d, t] as const));
+        expect(new Set(holders.map(([d]) => d)).size).toBe(holders.length);
+        for (const [, t] of holders)
+          expect(["waiting", "preparing", "working"]).toContain(t.status);
+        for (const [device, job] of jobs)
+          if (--job.left < 0) {
+            jobs.delete(device);
+            use(device, null);
+          }
+        for (const t of views().flatMap((g) => g.tasks)) {
+          if (t.status === "preparing") {
+            if (!sessions.get(t.threadId!)!.idle) end(t.threadId!);
+            continue;
+          }
+          if (t.status !== "working" || store.getGoal(t.goalId)!.status !== "active") continue;
+          const id = t.threadId!;
+          const blocked = store
+            .listItems(t.goalId)
+            .some((i) => i.taskId === t.id && i.status === "open" && i.kind === "question");
+          if (blocked) continue;
+          const lacks =
+            !t.shared &&
+            (t.devices?.length ?? 0) > 0 &&
+            (t.allDevices ? t.devices!.some((d) => !t.has.includes(d)) : t.has.length === 0);
+          for (const d of t.has)
+            if (!jobs.has(d) && chance(0.5)) {
+              jobs.set(d, { user: id, left: Math.floor(random() * 5) });
+              use(d, id);
+            }
+          if (lacks) continue;
+          const steps = left.get(t.id) ?? Math.floor(random() * 6);
+          left.set(t.id, steps - 1);
+          if (steps > 0) {
+            if (t.kind === "work" && fixes < 8 && chance(0.15)) {
+              fixes++;
+              // The manager plans the fix in the goal of the task that asked, or in a new one.
+              const list = some();
+              const home = chance(0.5) ? goal(`F${round}.${fixes}`, chance(0.5)) : null;
+              if (home) goals.push(home);
+              const fix = task(home ?? store.getGoal(t.goalId)!, `fix${fixes}`, {
+                devices: list,
+                allDevices: list.length > 1 && chance(0.5),
+                heavy: chance(0.4),
+              });
+              ask(t.id, fix.id);
+            }
+            continue;
+          }
+          left.delete(t.id);
+          if (t.kind === "check") {
+            const g = store.getGoal(t.goalId)!;
+            const fail = g.checkFailures === 0 && chance(0.4);
+            applyReport(store, id, { state: fail ? "fail" : "pass", text: "checked" }, now);
+            end(id);
+          } else done(id);
+        }
       }
-    };
-    await tick();
-    devices.get("3090")!.user = "a";
-    await minutes(20);
-    expect(wakes()).toEqual([]);
-    devices.get("3090")!.user = null;
-    // The manager is busy, so the wake stays listed.
+      const open = views()
+        .filter((g) => g.status !== "done" && g.status !== "review")
+        .flatMap((g) => g.tasks)
+        .filter((t) => t.status !== "done")
+        .map((t) => `${round}: ${t.title} ${t.status} ${t.has.join("+")} ${t.wait}`);
+      expect(open).toEqual([]);
+      for (const g of views()) store.deleteGoal(g.id);
+      for (const d of goalDevices) use(d, null);
+    }
+  }, 120_000);
+
+  it("wakes the manager once about a device that nobody uses and a waiting task could", async () => {
     sessions.set("manager", { ...idle, idle: false, busy: "Working" });
-    await minutes(14);
+    const bake = task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
+    task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
+    await tick();
+    // Sixty minutes in a turn without a job, then its question to the owner is open.
+    await minutes(60);
     expect(wakes()).toEqual([]);
-    await minutes(10);
+    applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    end("a");
+    await minutes(29);
+    expect(wakes()).toEqual([]);
+    await minutes(3);
+    expect(wakes()).toEqual([expect.stringContaining("the 3090 of “bake”")]);
+    await minutes(300);
     expect(wakes()).toHaveLength(1);
-    expect(wakes()[0]).toContain("sat unused");
+    // Another task starts to wait in the same idle spell, then after a new job.
+    task(goal("Last"), "train", { threadId: "c", devices: ["3090"] });
+    await minutes(60);
+    expect(wakes()).toHaveLength(1);
+    use("3090", "a");
+    await minutes(5);
+    use("3090", null);
+    await minutes(40);
+    expect(wakes()).toHaveLength(2);
+    expect(wakes()[1]).toContain("“train”");
+    expect(wakes()[1]).not.toContain("“render”");
+    expect(status(bake.id)).toBe("working");
   });
 
-  it("counts a device that was never used, and tells the manager once for all who wait", async () => {
+  it("puts several unused devices into one message, and none that would start nothing", async () => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    task(goal("One"), "one", { threadId: "a", devices: ["3090"] });
+    task(goal("Two"), "two", { threadId: "b", devices: ["3080"] });
+    const all = { devices: ["3090", "3080", "mac"], allDevices: true } as const;
+    task(goal("Next"), "release", { threadId: "c", ...all });
+    await tick();
+    for (const id of ["a", "b"]) {
+      applyReport(store, id, { state: "question", text: "Which?" }, now);
+      end(id);
+    }
+    devices.get("mac")!.held = true;
+    await minutes(40);
+    expect(wakes()).toEqual([]);
+    devices.get("mac")!.held = false;
+    await minutes(2);
+    expect(wakes()).toHaveLength(1);
+    expect(wakes()[0]).toMatch(/3090 of “one”.*3080 of “two”/);
+  });
+
+  it("stays quiet through ordinary gaps between jobs and announced waits", async () => {
     sessions.set("manager", { ...idle, idle: false, busy: "Working" });
     task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
     task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
-    task(goal("Last"), "train", { threadId: "c", devices: ["3090"] });
-    for (let i = 0; i < 20; i++) {
-      await tick();
-      now += MINUTE;
-    }
-    expect(wakes()).toHaveLength(1);
-  });
-
-  it("wakes the manager once when tasks queue for one device and another is free", async () => {
-    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
-    const g = goal();
-    task(g, "one", { threadId: "a", devices: ["3090"] });
-    task(g, "two", { threadId: "b", devices: ["3080", "3090"] });
     await tick();
-    devices.set("3090", { held: false, user: "a", queue: ["b"] });
-    for (let i = 0; i < 15; i++) {
-      now += MINUTE;
-      await tick();
+    // The gaps of a busy day, in minutes.
+    for (const gap of [1, 4, 0, 21, 3, 12, 28, 2, 8]) {
+      use("3090", "a");
+      await minutes(3);
+      use("3090", null);
+      applyReport(store, "a", { state: "waiting", text: "bake", minutes: 1 }, now);
+      end("a");
+      await minutes(gap);
     }
-    expect(wakes()).toHaveLength(1);
-    expect(wakes()[0]).toContain("while the 3080 is free and suits “two”");
+    use("3090", "a");
+    await tick();
+    use("3090", null);
+    applyReport(store, "a", { state: "waiting", text: "a long upload", minutes: 120 }, now);
+    end("a");
+    await minutes(110);
+    expect(wakes().filter((w) => w.includes("no job"))).toEqual([]);
   });
 
   it("wakes the manager when a computer runs low, and again only after it recovered", async () => {

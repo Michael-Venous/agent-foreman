@@ -23,9 +23,14 @@ export interface GoalTask {
   readonly ownerGate: boolean;
   /** Devices it can use, best first. Null when nobody said. */
   readonly devices?: readonly string[] | null;
+  /** It needs all of them at once, not any one. */
+  readonly allDevices?: boolean;
+  /** It may use them while they belong to another task. */
+  readonly shared?: boolean;
+  /** Takes much of the main PC's memory. */
   readonly heavy?: boolean;
-  /** The device planned for it while it runs. */
-  readonly device?: string | null;
+  /** The devices that are its alone now. */
+  readonly has?: readonly string[];
   readonly held?: string | null;
   readonly status: GoalTaskStatus;
   readonly wait: string | null;
@@ -71,6 +76,8 @@ export interface Goal {
   readonly approval?: string | null;
   readonly summary: string | null;
   readonly finishedAt: number | null;
+  /** False when it finished by itself and the owner hasn't looked yet. */
+  readonly seen?: boolean;
   readonly tasks: readonly GoalTask[];
   readonly items: readonly GoalItem[];
 }

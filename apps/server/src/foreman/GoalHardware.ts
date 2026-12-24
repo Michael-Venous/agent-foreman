@@ -1,14 +1,13 @@
-import { devices as targets } from "./HardwarePolicy.ts";
+import { devices as goalDevices } from "./HardwarePolicy.ts";
 import type { GoalTask } from "./GoalStore.ts";
 
 /**
- * Plans which running goal task has which device. It is a plan, not a lock: every job still goes
- * through the `gpu` queue, so other sessions can use a device between jobs.
+ * Decides which goal task has which device. A device belongs to one task at a time, and `gpu`
+ * refuses every other session's jobs on it (see gpu_queue.py, which reads `has` from the board).
  */
 
-export type GoalDevice = Exclude<(typeof targets)[number], "cpu">;
-/** Main PC CPU work is planned with `heavy` instead. */
-export const goalDevices = targets.filter((d): d is GoalDevice => d !== "cpu");
+export { goalDevices };
+export type GoalDevice = (typeof goalDevices)[number];
 const ON_MAIN: ReadonlySet<GoalDevice> = new Set(["4060", "3090"]);
 
 export interface HardwareState {
@@ -32,125 +31,143 @@ export const unknownHardware: HardwareState = { devices: new Map(), computers: n
 
 const names: Partial<Record<GoalDevice, string>> = { mac: "Mac" };
 export const deviceName = (device: GoalDevice) => names[device] ?? device;
-const either = (list: readonly GoalDevice[]) => list.map(deviceName).join(" or ");
+export const deviceList = (list: readonly GoalDevice[], word: "and" | "or") =>
+  list.map(deviceName).join(` ${word} `);
+/** The devices a task wants, in words. */
+export const wants = (task: Pick<GoalTask, "devices" | "allDevices">) =>
+  deviceList(task.devices ?? [], task.allDevices ? "and" : "or");
 
-/** Whether a heavy task loads the main PC when it runs on `device`. */
-export const loadsMain = (task: GoalTask, device: GoalDevice | null) =>
+type Needs = Pick<GoalTask, "devices" | "allDevices" | "shared" | "has">;
+/** Whether it can work now. A task that shares never waits: the queue lets the other one go first. */
+export function satisfied({ devices, allDevices, shared, has }: Needs): boolean {
+  if (!devices?.length || shared) return true;
+  return allDevices ? devices.every((d) => has.includes(d)) : devices.some((d) => has.includes(d));
+}
+
+/** What its session may use, to compare with what it was told. */
+export const accessOf = ({ devices, shared, has }: Needs): readonly string[] =>
+  shared ? (devices ?? []).map((d) => `shared ${d}`) : has;
+
+/** Whether a heavy task takes the main PC's memory when it runs on `has`. */
+export const loadsMain = (task: Pick<GoalTask, "heavy" | "devices">, has: readonly GoalDevice[]) =>
   task.heavy &&
-  (device === null || ON_MAIN.has(device) || !task.devices?.some((d) => ON_MAIN.has(d)));
+  (has.length === 0 ||
+    has.some((d) => ON_MAIN.has(d)) ||
+    !task.devices?.some((d) => ON_MAIN.has(d)));
 
+/** What running tasks have, and what is kept for the next in line. */
 export interface Plan {
-  /** What running tasks have. */
-  readonly used: ReadonlyMap<GoalDevice, GoalTask>;
-  readonly heavy: GoalTask | null;
   readonly hardware: HardwareState;
-  /** The devices a session is limited to, or null for all. */
-  readonly pins: (threadId: string) => readonly string[] | null;
+  readonly owners: Map<GoalDevice, GoalTask>;
+  readonly kept: Map<GoalDevice, { readonly task: GoalTask; readonly whole: boolean }>;
+  /** The running task that takes the main PC's memory. */
+  heavy: GoalTask | null;
+  /** Running tasks that wait for other work, so that work may borrow their devices. */
+  readonly lenders: ReadonlySet<string>;
+  /** The work they wait for, directly or not. */
+  readonly borrowers: ReadonlySet<string>;
 }
 
-export function planOf(
-  running: readonly GoalTask[],
-  hardware: HardwareState,
-  pins: Plan["pins"],
-): Plan {
-  const used = new Map<GoalDevice, GoalTask>();
-  for (const task of running)
-    if (task.device && !used.has(task.device)) used.set(task.device, task);
-  return { used, heavy: running.find((t) => loadsMain(t, t.device)) ?? null, hardware, pins };
+/** Another session's job still running on a device keeps the next task off it. */
+export function isClear(hardware: HardwareState, device: GoalDevice, threadId: string | null) {
+  const user = hardware.devices.get(device)?.user ?? null;
+  return user === null || user === threadId;
 }
 
-/** The task's devices that its session may use. */
-export function allowedDevices(task: Pick<GoalTask, "devices" | "threadId">, pins: Plan["pins"]) {
-  const limit = task.threadId === null ? null : pins(task.threadId);
-  return (task.devices ?? []).filter((d) => limit === null || limit.includes(d));
+/**
+ * Whether a task could have a device now. Borrowing keeps two tasks from waiting for each other:
+ * whoever waits for other work lends its devices to that work, and nobody else.
+ */
+function open(plan: Plan, task: GoalTask, device: GoalDevice): boolean {
+  if (plan.hardware.devices.get(device)?.held) return false;
+  const borrows = plan.borrowers.has(task.id);
+  const owner = plan.owners.get(device);
+  if (owner && owner.id !== task.id && !(borrows && plan.lenders.has(owner.id))) return false;
+  const kept = plan.kept.get(device);
+  return !kept || kept.task.id === task.id || (borrows && !kept.whole);
 }
 
-export function freeDevices(plan: Plan, task: GoalTask): readonly GoalDevice[] {
-  const blocked = plan.heavy !== null && plan.heavy.id !== task.id;
-  return allowedDevices(task, plan.pins).filter(
-    (d) =>
-      !plan.used.has(d) && !plan.hardware.devices.get(d)?.held && !(blocked && loadsMain(task, d)),
-  );
-}
+export const heavyBlocks = (plan: Plan, task: GoalTask, has: readonly GoalDevice[]) =>
+  plan.heavy !== null &&
+  plan.heavy.id !== task.id &&
+  !(plan.borrowers.has(task.id) && plan.lenders.has(plan.heavy.id)) &&
+  loadsMain(task, has);
 
-export type Choice =
-  | { readonly start: true; readonly device: GoalDevice | null }
-  | {
-      readonly start: false;
-      readonly wait: string;
-      readonly devices: readonly GoalDevice[];
-      readonly pinned?: true;
-    };
-
-/** Picks a device for a task that is ready to start, or says what it waits for. */
-export function chooseDevice(
+/** The devices a task would get now, or null when it has to wait. */
+export function pick(
   plan: Plan,
   task: GoalTask,
-  /** Ready tasks of lower rank. A device that is their only option goes to them if any other fits. */
-  later: readonly GoalTask[],
-  nameOf: (task: GoalTask) => string,
-): Choice {
+  /** Waiting tasks of lower rank. What only they can use goes to them if anything else fits. */
+  later: readonly GoalTask[] = [],
+): readonly GoalDevice[] | null {
+  const devices = task.shared ? [] : (task.devices ?? []);
+  if (task.allDevices || devices.length === 0)
+    return !heavyBlocks(plan, task, devices) && devices.every((d) => open(plan, task, d))
+      ? devices
+      : null;
+  const free = devices.filter((d) => open(plan, task, d) && !heavyBlocks(plan, task, [d]));
+  if (free.length === 0) return null;
+  const spare = new Set(
+    later.flatMap((t) => {
+      if (t.allDevices) return t.devices ?? [];
+      const options = (t.devices ?? []).filter((d) => open(plan, t, d));
+      return options.length === 1 ? options : [];
+    }),
+  );
+  const cost = (d: GoalDevice) =>
+    (plan.owners.has(d) ? 4 : 0) +
+    (isClear(plan.hardware, d, task.threadId) ? 0 : 2) +
+    (spare.has(d) ? 1 : 0);
+  return [free.toSorted((a, b) => cost(a) - cost(b))[0]!];
+}
+
+/** What a task that needs several devices keeps until the rest are free too. */
+export function keep(plan: Plan, task: GoalTask): readonly GoalDevice[] {
+  const devices = task.devices ?? [];
+  if (!task.allDevices || heavyBlocks(plan, task, devices)) return [];
+  // The owner may keep theirs all day, so nothing waits idle for it.
+  if (devices.some((d) => plan.hardware.devices.get(d)?.held)) return [];
+  return devices.filter((d) => open(plan, task, d) && !plan.owners.has(d));
+}
+
+/** Says what a ready task waits for. */
+export function waitText(plan: Plan, task: GoalTask, nameOf: (task: GoalTask) => string): string {
   const after = (tasks: readonly GoalTask[]) => {
     const list = [...new Set(tasks.map(nameOf))];
     return list.length > 0 ? `, after ${list.join(" and ")}` : "";
   };
-  if (!task.devices?.length) {
-    if (plan.heavy && loadsMain(task, null))
-      return {
-        start: false,
-        wait: `Waiting for heavy work on the main PC${after([plan.heavy])}`,
-        devices: [],
-      };
-    return { start: true, device: null };
-  }
-  const allowed = allowedDevices(task, plan.pins);
-  if (allowed.length === 0)
-    return {
-      start: false,
-      wait: `Its session's pins rule out the ${either(task.devices)}`,
-      devices: [],
-      pinned: true,
-    };
-  const free = freeDevices(plan, task);
-  if (free.length > 0) {
-    const onlyOption = new Set(
-      later.flatMap((t) => {
-        const options = freeDevices(plan, t);
-        return options.length === 1 ? options : [];
-      }),
-    );
-    return { start: true, device: free.find((d) => !onlyOption.has(d)) ?? free[0]! };
-  }
-  const planned = allowed.flatMap((d) => plan.used.get(d) ?? []);
-  const open = allowed.filter((d) => !plan.used.has(d));
-  // Free by itself, but the main PC already has its one heavy task.
-  const heavy =
-    plan.heavy && open.some((d) => !plan.hardware.devices.get(d)?.held) ? [plan.heavy] : [];
-  const held = planned.length + heavy.length === 0 ? ", reserved by its owner" : "";
-  return {
-    start: false,
-    wait: `Waiting for the ${either(allowed)}${held}${after([...planned, ...heavy])}`,
-    devices: allowed,
-  };
+  const devices = task.devices ?? [];
+  const missing = devices.filter((d) => !open(plan, task, d));
+  if (plan.heavy && (missing.length === 0 || (!task.allDevices && missing.length < devices.length)))
+    return `Waiting for memory on the main PC${after([plan.heavy])}`;
+  const others = missing.flatMap((d) => plan.owners.get(d) ?? plan.kept.get(d)?.task ?? []);
+  const held = others.length === 0 ? ", reserved by its owner" : "";
+  return `Waiting for the ${deviceList(missing, task.allDevices ? "and" : "or")}${held}${after(others)}`;
 }
 
-/** What a session is told about its hardware. Null when the plan doesn't say. */
+/** What a session is told about its hardware. Null when nobody planned any. */
 export function hardwareLine(task: GoalTask): string | null {
   if (task.devices === null) return null;
   const heavy = task.heavy
-    ? " It may load the main PC's memory or CPU; no other heavy goal task runs meanwhile."
+    ? " It may take much of the main PC's memory; no other heavy goal task runs meanwhile."
     : "";
-  if (task.device === null)
-    return `Hardware: no device is planned for this task. Queue short jobs with \`gpu\`; if it needs a device for long, ask the manager.${heavy}`;
-  const main = deviceName(task.device);
-  const others = task.devices.filter((d) => d !== task.device).map(deviceName);
-  if (others.length > 0)
-    return `Hardware: the ${main} is this task's main device. You may also use the ${others.join(", ")} when free, between other tasks' jobs. Run everything through \`gpu\`, and don't change your pins for this.${heavy}`;
-  return `Hardware: the ${main} is planned for you, so run this task's jobs there, still through \`gpu\`. Other tasks have the other devices.${heavy}`;
+  if (task.devices.length === 0)
+    return `Hardware: this task has no device, so run no \`gpu\` jobs, tests included. If it turns out to need one, ask the manager with goal_report.${heavy}`;
+  if (!satisfied(task))
+    return `Hardware: waiting for the ${wants(task)}. You get a message when it is yours. Until then run no \`gpu\` jobs: do other work, then end your turn.${heavy}`;
+  if (task.shared)
+    return `Hardware: the manager lets you share the ${wants(task)} with the task it belongs to. Run only jobs of a few minutes there, through \`gpu\`; the other session's jobs go first.${heavy}`;
+  const mine = deviceList(task.has, "and");
+  return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone until this task is done. Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
+    task.has.length > 1 ? "one" : "it"
+  } earlier, run \`gpu drop ${task.has[0]}\` so the next task can start.${heavy}`;
 }
 
-const IDLE_MS = 15 * 60_000;
-const QUEUE_MS = 10 * 60_000;
+/**
+ * Nine in ten gaps between a session's jobs last under 21 minutes (1,645 gaps, December 2026).
+ * Time spent in a turn doesn't count as idle either.
+ */
+export const IDLE_MS = 30 * 60_000;
 const LOW = 0.08;
 /** The owner keeps 200 GB free on the main PC, about 15% of its disk. */
 const LOW_DISK: Record<string, number> = { main: 0.15 };
@@ -167,92 +184,39 @@ export interface Notice {
   readonly text: string;
 }
 
-/** Notices hardware that is planned badly or running out. It keeps its timers in memory. */
-export function makeHardwareWatch() {
-  const usedAt = new Map<GoalDevice, number>();
-  const plannedAt = new Map<string, number>();
-  const queued = new Map<string, number>();
+/** Keeps the timers that tell a pause between jobs from a device nobody uses. In memory only. */
+export function makeIdleWatch() {
+  const since = new Map<GoalDevice, { readonly task: string; at: number }>();
+  const reported = new Map<GoalDevice, number>();
+  return {
+    /** Since when each device has had no job of the task it belongs to. */
+    read: (now: number, hardware: HardwareState, owners: ReadonlyMap<GoalDevice, GoalTask>) => {
+      for (const device of goalDevices) {
+        const state = hardware.devices.get(device);
+        const task = owners.get(device)?.id;
+        const last = since.get(device);
+        // Without a reading nobody can say it is unused.
+        const used = !state || state.held || state.user !== null || state.queue.length > 0;
+        if (!task) since.delete(device);
+        else if (used || last?.task !== task) since.set(device, { task, at: now });
+      }
+      return new Map([...since].map(([device, { at }]) => [device, at]));
+    },
+    /** One idle spell is worth one message, whoever else starts to wait during it. */
+    isNew: (device: GoalDevice, at: number) => reported.get(device) !== at,
+    report: (device: GoalDevice, at: number) => void reported.set(device, at),
+  };
+}
+
+/** Notices computers that run out of memory or disk. */
+export function makeComputerWatch() {
   const memory = new Map<string, { at: number; low: number }>();
-  let last: number | null = null;
-
-  return (input: {
-    readonly now: number;
-    readonly plan: Plan;
-    readonly running: readonly GoalTask[];
-    /** Tasks that wait only for a device, and the ones that would do. */
-    readonly waiting: ReadonlyArray<{
-      readonly task: GoalTask;
-      readonly devices: readonly GoalDevice[];
-    }>;
-  }): { readonly notices: readonly Notice[]; readonly clear: readonly string[] } => {
-    const { now, plan, running, waiting } = input;
-    const passed = last === null ? 0 : Math.min(now - last, 60_000);
-    last = now;
-    const found = new Map<string, Notice>();
-    const notices = { push: (n: Notice) => void (found.has(n.key) || found.set(n.key, n)) };
+  return (
+    hardware: HardwareState,
+  ): { readonly notices: readonly Notice[]; readonly clear: readonly string[] } => {
+    const notices: Notice[] = [];
     const clear: string[] = [];
-
-    const planned = new Set([...plan.used].map(([device, task]) => `${task.id}:${device}`));
-    for (const key of plannedAt.keys()) if (!planned.has(key)) plannedAt.delete(key);
-    for (const key of planned) if (!plannedAt.has(key)) plannedAt.set(key, now);
-    for (const device of goalDevices) {
-      const state = plan.hardware.devices.get(device);
-      // Without a reading nobody can say it is unused.
-      if (!state || state.held || state.user !== null || state.queue.length > 0)
-        usedAt.set(device, now);
-    }
-    for (const { task, devices } of waiting)
-      for (const device of devices) {
-        const owner = plan.used.get(device);
-        if (!owner) continue;
-        const since = Math.max(
-          usedAt.get(device) ?? 0,
-          plannedAt.get(`${owner.id}:${device}`) ?? now,
-        );
-        if (now - since >= IDLE_MS)
-          notices.push({
-            key: `idle:${owner.id}:${device}`,
-            text: `the ${deviceName(device)} planned for “${owner.title}” (${owner.id}) has sat unused for 15 minutes while “${task.title}” (${task.id}) waits for it. Change one's devices, or leave it if it is about to be used.`,
-          });
-      }
-
-    const byThread = new Map(running.map((t) => [t.threadId, t]));
-    for (const device of goalDevices) {
-      const state = plan.hardware.devices.get(device);
-      const holder = state?.user ? byThread.get(state.user) : undefined;
-      if (!state || !holder) continue;
-      for (const root of new Set(state.queue)) {
-        const waiter = byThread.get(root);
-        if (!waiter || waiter.id === holder.id) continue;
-        const spare = [waiter, holder].flatMap((task) =>
-          allowedDevices(task, plan.pins)
-            .filter((d) => {
-              const other = plan.hardware.devices.get(d);
-              const owner = plan.used.get(d);
-              return (
-                d !== device &&
-                other !== undefined &&
-                !other.held &&
-                other.user === null &&
-                other.queue.length === 0 &&
-                (!owner || owner.id === task.id)
-              );
-            })
-            .map((d) => ({ task, device: d })),
-        )[0];
-        if (!spare) continue;
-        const key = `queue:${device}:${[waiter.id, holder.id].toSorted().join(":")}`;
-        const total = (queued.get(key) ?? 0) + passed;
-        queued.set(key, total);
-        if (total >= QUEUE_MS)
-          notices.push({
-            key,
-            text: `“${holder.title}” (${holder.id}) and “${waiter.title}” (${waiter.id}) keep queueing for the ${deviceName(device)} while the ${deviceName(spare.device)} is free and suits “${spare.task.title}”.`,
-          });
-      }
-    }
-
-    for (const [host, reading] of plan.hardware.computers) {
+    for (const [host, reading] of hardware.computers) {
       const name = COMPUTERS[host] ?? host;
       const check = (kind: "memory" | "disk", free: number | null, low: boolean, limit = LOW) => {
         const key = `${kind}:${host}`;
@@ -279,6 +243,6 @@ export function makeHardwareWatch() {
         });
       check("memory", reading.memory, (memory.get(host)?.low ?? 0) >= 2);
     }
-    return { notices: [...found.values()], clear };
+    return { notices, clear };
   };
 }

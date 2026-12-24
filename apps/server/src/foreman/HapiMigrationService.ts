@@ -32,7 +32,6 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { dispatchPriorityYields } from "./HardwareYieldService.ts";
 import { warmResources } from "./SessionBrief.ts";
 import {
   getNodeGraphStoreForStateDir,
@@ -646,23 +645,10 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const dispatchHardwareYields = dispatchPriorityYields({
-    store,
-    orchestrator,
-    threadManagement,
-  }).pipe(
-    Effect.catch((cause) =>
-      Effect.logWarning("foreman.hardwareYield.tickFailed", { cause }),
-    ),
-  );
-
   // Have reservations ready before anyone opens Systems.
   warmResources();
   yield* Effect.forever(
-    Effect.sleep("5 seconds").pipe(
-      Effect.andThen(dispatchDueScheduledSends),
-      Effect.andThen(dispatchHardwareYields),
-    ),
+    Effect.sleep("5 seconds").pipe(Effect.andThen(dispatchDueScheduledSends)),
     {
       disableYield: true,
     },

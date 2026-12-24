@@ -1,4 +1,4 @@
-import { isHardwarePolicy } from "./HardwarePolicy.ts";
+import { isHardwarePolicy, readHardwarePolicy } from "./HardwarePolicy.ts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyRenderRemoteHold,
@@ -41,9 +41,9 @@ describe("session context", () => {
 });
 
 describe("session hardware", () => {
-  it("rejects empty, unknown, duplicate and contradictory assignments", () => {
+  it("rejects unknown, duplicate and contradictory assignments", () => {
     for (const bad of [
-      { allowed: [] },
+      { allowed: ["cpu"] },
       { allowed: ["fake"] },
       { allowed: ["3090", "3090"] },
       { allowed: ["4060"], priority: { "3090": 2 } },
@@ -54,24 +54,30 @@ describe("session hardware", () => {
       expect(isHardwarePolicy(bad)).toBe(false);
     expect(
       isHardwarePolicy({
-        allowed: ["4060", "7600", "cpu"],
-        priority: { "4060": 3, cpu: 2 },
+        allowed: ["4060", "7600"],
+        priority: { "4060": 3 },
         profile: true,
       }),
     ).toBe(true);
     expect(isHardwarePolicy({})).toBe(true);
+    expect(isHardwarePolicy({ allowed: [] })).toBe(true);
+  });
+  it("allows nothing when a saved limit can't be read", () => {
+    expect(readHardwarePolicy(null)).toEqual({});
+    for (const bad of ["{", '{"allowed":["cpu"]}', "null"])
+      expect(readHardwarePolicy(bad)).toEqual({ allowed: [] });
   });
   it("returns a bounded asynchronous profile command with the caller attached", () => {
-    expect(resourceCommand("root", "cpu", "pass", "2m", true, true)).toBe(
-      "gpu submit cpu --profile --contact 'root' -l 'pass' --eta 2m --",
+    expect(resourceCommand("root", "3090", "pass", "2m", true, true)).toBe(
+      "gpu submit 3090 --profile --contact 'root' -l 'pass' --eta 2m --",
     );
   });
 });
 
 describe("render PC auto-hold display", () => {
   const idleDevices = (): LocalDeviceStatus[] => [
-    { id: "3080", personal: null, temperature: 34, holder: null, waiting: [], used: 300, total: 12288, utilization: 0, busy: false },
-    { id: "7600", personal: null, temperature: 39, holder: null, waiting: [], used: 0, total: 8192, utilization: 0, busy: false },
+    { id: "3080", personal: null, given: null, temperature: 34, holder: null, waiting: [], used: 300, total: 12288, utilization: 0, busy: false },
+    { id: "7600", personal: null, given: null, temperature: 39, holder: null, waiting: [], used: 0, total: 8192, utilization: 0, busy: false },
   ];
 
   it("marks SSH auto-hold only on the active GPU and distinguishes it from manual reservations", () => {
@@ -138,6 +144,7 @@ describe("reservations and GPU usage", () => {
     const device = (patch: Partial<LocalDeviceStatus>): LocalDeviceStatus => ({
       id: "4060",
       personal: null,
+      given: null,
       temperature: null,
       holder: null,
       waiting: [],

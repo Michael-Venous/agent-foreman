@@ -14,7 +14,6 @@ import {
 } from "@t3tools/contracts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { devices, isHardwarePolicy } from "./HardwarePolicy.ts";
-import { readYieldRecord, yieldMetaKey } from "./HardwareYieldService.ts";
 import {
   currentHolder,
   monitorSystems,
@@ -305,18 +304,12 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       return jsonOk({
         ...status,
         devices:
-          status.devices?.map((d) => {
-            const yieldRecord = d.holder?.lease
-              ? readYieldRecord(store.getMeta(yieldMetaKey(d.id, d.holder.lease)))
-              : null;
-            return {
-              ...d,
-              stopDelivery: d.holder?.lease
-                ? store.getMeta("hardware-stop:" + d.id + ":" + d.holder.lease)
-                : null,
-              yieldRequest: yieldRecord?.status === "sent" ? yieldRecord : null,
-            };
-          }) ?? null,
+          status.devices?.map((d) => ({
+            ...d,
+            stopDelivery: d.holder?.lease
+              ? store.getMeta("hardware-stop:" + d.id + ":" + d.holder.lease)
+              : null,
+          })) ?? null,
       });
     }).pipe(Effect.catch(handleError)),
   ),
@@ -344,7 +337,7 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
         hardware !== undefined &&
         (!isHardwarePolicy(hardware) || (mode ?? row.mode) !== "personal" || row.mode === "bare")
       )
-        return jsonOk({ error: "Choose at least one valid device in Personal mode." }, 400);
+        return jsonOk({ error: "Choose valid devices, in Personal mode." }, 400);
       if (mode !== undefined) {
         if (row.started || row.mode === "bare" || (mode !== "lean" && mode !== "personal"))
           return jsonOk({ error: "Choose context before the first message." }, 409);
@@ -355,7 +348,7 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
         store.setMeta("objective:" + id, objective.trim().slice(0, 200));
       if (
         typeof home === "string" &&
-        ["", "3090", "4060", "3080", "7600", "mac", "laptop", "cpu"].includes(home)
+        ["", ...devices].includes(home)
       )
         store.setMeta("home:" + id, home);
       return jsonOk({ ok: true });

@@ -171,6 +171,7 @@ type Job = {
 };
 type Device = {
   personal_since?: number;
+  given?: { task: string; session?: string } | null;
   temperature?: string;
   holder?: Job;
   waiting: Job[];
@@ -183,6 +184,8 @@ export type PublicJob = ReturnType<typeof publicJob>;
 export type LocalDeviceStatus = {
   id: string;
   personal: number | null;
+  /** The goal task it belongs to, with its session. */
+  given: string | null;
   temperature: number | null;
   holder: PublicJob | null;
   waiting: PublicJob[];
@@ -223,6 +226,9 @@ async function readDevices(...options: string[]): Promise<LocalDeviceStatus[]> {
   return Object.entries(data).map(([id, d]) => ({
     id,
     personal: d.personal_since ? d.personal_since * 1000 : null,
+    given: d.given
+      ? `“${excerpt(d.given.task, 80)}”${d.given.session ? ` (${excerpt(d.given.session, 80)})` : ""}`
+      : null,
     temperature: Number(d.temperature) || null,
     holder: d.holder ? publicJob(d.holder) : null,
     waiting: d.waiting.map(publicJob),
@@ -385,7 +391,7 @@ export function mergeUsage(
   return devices.map((d) => {
     const reading = readings.find((r) => r.id === d.id);
     return reading
-      ? { ...reading, personal: d.personal, holder: d.holder, waiting: d.waiting }
+      ? { ...reading, personal: d.personal, given: d.given, holder: d.holder, waiting: d.waiting }
       : d;
   });
 }
@@ -425,7 +431,7 @@ function minutes(at: number | null) {
 }
 const jobLine = (job: PublicJob) =>
   `${job.session || job.contact || "someone"}${job.task ? ` (${excerpt(job.task, 60)})` : ""}`;
-/** One line per device: who has it, who waits, and how full it is. */
+/** One line per device: whose it is, what runs, what waits, and how full it is. */
 export function describeDevices(devices: readonly LocalDeviceStatus[]) {
   return devices.map((d) => {
     const state =
@@ -435,10 +441,12 @@ export function describeDevices(devices: readonly LocalDeviceStatus[]) {
           ? `${jobLine(d.holder)}${minutes(d.holder.eta)}`
           : d.busy
             ? "no job, but in use outside the queue"
-            : "free";
+            : d.given
+              ? "no job now"
+              : "free";
     const first = d.waiting.slice(0, 3).map((job) => job.session || "someone");
     const more = d.waiting.length > 3 ? ` and ${d.waiting.length - 3} more` : "";
-    return `${d.id}: ${state}${
+    return `${d.id}: ${d.given ? `belongs to ${d.given}; ` : ""}${state}${
       d.waiting.length > 0 ? `; queue: ${first.join(", ")}${more}` : ""
     }${d.total > 0 ? `; ${Math.round(d.used / 1024)}/${Math.round(d.total / 1024)} GB` : ""}`;
   });
@@ -451,23 +459,28 @@ function describePolicy(value: unknown) {
     profile?: boolean;
   };
   const levels = Object.entries(priority).map(([device, level]) => `${device}=${level}`);
-  return `Your pins: ${allowed?.join(", ") ?? "none, any device"}${
+  return `Your pins: ${allowed ? allowed.join(", ") || "no device" : "none, any device nobody has"}${
     levels.length > 0 ? `; priority ${levels.join(", ")}` : ""
   }${profile ? "; profile jobs" : ""}`;
 }
 
-export async function resourceReport(id: string) {
+/** `planned`: the goal board decides what this session may use, so its pins don't count. */
+export async function resourceReport(id: string, planned = false) {
   // OpenCode uses a shared server. Pass the invoking thread explicitly to the host scheduler.
   const [devices, remote, policy] = await Promise.all([
     localResourceStatus(),
     render.current(),
-    execute(join(homedir(), ".local/bin/gpu"), ["policy", "--contact", id], { timeout: 3000 })
-      .then(({ stdout }) => JSON.parse(stdout))
-      .catch(() => null),
+    planned
+      ? null
+      : execute(join(homedir(), ".local/bin/gpu"), ["policy", "--contact", id], { timeout: 3000 })
+          .then(({ stdout }) => JSON.parse(stdout))
+          .catch(() => null),
   ]);
   const merged = mergeStatus(devices, remote ?? null).devices;
   return [
-    policy ? describePolicy(policy.policy) : "Your pins could not be read; see `gpu policy`.",
+    ...(planned
+      ? []
+      : [policy ? describePolicy(policy.policy) : "Your pins could not be read; see `gpu policy`."]),
     ...(merged ? describeDevices(merged) : ["The queue could not be read; try `gpu status`."]),
   ].join("\n");
 }
@@ -524,7 +537,9 @@ export async function hardwareState(): Promise<HardwareState> {
         d.id,
         {
           held: d.personal !== null || (person && d.holder !== null && d.holder === remote?.holder),
-          user: d.holder ? d.holder.root || d.holder.contact : null,
+          // The guard's own automatic hold is nobody's job.
+          user:
+            d.holder && d.holder !== remote?.holder ? d.holder.root || d.holder.contact : null,
           queue: d.waiting.map((job) => job.root || job.contact),
         },
       ]),

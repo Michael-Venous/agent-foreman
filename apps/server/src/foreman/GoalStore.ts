@@ -52,6 +52,8 @@ export interface Goal {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly finishedAt: number | null;
+  /** False when it closed by itself and the owner has not opened it since. */
+  readonly seen: boolean;
 }
 
 export interface GoalTask {
@@ -67,12 +69,23 @@ export interface GoalTask {
   readonly after: readonly string[];
   readonly ownerGate: boolean;
   readonly model: { readonly instanceId: string; readonly model: string } | null;
-  /** Devices it can use, best first; any one will do. Empty for none, null when nobody said. */
+  /** Devices it can use, best first. Empty for no device jobs at all, null when nobody said. */
   readonly devices: readonly GoalDevice[] | null;
-  /** Loads the main PC's memory or CPU, so only one such task runs there at a time. */
+  /** What it was planned with, when its session gave a device back early with `gpu drop`. */
+  readonly dropped: readonly GoalDevice[] | null;
+  /** It needs all of `devices` at once. Otherwise any one will do. */
+  readonly allDevices: boolean;
+  /** The manager lets it run short jobs on `devices` while they belong to another task. */
+  readonly shared: boolean;
+  /** Takes much of the main PC's memory, so only one such task runs there at a time. */
   readonly heavy: boolean;
-  /** The one it was given when it started. A plan; the `gpu` queue is the lock. */
-  readonly device: GoalDevice | null;
+  /**
+   * The devices that are its alone: `gpu` refuses everyone else. Kept for the next task in line
+   * while it waits, and given back whenever it stops running.
+   */
+  readonly has: readonly GoalDevice[];
+  /** The access its session was last told about, see `accessOf`. */
+  readonly told: readonly string[];
   /** Why the manager holds it back. */
   readonly held: string | null;
   readonly status: GoalTaskStatus;
@@ -152,6 +165,7 @@ const toGoal = (r: Row): Goal => ({
   createdAt: Number(r.created_at),
   updatedAt: Number(r.updated_at),
   finishedAt: r.finished_at === null ? null : Number(r.finished_at),
+  seen: r.seen === 1,
 });
 
 const toTask = (r: Row): GoalTask => ({
@@ -168,8 +182,12 @@ const toTask = (r: Row): GoalTask => ({
   ownerGate: r.owner_gate === 1,
   model: parse<GoalTask["model"]>(r.model_json, null),
   devices: parse<GoalTask["devices"]>(r.devices_json, null),
+  dropped: parse<GoalTask["dropped"]>(r.dropped_json, null),
+  allDevices: r.all_devices === 1,
+  shared: r.shared === 1,
   heavy: r.heavy === 1,
-  device: nullable(r.device) as GoalTask["device"],
+  has: parse<GoalDevice[]>(r.has_json, []),
+  told: parse<string[]>(r.told_json, []),
   held: nullable(r.held),
   status: r.status as GoalTaskStatus,
   wait: nullable(r.wait),
@@ -222,6 +240,7 @@ const GOAL_COLUMNS: Record<keyof GoalPatch, readonly [string, (v: never) => unkn
   checkFailures: ["check_failures", (v) => v],
   summary: ["summary", (v) => v],
   finishedAt: ["finished_at", (v) => v],
+  seen: ["seen", (v) => (v ? 1 : 0)],
 };
 
 const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => unknown]> = {
@@ -236,8 +255,12 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
   ownerGate: ["owner_gate", (v) => (v ? 1 : 0)],
   model: ["model_json", (v) => (v === null ? null : JSON.stringify(v))],
   devices: ["devices_json", (v) => (v === null ? null : JSON.stringify(v))],
+  dropped: ["dropped_json", (v) => (v === null ? null : JSON.stringify(v))],
+  allDevices: ["all_devices", (v) => (v ? 1 : 0)],
+  shared: ["shared", (v) => (v ? 1 : 0)],
   heavy: ["heavy", (v) => (v ? 1 : 0)],
-  device: ["device", (v) => v],
+  has: ["has_json", (v) => JSON.stringify(v)],
+  told: ["told_json", (v) => JSON.stringify(v)],
   held: ["held", (v) => v],
   status: ["status", (v) => v],
   wait: ["wait", (v) => v],
@@ -300,14 +323,28 @@ export class GoalStore {
     this.addColumn("goal_items", "fix_id", "TEXT");
     this.addColumn("goal_tasks", "devices_json", "TEXT");
     this.addColumn("goal_tasks", "heavy", "INTEGER NOT NULL DEFAULT 0");
-    this.addColumn("goal_tasks", "device", "TEXT");
     this.addColumn("goal_tasks", "held", "TEXT");
+    this.addColumn("goal_tasks", "dropped_json", "TEXT");
+    this.addColumn("goal_tasks", "all_devices", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("goal_tasks", "shared", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("goal_tasks", "told_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.addColumn("goals", "seen", "INTEGER NOT NULL DEFAULT 1");
+    // `has_json` replaced a single `device`; sessions at work keep the one they had.
+    if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
+      if (this.columns("goal_tasks").includes("device"))
+        this.db
+          .exec(`UPDATE goal_tasks SET has_json = json_array(device), told_json = json_array(device)
+          WHERE device IS NOT NULL AND status IN ('preparing', 'working')`);
   }
 
-  private addColumn(table: string, name: string, type: string): void {
-    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
-    if (!columns.some((column) => column.name === name))
-      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  private columns(table: string): readonly string[] {
+    return (this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => text(c.name));
+  }
+
+  private addColumn(table: string, name: string, type: string): boolean {
+    if (this.columns(table).includes(name)) return false;
+    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    return true;
   }
 
   getMeta(key: string): string | null {
@@ -420,12 +457,33 @@ export class GoalStore {
     return this.getTask(taskId)!;
   }
 
+  /** A goal that is not running holds no devices. */
   updateGoal(goalId: string, patch: GoalPatch): void {
     this.patch("goals", goalId, patch, GOAL_COLUMNS);
+    if (patch.status !== undefined && patch.status !== "active")
+      this.db
+        .prepare("UPDATE goal_tasks SET has_json = '[]', told_json = '[]' WHERE goal_id = ?")
+        .run(goalId);
   }
 
+  /**
+   * A task that stops running, however it does, gives its devices back. Its check, or another
+   * round of it, needs those that it dropped early.
+   */
   updateTask(taskId: string, patch: GoalTaskPatch): void {
-    this.patch("goal_tasks", taskId, patch, TASK_COLUMNS);
+    const stops =
+      patch.status !== undefined && patch.status !== "preparing" && patch.status !== "working";
+    const dropped = stops || patch.devices !== undefined ? this.getTask(taskId)?.dropped : null;
+    this.patch(
+      "goal_tasks",
+      taskId,
+      {
+        ...(stops ? { has: [], told: [] } : {}),
+        ...(dropped ? { devices: dropped, dropped: null } : {}),
+        ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
+      },
+      TASK_COLUMNS,
+    );
   }
 
   private patch(

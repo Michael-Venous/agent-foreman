@@ -32,13 +32,17 @@ const deviceName = (id: string) => (id === "mac" ? "Mac" : id);
 /** The hardware a task has or needs, or null when there is nothing to say. */
 export function taskHardware(task: GoalTask): string | null {
   if (task.status === "done" || task.status === "cancelled") return null;
-  const device =
-    running(task) && task.device
-      ? `On the ${deviceName(task.device)}`
-      : task.devices?.length
-        ? `Needs the ${task.devices.map(deviceName).join(" or ")}`
-        : null;
-  return [device, task.heavy ? "heavy on the main PC" : null].filter(Boolean).join(", ") || null;
+  const names = (devices: readonly string[], word: string) =>
+    devices.map(deviceName).join(` ${word} `);
+  const { devices, has = [] } = task;
+  const device = !devices?.length
+    ? null
+    : task.shared
+      ? `Shares the ${names(devices, "and")}`
+      : has.length > 0 && (running(task) || !task.allDevices)
+        ? `${running(task) ? "Has" : "Next on"} the ${names(has, "and")}`
+        : `Needs the ${names(devices, task.allDevices ? "and" : "or")}`;
+  return [device, task.heavy ? "much memory" : null].filter(Boolean).join(", ") || null;
 }
 
 export interface OwnerNeed {
@@ -87,7 +91,8 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
 
 export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly label: string } {
   if (goal.status === "draft") return { tone: "draft", label: "Draft" };
-  if (goal.status === "done") return { tone: "done", label: "Done" };
+  if (goal.status === "done")
+    return { tone: "done", label: goal.seen === false ? "Done, new" : "Done" };
   if (goal.status === "review") return { tone: "attention", label: "Ready for you" };
   if (ownerNeeds(goal).length > 0) return { tone: "attention", label: "Needs you" };
   if (goal.status === "paused") return { tone: "waiting", label: "Paused" };
@@ -134,6 +139,7 @@ export function goalSections(goals: readonly Goal[]) {
   const tone = (goal: Goal) => goalStatus(goal).tone;
   return [
     { name: "Needs you", goals: of((g) => tone(g) === "attention") },
+    { name: "New results", goals: of((g) => g.status === "done" && g.seen === false) },
     {
       name: "In progress",
       goals: of((g) => ["problem", "working", "waiting"].includes(tone(g))).toSorted(
@@ -141,7 +147,7 @@ export function goalSections(goals: readonly Goal[]) {
       ),
     },
     { name: "Drafts", goals: of((g) => g.status === "draft") },
-    { name: "Done", goals: of((g) => g.status === "done") },
+    { name: "Done", goals: of((g) => g.status === "done" && g.seen !== false) },
   ].filter((section) => section.goals.length > 0);
 }
 

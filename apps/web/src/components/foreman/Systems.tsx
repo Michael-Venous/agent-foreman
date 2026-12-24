@@ -30,7 +30,7 @@ type Snapshot = {
 };
 let lastSnapshot: { value: Snapshot; seen: number } | undefined;
 const machines = [
-  { key: "main", name: "Main PC", ids: ["3090", "4060", "cpu"] },
+  { key: "main", name: "Main PC", ids: ["3090", "4060"] },
   { key: "render", name: "Render PC", ids: ["3080", "7600"] },
   { key: "mac", name: "Mac mini", ids: ["mac"] },
   { key: "laptop", name: "Laptop", ids: ["laptop"] },
@@ -156,11 +156,11 @@ function DeviceRow({
             />
           </div>
         </div>
-      ) : device.id !== "cpu" ? (
+      ) : (
         <div className={"text-[11px] " + (checking ? "text-muted-foreground" : "text-amber-500/90")}>
           {checking ? "Checking GPU…" : "GPU telemetry unavailable"}
         </div>
-      ) : null}
+      )}
       {holder && (
         <div className="break-words leading-5">
           <span className="font-medium">{linked?.title || holder.session || "Unlinked job"}</span>
@@ -189,10 +189,10 @@ function DeviceRow({
           )}
         </div>
       )}
-      {device.yieldRequest && !sent && (
-        <div className="text-[11px] text-amber-500">
-          Yield requested for P{device.yieldRequest.level}
-          {device.yieldRequest.waiterSession ? " · " + device.yieldRequest.waiterSession : ""}
+      {device.given && (
+        <div className="break-words text-xs text-muted-foreground">
+          Belongs to {device.given.session ? device.given.session + " · " : ""}
+          {device.given.task}
         </div>
       )}
       {device.waiting.length > 0 && (

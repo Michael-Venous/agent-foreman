@@ -33,7 +33,7 @@ import {
   type GoalRuntime,
   type SessionState,
 } from "./GoalEngine.ts";
-import { allowedDevices, deviceName, goalDevices, unknownHardware } from "./GoalHardware.ts";
+import { deviceList, deviceName, goalDevices, unknownHardware, wants, type GoalDevice } from "./GoalHardware.ts";
 import {
   getGoalStoreForStateDir,
   type Goal,
@@ -41,7 +41,6 @@ import {
   type GoalTask,
   type GoalView,
 } from "./GoalStore.ts";
-import { readHardwarePolicy } from "./HardwarePolicy.ts";
 import { getNodeGraphStoreForStateDir, type T3NodeGraphStore } from "./NodeGraphStore.ts";
 import { hardwareState, readComputer } from "./SessionBrief.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, runCleanup } from "./SessionCleanup.ts";
@@ -239,13 +238,6 @@ const makeRuntime = Effect.gen(function* () {
       ),
     hardware: () =>
       Effect.promise(() => hardwareState().catch(() => unknownHardware)),
-    pins: (threadId) => {
-      try {
-        return readHardwarePolicy(graph.getMeta(`gpu-policy:${threadId}`)).allowed ?? null;
-      } catch {
-        return null;
-      }
-    },
   };
   return runtime;
 });
@@ -294,10 +286,17 @@ export const goalActionFields = {
   after: texts,
   ownerGate: Schema.optional(Schema.Boolean),
   devices: Schema.optional(Schema.Array(Schema.Literals(goalDevices))).annotate({
-    description: "Any one will do, best first. [] for work that needs none.",
+    description: "Any one will do, best first. [] only if it runs no device jobs, tests included.",
+  }),
+  allDevices: Schema.optional(Schema.Boolean).annotate({
+    description: "It needs all of `devices` at once, so it starts when all are free.",
+  }),
+  shared: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Exception: it may run short jobs on `devices` while they belong to another task, whose jobs go first.",
   }),
   heavy: Schema.optional(Schema.Boolean).annotate({
-    description: "Loads the main PC's memory or CPU. One such task runs at a time.",
+    description: "Takes much of the main PC's memory. One such task runs at a time.",
   }),
   provider: text,
   model: text,
@@ -319,6 +318,7 @@ export const GoalActionInput = Schema.Struct({
     "hold",
     "release",
     "manager",
+    "seen",
   ]),
   ...goalActionFields,
   place: Schema.optional(
@@ -346,10 +346,34 @@ function waitsOn(
   });
 }
 
+/** Marks a requested change that is older than the brief. */
+const OLD_NOTE = "(asked before your part above was updated, which counts first) ";
+
 const refuse = (message: string) => Effect.fail(new Error(message));
 
 /** All that may change once a task has started. */
-const RUNNING_FIELDS = new Set(["action", "goalId", "taskId", "devices", "heavy"]);
+const RUNNING_FIELDS = new Set([
+  "action",
+  "goalId",
+  "taskId",
+  "brief",
+  "devices",
+  "allDevices",
+  "shared",
+  "heavy",
+]);
+
+/** Another task's devices that a running task would have to wait for while it keeps its own. */
+function takenFrom(store: GoalStore, task: GoalTask, devices: readonly GoalDevice[]) {
+  const others = store
+    .listGoals({ finished: 0 })
+    .flatMap((v) => v.tasks)
+    .filter((t) => t.id !== task.id && STARTED.has(t.status));
+  return devices.flatMap((device) => {
+    const owner = task.has.includes(device) ? null : others.find((t) => t.has.includes(device));
+    return owner ? [{ device, owner }] : [];
+  });
+}
 
 /** Every change the board, the manager or another session makes. Returns what it touched. */
 export const goalAction = Effect.fn("foreman.goalAction")(function* (
@@ -380,6 +404,11 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!owner || !input.sessionId) return yield* refuse("Choose a session.");
       store.setMeta("manager", input.sessionId);
       break;
+    }
+    case "seen": {
+      if (!owner || !target) return yield* refuse("Choose a goal.");
+      store.updateGoal(target.id, { seen: true });
+      return { goalId: target.id, taskId };
     }
     case "save_goal": {
       if (!target && (!input.title?.trim() || !input.result?.trim()))
@@ -433,7 +462,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           Object.entries(input).some(([k, v]) => v !== undefined && !RUNNING_FIELDS.has(k)))
       )
         return yield* refuse(
-          "It already started, so only devices and heavy can change. Use redo with a note, or remove it.",
+          "It already started, so only its brief and hardware can change. Use redo with a note, or remove it.",
         );
       const missing = input.after?.find((ref) => !store.getTask(ref) && !store.getGoal(ref));
       if (missing) return yield* refuse(`No task or goal ${missing}.`);
@@ -445,18 +474,19 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
       const under = input.under && (yield* goals.findSession(input.under));
       const devices = input.devices && [...new Set(input.devices)];
-      const wanted = {
-        threadId: sessionId || (task?.threadId ?? null),
+      const plan = {
         devices: devices ?? task?.devices ?? null,
+        allDevices: input.allDevices ?? task?.allDevices ?? false,
+        shared: input.shared ?? task?.shared ?? false,
       };
-      if (
-        (devices || sessionId) &&
-        wanted.devices?.length &&
-        allowedDevices(wanted, engine.pins).length === 0
-      )
-        return yield* refuse(
-          `That session is pinned to ${engine.pins(wanted.threadId!)!.join(", ")}. Change its pins first: gpu policy --contact ${wanted.threadId} --pin DEVICES.`,
-        );
+      if ((plan.allDevices || plan.shared) && !plan.devices?.length)
+        return yield* refuse("Name the devices too.");
+      // It would hold its own devices while waiting for more, and so could two tasks for each other.
+      if (task && STARTED.has(task.status) && task.has.length > 0 && plan.allDevices && !plan.shared)
+        for (const { device, owner } of takenFrom(store, task, plan.devices!))
+          return yield* refuse(
+            `It already has the ${deviceList(task.has, "and")}, and the ${deviceName(device)} belongs to “${owner.title}” (${owner.id}). Free that first, or plan the rest as its own task.`,
+          );
       const asked = input.itemId ? store.getItem(input.itemId) : null;
       if (input.itemId && (asked?.kind !== "question" || asked.status !== "open"))
         return yield* refuse("That question is not open.");
@@ -474,6 +504,11 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       store.updateTask(saved.id, {
         title: input.title?.trim() || undefined,
         brief: input.brief,
+        // A restart sends both. The brief is the newer word.
+        note:
+          task?.note && input.brief !== undefined && !task.note.startsWith(OLD_NOTE)
+            ? `${OLD_NOTE}${task.note}`
+            : undefined,
         threadId: sessionId || undefined,
         temporary: sessionId ? false : task ? undefined : true,
         under: under || undefined,
@@ -481,6 +516,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         after: input.after,
         ownerGate: input.ownerGate,
         devices,
+        allDevices: input.allDevices,
+        shared: input.shared,
         heavy: input.heavy,
         model: input.provider
           ? { instanceId: input.provider, model: input.model! }
@@ -538,7 +575,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!target) return yield* refuse("Choose a goal.");
       if (target.status !== "review" && !owner) return yield* refuse("It is not ready for review yet.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
-      yield* engine.finish(target);
+      yield* engine.finish(target, true);
       break;
     }
     case "redo": {
@@ -549,7 +586,12 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (again.status === "working" || again.status === "preparing")
         return yield* refuse("It is still working. Message its session instead.");
       reopenTask(store, again, note);
-      store.updateGoal(target.id, { status: "active", checkFailures: 0 });
+      store.updateGoal(target.id, {
+        status: "active",
+        checkFailures: 0,
+        finishedAt: null,
+        seen: true,
+      });
       break;
     }
     case "answer": {
@@ -569,7 +611,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!target) return yield* refuse("Choose a goal or task.");
       const running = openTasks(store.view(target)).some((t) => t.status === "working");
       if (running && !owner) return yield* refuse("Sessions are working on it. Pause it first.");
-      yield* engine.finish(target);
+      yield* engine.finish(target, true);
       store.deleteGoal(target.id);
       touched = null;
       break;
@@ -636,10 +678,12 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
   const hardware = FINISHED.has(task.status)
     ? []
     : [
-        ...(STARTED.has(task.status) && task.device ? [`has the ${deviceName(task.device)}`] : []),
+        ...(task.has.length > 0
+          ? [`${STARTED.has(task.status) ? "has" : "next on"} the ${deviceList(task.has, "and")}`]
+          : []),
         ...(task.devices === null
           ? []
-          : [`devices ${task.devices.map(deviceName).join(" or ") || "none"}`]),
+          : [`${task.shared ? "shares" : "devices"} ${wants(task) || "none"}`]),
         ...(task.heavy ? ["heavy"] : []),
       ];
   const facts = [

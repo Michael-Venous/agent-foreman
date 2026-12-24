@@ -1,4 +1,4 @@
-export const devices = ["4060", "3090", "3080", "7600", "mac", "laptop", "cpu"] as const;
+export const devices = ["4060", "3090", "3080", "7600", "mac", "laptop"] as const;
 type Device = (typeof devices)[number];
 export interface HardwarePolicy {
   allowed?: Device[];
@@ -14,7 +14,6 @@ export function isHardwarePolicy(value: unknown): value is HardwarePolicy {
   return (
     typeof profile === "boolean" &&
     Array.isArray(allowed) &&
-    allowed.length > 0 &&
     allowed.length <= devices.length &&
     new Set(allowed).size === allowed.length &&
     allowed.every((d) => devices.includes(d)) &&
@@ -28,9 +27,14 @@ export function isHardwarePolicy(value: unknown): value is HardwarePolicy {
   );
 }
 
+/** A limit nobody can read allows nothing, rather than everything. */
 export function readHardwarePolicy(value: string | null): HardwarePolicy {
   if (!value) return {};
-  const parsed: unknown = JSON.parse(value);
-  if (!isHardwarePolicy(parsed)) throw new Error("Invalid saved device policy");
-  return parsed;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (isHardwarePolicy(parsed)) return parsed;
+  } catch {
+    // Not even JSON, so nothing it allows is known.
+  }
+  return { allowed: [] };
 }

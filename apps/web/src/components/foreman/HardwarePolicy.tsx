@@ -7,9 +7,8 @@ export const deviceNames: Record<string, string> = {
   "7600": "RX 7600",
   mac: "Mac mini",
   laptop: "Laptop",
-  cpu: "Main CPU",
 };
-const devices = ["4060", "3090", "3080", "7600", "mac", "laptop", "cpu"];
+const devices = ["4060", "3090", "3080", "7600", "mac", "laptop"];
 export type HardwarePolicy = {
   allowed?: string[];
   priority?: Record<string, number>;
@@ -25,11 +24,13 @@ function summary({ hardware, home }: Draft) {
   );
   return (
     [
-      allowed.length === 1
-        ? deviceNames[allowed[0]!] + " only"
-        : allowed.length < devices.length
-          ? allowed.length + " allowed"
-          : "",
+      allowed.length === 0
+        ? "No device"
+        : allowed.length === 1
+          ? deviceNames[allowed[0]!] + " only"
+          : allowed.length < devices.length
+            ? allowed.length + " allowed"
+            : "",
       ...ranks,
       home && !ranks.length ? deviceNames[home] + " first" : "",
       hardware.profile ? "Profiling" : "",
@@ -83,8 +84,8 @@ export function SessionHardware({
       <summary className="cursor-pointer py-1 font-medium">Hardware · {summary(value)}</summary>
       <fieldset disabled={busy} className="mt-2 space-y-2">
         <p className="text-muted-foreground">
-          Applies to this session and its workers. P3 goes first. Changes affect queued and future
-          jobs.
+          Applies to this session and its workers, and to queued jobs too. A goal task uses the
+          devices planned on the board instead. P3 puts this session's jobs on that device first.
         </p>
         {devices.map((id) => (
           <div key={id} className="flex items-center gap-2">
@@ -147,7 +148,6 @@ export function SessionHardware({
           />
           Profiling · short batches, limited queue
         </label>
-        {!allowed.length && <p role="alert">Allow at least one device.</p>}
         {failure && (
           <p role="alert" className="text-rose-400">
             {failure}
@@ -176,7 +176,7 @@ export function SessionHardware({
           <button
             type="button"
             className="rounded bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-40"
-            disabled={!draft || !allowed.length}
+            disabled={!draft}
             onClick={() => void apply()}
           >
             {busy ? "Saving…" : "Apply"}

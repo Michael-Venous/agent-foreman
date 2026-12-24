@@ -651,7 +651,7 @@ export function GoalDetails({
   addFor?: string;
 }) {
   const { busy, error, act } = useAction();
-  const [mode, setMode] = useState<"view" | "edit" | "task" | "remove">(addFor ? "task" : "view");
+  const [mode, setMode] = useState<"view" | "edit" | "task" | "remove" | "reopen">(addFor ? "task" : "view");
   if (mode === "edit") return <GoalForm goal={goal} onDone={() => setMode("view")} />;
   const open = goal.status !== "done";
   const tasks = liveTasks(goal);
@@ -737,6 +737,18 @@ export function GoalDetails({
             </Button>
           </div>
         </div>
+      ) : mode === "reopen" ? (
+        <Reply
+          placeholder="What should change?"
+          send="Reopen"
+          busy={busy}
+          onCancel={() => setMode("view")}
+          onSend={async (text) => {
+            const sent = await act({ action: "redo", goalId: goal.id, text });
+            if (sent) setMode("view");
+            return sent;
+          }}
+        />
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {goal.status === "draft" || (goal.status === "paused" && goal.approval === null) ? (
@@ -774,6 +786,11 @@ export function GoalDetails({
               </Button>
             </>
           ) : null}
+          {!open && tasks.some((t) => t.kind === "work") ? (
+            <Button size="xs" variant="outline" onClick={() => setMode("reopen")}>
+              Reopen
+            </Button>
+          ) : null}
           {open && above ? (
             <Button
               size="xs"
@@ -805,13 +822,19 @@ export function GoalDetails({
 function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
   const { tone, label } = goalStatus(goal);
   const [open, setOpen] = useState(tone === "attention");
+  const { act } = useAction();
   const { done, total } = goalProgress(goal);
   return (
     <article className="rounded-xl border border-border bg-card text-card-foreground">
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          setOpen(!open);
+          // Marked when it closes, so a new result doesn't move away while it is being read.
+          if (open && goal.seen === false && goal.status === "done")
+            void act({ action: "seen", goalId: goal.id });
+        }}
         className="flex w-full items-start gap-2 rounded-xl p-3 text-left hover:bg-accent/40"
       >
         <ChevronRightIcon

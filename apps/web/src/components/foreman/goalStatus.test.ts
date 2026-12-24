@@ -85,6 +85,14 @@ describe("goal status", () => {
     expect(sections.map((s) => s.name)).toEqual(["Needs you", "In progress", "Drafts"]);
   });
 
+  it("shows a goal that closed by itself as new, without asking for anything", () => {
+    const closed = goal({ status: "done", seen: false });
+    expect(ownerNeeds(closed)).toEqual([]);
+    expect(goalStatus(closed)).toEqual({ tone: "done", label: "Done, new" });
+    const sections = goalSections([goal({ id: "a", status: "done", seen: true }), closed]);
+    expect(sections.map((s) => s.name)).toEqual(["New results", "Done"]);
+  });
+
   it("names a session's goal only while it works on it", () => {
     expect(goalOfSession([goal({ tasks: [task()] })], "s")?.id).toBe("g");
     expect(goalOfSession([goal({ tasks: [task({ status: "done" })] })], "s")).toBeNull();
@@ -94,10 +102,16 @@ describe("goal status", () => {
 describe("hardware", () => {
   it("says what a task needs, then what it was given", () => {
     const plan = { devices: ["3090", "mac"], heavy: true };
+    const waiting = { ...plan, heavy: false, status: "waiting" } as const;
     expect(taskHardware(task({ ...plan, status: "waiting" }))).toBe(
-      "Needs the 3090 or Mac, heavy on the main PC",
+      "Needs the 3090 or Mac, much memory",
     );
-    expect(taskHardware(task({ ...plan, device: "mac", heavy: false }))).toBe("On the Mac");
+    expect(taskHardware(task({ ...waiting, allDevices: true, has: ["mac"] }))).toBe(
+      "Needs the 3090 and Mac",
+    );
+    expect(taskHardware(task({ ...waiting, has: ["mac"] }))).toBe("Next on the Mac");
+    expect(taskHardware(task({ ...plan, has: ["mac"], heavy: false }))).toBe("Has the Mac");
+    expect(taskHardware(task({ devices: ["mac"], shared: true }))).toBe("Shares the Mac");
     expect(taskHardware(task({ ...plan, status: "done" }))).toBeNull();
     expect(taskHardware(task({ devices: [] }))).toBeNull();
   });

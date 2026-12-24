@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -46,7 +47,6 @@ beforeEach(async () => {
     place: () => Effect.void,
     retire: () => Effect.void,
     hardware: () => Effect.succeed(unknownHardware),
-    pins: (id) => (id === "pinned" ? ["7600"] : null),
   });
   goals = {
     store,
@@ -231,22 +231,77 @@ describe("goal actions", () => {
     expect(store.getTask(taskId)!.held).toBeNull();
   });
 
-  it("changes only the hardware of a task that started", async () => {
+  it("changes only the hardware and brief of a task that started", async () => {
     await act({ action: "save_task", goalId: only().id, title: "one", sessionId: "s" });
     const taskId = only().tasks[0]!.id;
     store.updateTask(taskId, { status: "working", startedAt: 1 });
     await act({ action: "save_task", taskId, devices: ["mac"], heavy: true });
     expect(store.getTask(taskId)).toMatchObject({ devices: ["mac"], heavy: true });
-    await expect(act({ action: "save_task", taskId, brief: "new" })).rejects.toThrow("started");
+    store.updateTask(taskId, { note: "make it blue" });
+    await act({ action: "save_task", taskId, brief: "make it red" });
+    await act({ action: "save_task", taskId, brief: "make it green" });
+    expect(store.getTask(taskId)).toMatchObject({
+      brief: "make it green",
+      note: "(asked before your part above was updated, which counts first) make it blue",
+    });
+    await expect(act({ action: "save_task", taskId, title: "new" })).rejects.toThrow("started");
     store.updateTask(taskId, { status: "done" });
     await expect(act({ action: "save_task", taskId, devices: [] })).rejects.toThrow("started");
   });
 
-  it("refuses devices that the session's pins rule out", async () => {
+  it("never lets a running task wait for a device while it keeps another", async () => {
     const goalId = only().id;
-    const plan = { action: "save_task", goalId, title: "one", sessionId: "pinned" } as const;
-    await expect(act({ ...plan, devices: ["3090"] })).rejects.toThrow("pinned to 7600");
-    await act({ ...plan, devices: ["3090", "7600"] });
+    await act({ action: "save_task", goalId, title: "one", sessionId: "s" });
+    await act({ action: "save_task", goalId, title: "two", sessionId: "worker" });
+    const [one, two] = only().tasks;
+    store.updateTask(one!.id, { status: "working", devices: ["mac"], has: ["mac"] });
+    store.updateTask(two!.id, { status: "working", devices: ["3090"], has: ["3090"] });
+    const grow = { action: "save_task", taskId: one!.id, allDevices: true } as const;
+    await expect(act({ ...grow, devices: ["mac", "3090"] })).rejects.toThrow("Free that first");
+    await act({ ...grow, devices: ["mac", "laptop"] });
+    expect(describeGoals(store.listGoals())).toContain("has the Mac · devices Mac and laptop");
+    await expect(
+      act({ action: "save_task", goalId, title: "x", devices: [], shared: true }),
+    ).rejects.toThrow("Name the devices");
+  });
+
+  it("plans a task again with the devices that its session gave back early", async () => {
+    const goalId = only().id;
+    await act({ action: "save_task", goalId, title: "one", sessionId: "s", devices: ["mac"] });
+    const id = only().tasks[0]!.id;
+    // What `gpu drop` writes.
+    store.updateTask(id, { status: "working", has: [] });
+    store.updateTask(id, { devices: [] });
+    store.updateTask(id, { dropped: ["mac"] });
+    store.updateTask(id, { wait: "x" });
+    expect(store.getTask(id)!.devices).toEqual([]);
+    store.updateTask(id, { status: "done" });
+    expect(store.getTask(id)).toMatchObject({ devices: ["mac"], dropped: null });
+  });
+
+  it("reopens a goal that closed by itself, and records that the owner saw it", async () => {
+    const goalId = only().id;
+    await act({ action: "save_task", goalId, title: "one", sessionId: "s" });
+    store.updateTask(only().tasks[0]!.id, { status: "done", startedAt: 1 });
+    store.updateGoal(goalId, { status: "done", finishedAt: 5, seen: false });
+    await expect(act({ action: "seen", goalId }, manager)).rejects.toThrow();
+    await act({ action: "seen", goalId });
+    expect(store.getGoal(goalId)!.seen).toBe(true);
+    await act({ action: "redo", goalId, text: "brighter" });
+    expect(store.getGoal(goalId)).toMatchObject({ status: "active", finishedAt: null });
+    expect(only().tasks[0]).toMatchObject({ status: "waiting", note: "brighter" });
+  });
+
+  it("keeps the device of tasks at work when the server moves to the new board", () => {
+    store.close();
+    const path = join(dir, "goals.sqlite");
+    const db = new DatabaseSync(path);
+    db.exec(`ALTER TABLE goal_tasks DROP COLUMN has_json; ALTER TABLE goal_tasks ADD COLUMN device TEXT;
+      INSERT INTO goal_tasks (id, goal_id, title, brief, status, device, created_at, updated_at)
+      SELECT 't-old', id, 'old', '', 'working', '3090', 1, 1 FROM goals;`);
+    db.close();
+    store = new GoalStore(path);
+    expect(store.getTask("t-old")).toMatchObject({ has: ["3090"], told: ["3090"] });
   });
 
   it("puts a draft aside without approving it", async () => {

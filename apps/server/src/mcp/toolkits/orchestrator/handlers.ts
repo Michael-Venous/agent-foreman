@@ -24,7 +24,7 @@ import {
   type NodeGraphAssignment,
   type NodeGraphSnapshot,
 } from "../../../foreman/NodeGraphStore.ts";
-import { applyReport } from "../../../foreman/GoalEngine.ts";
+import { STARTED, applyReport } from "../../../foreman/GoalEngine.ts";
 import { hardwareLine } from "../../../foreman/GoalHardware.ts";
 import {
   describeChange,
@@ -146,13 +146,17 @@ const handlers = {
       const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_resources");
       const id = caller.thread.threadId;
       const task = getPrimaryGoals()?.store.taskForThread(id);
-      const planned = task ? hardwareLine(task) : null;
-      const report = yield* Effect.promise(() => resourceReport(id));
+      const running = task && STARTED.has(task.status) ? task : null;
+      const planned = running && hardwareLine(running);
+      const report = yield* Effect.promise(() => resourceReport(id, planned !== null));
+      const mine = running?.shared ? running.devices : running?.has;
+      if (planned && !mine?.length)
+        return { status: `${planned}\n${report}`, run: "None: this session has no device now." };
       return {
         status: planned ? `${planned}\n${report}` : report,
         run: resourceCommand(
           id,
-          input.target,
+          input.target ?? (planned ? mine!.join(",") : undefined),
           input.task,
           input.eta,
           input.profile,
