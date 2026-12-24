@@ -370,4 +370,56 @@ describe("goal engine", () => {
     expect(placed).toContainEqual(["a", "manager"]);
     expect(placed.some(([id, under]) => id.startsWith("new-") && under === "a")).toBe(true);
   });
+
+  it("continues a blocked session when the work it needs is done, even with every slot used", async () => {
+    store.setMeta("limit", "1");
+    const g = goal();
+    const blocked = task(g, "Final build", { threadId: "a" });
+    await tick();
+    applyReport(store, "a", { state: "question", text: "Trails crash", ask: "manager" }, now);
+    end("a");
+    const question = store.listItems(g.id).find((i) => i.kind === "question")!;
+    const fix = task(g, "Fix trails", { threadId: "b" });
+    store.setFix(question.id, fix.id);
+    await tick();
+    await tick();
+    expect(status(fix.id)).toBe("working");
+    expect(store.getTask(blocked.id)!.wait).toBe("Waiting for “Fix trails”");
+
+    done("b", "Trails fixed in 2f1");
+    await tick();
+    expect(sent.filter((m) => m.threadId === "a").at(-1)!.text).toContain("Trails fixed in 2f1");
+    expect(store.getItem(question.id)!.status).toBe("closed");
+  });
+
+  it("tells the manager when the work a session needs is removed", async () => {
+    const g = goal();
+    task(g, "Final build", { threadId: "a" });
+    await tick();
+    applyReport(store, "a", { state: "question", text: "Trails crash", ask: "manager" }, now);
+    end("a");
+    const question = store.listItems(g.id).find((i) => i.kind === "question")!;
+    store.setFix(question.id, "t-gone");
+    await tick();
+    now += MINUTE;
+    await tick();
+    expect(store.getItem(question.id)).toMatchObject({ status: "open", fixId: null });
+    expect(sent.at(-1)).toMatchObject({ threadId: "manager" });
+    expect(sent.at(-1)!.text).toContain("was removed");
+  });
+
+  it("holds every task of a goal until the goals before it are done", async () => {
+    const first = goal("Build");
+    task(first, "build", { threadId: "a" });
+    const second = goal("Launch");
+    store.updateGoal(second.id, { after: [first.id] });
+    const launch = task(second, "launch", { threadId: "b" });
+    await tick();
+    expect(status(launch.id)).toBe("waiting");
+    done("a");
+    await tick();
+    store.updateGoal(first.id, { status: "done" });
+    await tick();
+    expect(status(launch.id)).not.toBe("waiting");
+  });
 });

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { requestJson } from "./nodeGraphApi";
 
@@ -35,6 +35,8 @@ export interface GoalItem {
   readonly text: string;
   readonly files: readonly string[];
   readonly forManager: boolean;
+  /** The task whose result answers this question. */
+  readonly fixId: string | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;
@@ -52,6 +54,11 @@ export interface Goal {
   readonly boundaries: string;
   readonly approach: string;
   readonly check: boolean;
+  /** Goals that must be done before this one starts. */
+  readonly after: readonly string[];
+  /** Where the owner put its dot, measured from its first session's card. */
+  readonly place: { readonly dx: number; readonly dy: number } | null;
+  readonly managerId: string | null;
   readonly rank: number;
   readonly status: GoalStatus;
   readonly summary: string | null;
@@ -95,6 +102,8 @@ const readOpen = () => {
 let state: State = { open: typeof window !== "undefined" && readOpen(), board: null, error: null };
 const listeners = new Set<() => void>();
 let timer: number | undefined;
+/** Open views that draw goals live, besides the board itself. */
+let watching = 0;
 let raw = "";
 
 const set = (patch: Partial<State>) => {
@@ -125,7 +134,7 @@ function schedule() {
       if (!document.hidden) await refreshGoals();
       if (listeners.size > 0) schedule();
     },
-    state.open ? 4_000 : 20_000,
+    state.open || watching > 0 ? 4_000 : 20_000,
   );
 }
 
@@ -155,6 +164,17 @@ export const useGoals = () =>
     () => state,
     () => state,
   );
+
+/** The board, read often enough for lines and dots that move with the work. */
+export function useLiveGoals() {
+  useEffect(() => {
+    watching++;
+    void refreshGoals();
+    schedule();
+    return () => void watching--;
+  }, []);
+  return useGoals();
+}
 
 export function setGoalsOpen(open: boolean) {
   try {

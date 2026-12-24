@@ -8,6 +8,25 @@ const OWNER_WAITS = new Set(["Waiting for your answer in its chat", "Stopped in 
 export const liveTasks = (goal: Goal) => goal.tasks.filter((t) => t.status !== "cancelled");
 const running = (task: GoalTask) => task.status === "working" || task.status === "preparing";
 
+/** What a running task says when nothing moves until something else happens. */
+const HELD = /^(Waiting for|Usage limit|Session is frozen)/;
+
+/** One task's state as the owner sees it, before its goal starts or while it runs. */
+export function taskTone(goal: Goal, task: GoalTask): GoalTone {
+  if (goal.status === "draft") return "draft";
+  if (task.status === "done") return "done";
+  if (task.status === "gate") return "attention";
+  if (task.status === "stuck") return "problem";
+  if (!running(task)) return "waiting";
+  const asked = goal.items.filter(
+    (i) => i.taskId === task.id && i.kind === "question" && i.status === "open",
+  );
+  if (asked.some((i) => !i.forManager) || (task.wait && OWNER_WAITS.has(task.wait)))
+    return "attention";
+  if (asked.some((i) => i.fixId === null)) return "problem";
+  return asked.length > 0 || (task.wait && HELD.test(task.wait)) ? "waiting" : "working";
+}
+
 export interface OwnerNeed {
   readonly key: string;
   readonly kind: "review" | "gate" | "question" | "session";
@@ -59,10 +78,10 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
   if (ownerNeeds(goal).length > 0) return { tone: "attention", label: "Needs you" };
   if (goal.status === "paused") return { tone: "waiting", label: "Paused" };
   const tasks = liveTasks(goal);
-  if (tasks.some((t) => t.status === "stuck")) return { tone: "problem", label: "Manager is on it" };
-  if (tasks.some((t) => running(t) && t.kind === "check"))
-    return { tone: "working", label: "Being checked" };
-  if (tasks.some(running)) return { tone: "working", label: "Working" };
+  const tones = tasks.map((t) => taskTone(goal, t));
+  if (tones.includes("problem")) return { tone: "problem", label: "Manager is on it" };
+  const now = tasks[tones.indexOf("working")];
+  if (now) return { tone: "working", label: now.kind === "check" ? "Being checked" : "Working" };
   return { tone: "waiting", label: tasks.length === 0 ? "Being planned" : "Waiting" };
 }
 
@@ -86,7 +105,7 @@ export function goalProgress(goal: Goal): { readonly done: number; readonly tota
   return { done: work.filter((t) => t.status === "done").length, total: work.length };
 }
 
-const ORDER: Record<GoalTone, number> = {
+export const ORDER: Record<GoalTone, number> = {
   attention: 0,
   problem: 1,
   working: 2,

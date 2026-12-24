@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import type {
   Goal,
   GoalCriterion,
+  GoalItem,
   GoalStore,
   GoalTask,
   GoalTaskContext,
@@ -67,9 +68,16 @@ export function wakeManager(store: GoalStore, goal: Goal, message: string): void
   if (manager) store.addWake(manager, `${goal.title} (${goal.id}): ${message}`);
 }
 
+/** Everything a task or goal waits for: its own list and that of the goal around it. */
+export function waitsFor(store: GoalStore, ref: string): readonly string[] {
+  const task = store.getTask(ref);
+  if (task) return [...task.after, ...(store.getGoal(task.goalId)?.after ?? [])];
+  return [...(store.getGoal(ref)?.after ?? []), ...store.listTasks(ref).flatMap((t) => t.after)];
+}
+
 /** Names what a task still waits for, or null when it can start. */
 export function openDependency(store: GoalStore, task: GoalTask): string | null {
-  for (const ref of task.after) {
+  for (const ref of waitsFor(store, task.id)) {
     const dependency = store.getTask(ref);
     if (dependency) {
       if (dependency.status === "gate") return `your OK on “${dependency.title}”`;
@@ -442,7 +450,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const spokeAt = session.lastOwnerMessageAt ?? 0;
     // Answered in the session's own chat instead of on the board.
     for (const item of asked) if (item.createdAt < spokeAt) store.closeItem(item.id, null);
-    if (asked.some((item) => item.createdAt >= spokeAt)) return setWait(task, "Waiting for an answer");
+    const open = asked.filter((item) => item.createdAt >= spokeAt);
+    if (open.length > 0) {
+      const fix = open.map((i) => i.fixId && store.getTask(i.fixId)).find(Boolean);
+      return setWait(task, fix ? `Waiting for “${fix.title}”` : "Waiting for an answer");
+    }
     if (restarted) {
       const run = yield* attempt(
         task,
@@ -493,6 +505,46 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     });
   };
 
+  /** Sends an answer to the session that asked. */
+  const answer = Effect.fnUntraced(function* (itemId: string, reply: string) {
+    const item = store.getItem(itemId);
+    const task = item?.taskId ? store.getTask(item.taskId) : null;
+    if (!item || item.status === "closed")
+      return yield* Effect.fail(new Error("That item is already closed."));
+    if (task?.threadId && !FINISHED.has(task.status) && reply) {
+      yield* runtime.send({
+        threadId: task.threadId,
+        key: `goal-answer:${item.id}`,
+        text: `[Goals] ${
+          item.kind === "question" ? "Answer to your question" : `About your ${item.kind}`
+        } “${item.text.slice(0, 160)}”: ${reply}`,
+        mode: "auto",
+      });
+      store.updateTask(task.id, { nudges: 0 });
+    } else if (reply) {
+      const goal = store.getGoal(item.goalId);
+      if (goal) wakeManager(store, goal, `the owner on ${item.kind} “${item.text}”: ${reply}`);
+    }
+    store.closeItem(item.id, reply || null);
+  });
+
+  /** Continues a blocked session once the work it needed is done. */
+  const settle = Effect.fnUntraced(function* (view: GoalView) {
+    const reopen = (item: GoalItem, why: string) => {
+      store.setFix(item.id, null);
+      wakeManager(store, view, `the work for ${item.id} ${why}. Still open: ${item.text}`);
+    };
+    for (const item of view.items) {
+      if (item.status !== "open" || item.fixId === null) continue;
+      const fix = store.getTask(item.fixId);
+      if (fix?.status === "done")
+        yield* answer(item.id, `“${fix.title}” is done. ${fix.summary ?? ""}`.trim()).pipe(
+          Effect.catch(() => Effect.sync(() => reopen(item, "could not be passed on"))),
+        );
+      else if (!fix || fix.status === "cancelled") reopen(item, "was removed");
+    }
+  });
+
   const deliverWakes = Effect.gen(function* () {
     const wakes = store.listWakes();
     for (const manager of new Set(wakes.map((w) => w.managerId))) {
@@ -526,6 +578,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   const tick = Effect.gen(function* () {
     for (const view of store.listGoals({ finished: 0 })) {
       if (view.status === "draft" || view.status === "review") continue;
+      yield* settle(view);
       // Paused goals start nothing new, but work under way still finishes and reports.
       for (const task of view.tasks)
         if (STARTED.has(task.status)) yield* follow(view, task);
@@ -535,7 +588,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
     const all = store.listGoals({ finished: 0 });
     const running = all.flatMap((v) => v.tasks).filter((t) => STARTED.has(t.status));
-    let slots = Number(store.getMeta("limit") ?? DEFAULT_LIMIT) - running.length;
+    // A session waiting for an answer uses nothing, so the work it needs always gets a slot.
+    const asking = new Set(
+      all.flatMap((v) => v.items).flatMap((i) => (i.kind === "question" && i.status === "open" ? [i.taskId] : [])),
+    );
+    let slots =
+      Number(store.getMeta("limit") ?? DEFAULT_LIMIT) -
+      running.filter((t) => !asking.has(t.id)).length;
     const busy = new Set(running.map((t) => t.threadId));
     for (const view of all) {
       if (view.status !== "active") continue;
@@ -561,28 +620,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   return {
     tick,
-    /** Sends an answer to the session that asked. */
-    answer: Effect.fnUntraced(function* (itemId: string, answer: string) {
-      const item = store.getItem(itemId);
-      const task = item?.taskId ? store.getTask(item.taskId) : null;
-      if (!item || item.status === "closed")
-        return yield* Effect.fail(new Error("That item is already closed."));
-      if (task?.threadId && !FINISHED.has(task.status) && answer) {
-        yield* runtime.send({
-          threadId: task.threadId,
-          key: `goal-answer:${item.id}`,
-          text: `[Goals] ${
-            item.kind === "question" ? "Answer to your question" : `About your ${item.kind}`
-          } “${item.text.slice(0, 160)}”: ${answer}`,
-          mode: "auto",
-        });
-        store.updateTask(task.id, { nudges: 0 });
-      } else if (answer) {
-        const goal = store.getGoal(item.goalId);
-        if (goal) wakeManager(store, goal, `the owner on ${item.kind} “${item.text}”: ${answer}`);
-      }
-      store.closeItem(item.id, answer || null);
-    }),
+    answer,
     /** Tells sessions already at work that the goal changed. Later tasks read it when they start. */
     announce: Effect.fnUntraced(function* (goal: Goal) {
       for (const task of store.listTasks(goal.id)) {

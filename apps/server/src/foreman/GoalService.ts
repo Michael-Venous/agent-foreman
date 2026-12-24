@@ -27,6 +27,7 @@ import {
   makeGoalEngine,
   openTasks,
   reopenTask,
+  waitsFor,
   type GoalEngine,
   type GoalRuntime,
   type SessionState,
@@ -199,12 +200,9 @@ const makeRuntime = Effect.gen(function* () {
       }).pipe(Effect.mapError(asError)),
     place: (threadId, under) =>
       Effect.sync(() => {
-        if (graph.getEdgeForChild(threadId) !== null) return;
         const onGraph = graph.getSnapshot().nodes.some((n) => n.nodeId === threadId);
         if (!onGraph) graph.addNode(threadId, freeSpot(graph, under) ?? {});
-        graph.connectEdge(under, threadId, { createdBy: "agent" });
       }).pipe(
-        // A session that already manages this one keeps its place.
         Effect.catchDefect((cause) =>
           Effect.logDebug("foreman.goals.placeSkipped", { threadId, cause }),
         ),
@@ -293,6 +291,9 @@ export const GoalActionInput = Schema.Struct({
     "manager",
   ]),
   ...goalActionFields,
+  place: Schema.optional(
+    Schema.NullOr(Schema.Struct({ dx: Schema.Finite, dy: Schema.Finite })),
+  ),
 });
 export type GoalActionInput = typeof GoalActionInput.Type;
 
@@ -310,8 +311,7 @@ function waitsOn(
   return refs.some((ref) => {
     if (seen.has(ref)) return false;
     seen.add(ref);
-    const task = store.getTask(ref);
-    const next = task ? task.after : store.listTasks(ref).flatMap((t) => t.after);
+    const next = waitsFor(store, ref);
     return next.some((id) => targets.has(id)) || waitsOn(store, next, targets, seen);
   });
 }
@@ -356,13 +356,26 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     case "save_goal": {
       if (!target && (!input.title?.trim() || !input.result?.trim()))
         return yield* refuse("A goal needs a title and a result.");
+      const own = target ? [target.id, ...store.listTasks(target.id).map((t) => t.id)] : [];
+      if (input.after?.some((ref) => !store.getGoal(ref)))
+        return yield* refuse("A goal can only wait for other goals.");
+      if (
+        input.after?.some((ref) => own.includes(ref)) ||
+        waitsOn(store, input.after ?? [], new Set(own))
+      )
+        return yield* refuse("These goals would wait for each other.");
+      const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
       const saved = target ?? store.createGoal({ title: input.title!, result: input.result! });
+      if (!target && sessionId)
+        store.createTask(saved.id, { title: input.title!.trim(), threadId: sessionId });
       store.updateGoal(saved.id, {
         title: input.title?.trim() || undefined,
         result: input.result?.trim() || undefined,
         boundaries: input.boundaries,
         approach: input.approach,
         check: input.check,
+        after: input.after,
+        place: input.place,
         rank: input.rank,
         doneWhen: input.doneWhen
           ?.map((line) => line.trim())
@@ -396,6 +409,19 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (input.provider && !input.model) return yield* refuse("Give the model with the provider.");
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
       const under = input.under && (yield* goals.findSession(input.under));
+      const asked = input.itemId ? store.getItem(input.itemId) : null;
+      if (input.itemId && (asked?.kind !== "question" || asked.status !== "open"))
+        return yield* refuse("That question is not open.");
+      if (asked) {
+        const asking = asked.taskId ? store.getTask(asked.taskId) : null;
+        const session = sessionId || task?.threadId;
+        if (asking?.id === task?.id || (session && session === asking?.threadId))
+          return yield* refuse("The session that asked is waiting for this. Answer it instead.");
+        const blocked = new Set([asked.goalId, ...(asked.taskId ? [asked.taskId] : [])]);
+        const refs = [...(input.after ?? task?.after ?? []), ...target.after];
+        if (refs.some((ref) => blocked.has(ref)) || waitsOn(store, refs, blocked))
+          return yield* refuse("This work waits for the task that asked.");
+      }
       const saved = task ?? store.createTask(target.id, { title: input.title!.trim() });
       store.updateTask(saved.id, {
         title: input.title?.trim() || undefined,
@@ -410,6 +436,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           ? { instanceId: input.provider, model: input.model! }
           : undefined,
       } as Parameters<GoalStore["updateTask"]>[1]);
+      if (asked) store.setFix(asked.id, saved.id);
       if (target.status === "review") store.updateGoal(target.id, { status: "active" });
       break;
     }

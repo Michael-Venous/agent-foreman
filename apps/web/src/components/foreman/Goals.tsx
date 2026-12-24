@@ -42,12 +42,13 @@ import {
   ownerNeeds,
   type GoalTone,
 } from "./goalStatus";
+import { goalsBefore } from "./goalMap";
 import { requestJson } from "./nodeGraphApi";
 import { openThreadInOwnerWindow } from "./nodesPopoutBridge";
 
-const TONES: Record<GoalTone, { readonly text: string; readonly dot: string }> = {
+export const TONES: Record<GoalTone, { readonly text: string; readonly dot: string }> = {
   attention: { text: "text-amber-500", dot: "bg-amber-500" },
-  problem: { text: "text-orange-500", dot: "bg-orange-500" },
+  problem: { text: "text-red-500", dot: "bg-red-500" },
   working: { text: "text-violet-500", dot: "bg-violet-500 motion-safe:animate-pulse" },
   waiting: { text: "text-muted-foreground", dot: "bg-muted-foreground/50" },
   draft: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
@@ -286,7 +287,10 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
         />
       ) : task.status === "stuck" || task.status === "gate" ? (
         <CircleIcon
-          className="mt-0.5 size-3.5 shrink-0 fill-current text-amber-500"
+          className={cn(
+            "mt-0.5 size-3.5 shrink-0 fill-current",
+            task.status === "gate" ? "text-amber-500" : "text-red-500",
+          )}
           aria-label={task.status === "gate" ? "Needs your OK" : "Stuck"}
         />
       ) : (
@@ -329,11 +333,21 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
 const SELECT =
   "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-function AddTask({ goal, goals, onDone }: { goal: Goal; goals: readonly Goal[]; onDone: () => void }) {
+function AddTask({
+  goal,
+  goals,
+  session = "",
+  onDone,
+}: {
+  goal: Goal;
+  goals: readonly Goal[];
+  session?: string;
+  onDone: () => void;
+}) {
   const { busy, error, act } = useAction();
   const { sessions } = useSessions();
   const [title, setTitle] = useState("");
-  const [sessionId, setSession] = useState("");
+  const [sessionId, setSession] = useState(session);
   const [after, setAfter] = useState("");
   const [ownerGate, setGate] = useState(false);
   return (
@@ -368,6 +382,9 @@ function AddTask({ goal, goals, onDone }: { goal: Goal; goals: readonly Goal[]; 
         onChange={(event) => setSession(event.target.value)}
       >
         <option value="">New session</option>
+        {sessionId && !sessions.some((s) => s.id === sessionId) ? (
+          <option value={sessionId}>The chosen session</option>
+        ) : null}
         {sessions.map((s) => (
           <option key={s.id} value={s.id}>
             {s.title}
@@ -419,7 +436,17 @@ function AddTask({ goal, goals, onDone }: { goal: Goal; goals: readonly Goal[]; 
   );
 }
 
-function GoalForm({ goal, onDone }: { goal: Goal | null; onDone: () => void }) {
+export function GoalForm({
+  goal,
+  sessionId,
+  onDone,
+}: {
+  goal: Goal | null;
+  /** The session a new goal is for. */
+  sessionId?: string;
+  onDone: () => void;
+}) {
+  const { title } = useSessions();
   const { busy, error, act } = useAction();
   const [draft, setDraft] = useState({
     title: goal?.title ?? "",
@@ -453,7 +480,7 @@ function GoalForm({ goal, onDone }: { goal: Goal | null; onDone: () => void }) {
         event.preventDefault();
         const saved = await act({
           action: "save_goal",
-          ...(goal ? { goalId: goal.id } : {}),
+          ...(goal ? { goalId: goal.id } : sessionId ? { sessionId } : {}),
           ...draft,
           doneWhen: draft.doneWhen.split("\n"),
           check,
@@ -461,6 +488,11 @@ function GoalForm({ goal, onDone }: { goal: Goal | null; onDone: () => void }) {
         if (saved) onDone();
       }}
     >
+      {sessionId ? (
+        <p className="text-xs text-muted-foreground">
+          For {title(sessionId)}. It stays a draft until you start it.
+        </p>
+      ) : null}
       <Field label="Name">
         <Input
           size="sm"
@@ -564,9 +596,56 @@ function Extras({ goal }: { goal: Goal }) {
   );
 }
 
-function GoalDetails({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
+/** Goals that have to finish first. Waits set on a single task are changed with that task. */
+function Before({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
   const { busy, error, act } = useAction();
-  const [mode, setMode] = useState<"view" | "edit" | "task" | "remove">("view");
+  const before = goalsBefore(goal, goals);
+  if (before.length === 0) return null;
+  return (
+    <Field label="Starts after">
+      <ul className="space-y-1">
+        {before.map((g) => (
+          <li key={g.id} className="flex items-center gap-2 text-sm">
+            <span className={cn("size-2 shrink-0 rounded-full", TONES[goalStatus(g).tone].dot)} />
+            <span className="min-w-0 flex-1 truncate">{g.title}</span>
+            {goal.after.includes(g.id) ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                disabled={busy}
+                aria-label={`Don't wait for ${g.title}`}
+                title="Don't wait for this"
+                onClick={() =>
+                  void act({
+                    action: "save_goal",
+                    goalId: goal.id,
+                    after: goal.after.filter((id) => id !== g.id),
+                  })
+                }
+              >
+                <XIcon />
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <Failure text={error} />
+    </Field>
+  );
+}
+
+export function GoalDetails({
+  goal,
+  goals,
+  addFor,
+}: {
+  goal: Goal;
+  goals: readonly Goal[];
+  /** Opens with a new task for this session. */
+  addFor?: string;
+}) {
+  const { busy, error, act } = useAction();
+  const [mode, setMode] = useState<"view" | "edit" | "task" | "remove">(addFor ? "task" : "view");
   if (mode === "edit") return <GoalForm goal={goal} onDone={() => setMode("view")} />;
   const open = goal.status !== "done";
   const tasks = liveTasks(goal);
@@ -576,6 +655,9 @@ function GoalDetails({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
   return (
     <div className="space-y-3">
       <Needs goal={goal} />
+      {mode === "task" && addFor ? (
+        <AddTask goal={goal} goals={goals} session={addFor} onDone={() => setMode("view")} />
+      ) : null}
       <Field label="Result">
         <p className="text-sm whitespace-pre-wrap">{goal.result}</p>
       </Field>
@@ -627,7 +709,8 @@ function GoalDetails({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
           </ul>
         </Field>
       ) : null}
-      {mode === "task" ? (
+      <Before goal={goal} goals={goals} />
+      {mode === "task" && !addFor ? (
         <AddTask goal={goal} goals={goals} onDone={() => setMode("view")} />
       ) : null}
       <Extras goal={goal} />

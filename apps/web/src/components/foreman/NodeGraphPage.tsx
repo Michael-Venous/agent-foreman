@@ -1,6 +1,8 @@
 import { GoalsButton } from "./Goals";
-import { setGoalsOpen, useGoals } from "./goalsStore";
+import { goalAction, useLiveGoals } from "./goalsStore";
 import { goalOfSession } from "./goalStatus";
+import { layoutGoals } from "./goalMap";
+import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
 import { SystemsButton } from "./Systems";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -353,7 +355,6 @@ type UndoEntry =
 
 interface LinkPreview {
   readonly fixed: string;
-  readonly direction: "child" | "owner";
   readonly to: GraphPoint;
   readonly target: string | null;
   readonly movingChild?: string;
@@ -439,14 +440,29 @@ type Gesture =
       readonly from: string;
     }
   | {
+      readonly kind: "goal-dot";
+      readonly pointer: number;
+      readonly goalId: string;
+      readonly x: number;
+      readonly y: number;
+      readonly origin: GraphPoint;
+      drag: GoalDrag | null;
+    }
+  | {
       readonly kind: "input";
       readonly pointer: number;
       readonly child: string;
-      readonly edge?: NodeEdge;
+      readonly edge: NodeEdge;
       readonly x: number;
       readonly y: number;
       moved: boolean;
     };
+
+interface GoalDrag extends GraphPoint {
+  readonly goalId: string;
+  /** The card or the other goal it would be dropped on. */
+  readonly over: { readonly kind: "card" | "goal"; readonly id: string } | null;
+}
 
 export function NodeGraphPage() {
   const navigate = useNavigate();
@@ -574,8 +590,10 @@ export function NodeGraphPage() {
   );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
-  const { board: goalBoard, open: goalsOpen } = useGoals();
-  const goals = goalBoard?.goals ?? [];
+  const { board: goalBoard, open: goalsOpen } = useLiveGoals();
+  const goals = useMemo(() => goalBoard?.goals ?? [], [goalBoard]);
+  const [goalPanel, setGoalPanel] = useState<GoalPanelState | null>(null);
+  const [goalDrag, setGoalDrag] = useState<GoalDrag | null>(null);
   const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
   const isPopout = isNodesPopoutWindow();
 
@@ -805,6 +823,46 @@ export function NodeGraphPage() {
   const edges = useMemo(() => snapshot?.edges ?? [], [snapshot]);
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
+
+  const nodeOfThread = useMemo(() => {
+    const nodes = new Map<string, string>();
+    for (const [nodeId, legacy] of Object.entries(snapshot?.legacyMeta ?? {}))
+      if (legacy.threadId && positions[nodeId] && !positions[legacy.threadId])
+        nodes.set(legacy.threadId, nodeId);
+    return (threadId: string) => nodes.get(threadId) ?? threadId;
+  }, [positions, snapshot]);
+  const threadOfNode = (nodeId: string) => snapshot?.legacyMeta[nodeId]?.threadId ?? nodeId;
+  const managerId = goalBoard?.managerId ?? null;
+  const managerNode = managerId ? nodeOfThread(managerId) : null;
+  const goalDots = useMemo(
+    () =>
+      layoutGoals({
+        goals,
+        managerId,
+        positions,
+        annotations,
+        nodeOf: nodeOfThread,
+        moving: goalDrag,
+      }),
+    [annotations, goalDrag, goals, managerId, nodeOfThread, positions],
+  );
+  const openDot = goalPanel?.goalId ? goalDots.find((d) => d.goal.id === goalPanel.goalId) : null;
+  const goalPanelAt = openDot ?? (goalPanel?.goalId === null ? goalPanel.at : null);
+  const activeGoals = useMemo(
+    () =>
+      [goalPanel?.goalId, goalDrag?.goalId, goalDrag?.over?.kind === "goal" && goalDrag.over.id]
+        .filter((id): id is string => Boolean(id)),
+    [goalDrag, goalPanel],
+  );
+  const toggleGoal = useCallback(
+    (goalId: string) =>
+      setGoalPanel((old) => (old?.goalId === goalId ? null : { goalId })),
+    [],
+  );
+  /** An unfinished form stays open; reading a goal ends with a click beside it. */
+  const closeGoalPanel = () => {
+    if (!document.querySelector("[data-goal-panel] :is(form, textarea)")) setGoalPanel(null);
+  };
 
   const ownerByChild = useMemo(() => {
     const map = new Map<string, NodeEdge>();
@@ -1440,6 +1498,10 @@ export function NodeGraphPage() {
         setSelectedLegacyNode(null);
         return;
       }
+      if (goalPanel) {
+        setGoalPanel(null);
+        return;
+      }
       if (canvasAddMenu) {
         setCanvasAddMenu(null);
         return;
@@ -1469,6 +1531,7 @@ export function NodeGraphPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     addPanelOpen,
+    goalPanel,
     canvasAddMenu,
     captureVisualSnapshot,
     closeModal,
@@ -1579,6 +1642,8 @@ export function NodeGraphPage() {
     setContextMenu(null);
     setCanvasAddMenu(null);
     setGridMenuOpen(false);
+    const goalDotId = target.closest("[data-goal-dot]")?.getAttribute("data-goal-dot") ?? null;
+    if (!goalDotId) closeGoalPanel();
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
     // 2-finger pinch zoom on touch
@@ -1594,6 +1659,7 @@ export function NodeGraphPage() {
           setJunctionDrafts({});
           setSelectionRect(null);
           setLinkPreview(null);
+          setGoalDrag(null);
         }
         const rect = canvasRef.current?.getBoundingClientRect();
         gestureRef.current = {
@@ -1618,6 +1684,23 @@ export function NodeGraphPage() {
         y: event.clientY,
         view: viewportRef.current,
         moved: false,
+      };
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      return;
+    }
+
+    const goalDot = goalDotId ? goalDots.find((d) => d.goal.id === goalDotId) : undefined;
+    if (goalDot) {
+      event.preventDefault();
+      lastCanvasTouchTapRef.current = null;
+      gestureRef.current = {
+        kind: "goal-dot",
+        pointer: event.pointerId,
+        goalId: goalDot.goal.id,
+        x: event.clientX,
+        y: event.clientY,
+        origin: { x: goalDot.x, y: goalDot.y },
+        drag: null,
       };
       event.currentTarget.setPointerCapture?.(event.pointerId);
       return;
@@ -1694,13 +1777,13 @@ export function NodeGraphPage() {
         .map((j) => [`junction:${j.id}`, { x: j.x, y: j.y }]),
     );
 
-    if (inputHandle) {
-      const existingEdge = edgesRef.current.find((e) => e.child === inputHandle);
+    const wire = inputHandle ? edgesRef.current.find((e) => e.child === inputHandle) : undefined;
+    if (inputHandle && wire) {
       gestureRef.current = {
         kind: "input",
         pointer: event.pointerId,
         child: inputHandle,
-        ...(existingEdge ? { edge: existingEdge } : {}),
+        edge: wire,
         x: event.clientX,
         y: event.clientY,
         moved: false,
@@ -1709,7 +1792,6 @@ export function NodeGraphPage() {
       gestureRef.current = { kind: "link", pointer: event.pointerId, from: linkHandle };
       setLinkPreview({
         fixed: linkHandle,
-        direction: "child",
         to: toGraph(event.clientX, event.clientY),
         target: null,
       });
@@ -2041,12 +2123,36 @@ export function NodeGraphPage() {
       return;
     }
 
+    if (g.kind === "goal-dot") {
+      if (!g.drag && Math.hypot(event.clientX - g.x, event.clientY - g.y) < 6) return;
+      const k = viewportRef.current.scale;
+      const at = {
+        x: g.origin.x + (event.clientX - g.x) / k,
+        y: g.origin.y + (event.clientY - g.y) / k,
+      };
+      const other = goalDots.find(
+        (d) => d.goal.id !== g.goalId && Math.hypot(d.x - at.x, d.y - at.y) <= Math.max(16, 18 / k),
+      );
+      const hit = other ? null : nodeAtPoint(at);
+      const known = goalDots.find((d) => d.goal.id === g.goalId)?.branches ?? [];
+      g.drag = {
+        goalId: g.goalId,
+        ...at,
+        over: other
+          ? { kind: "goal", id: other.goal.id }
+          : hit && hit !== managerNode && !known.some((b) => b.nodeId === hit)
+            ? { kind: "card", id: hit }
+            : null,
+      };
+      setGoalDrag(g.drag);
+      return;
+    }
+
     if (g.kind === "link") {
       const to = toGraph(event.clientX, event.clientY);
       const hit = portAt(to, "input");
       setLinkPreview({
         fixed: g.from,
-        direction: "child",
         to,
         target: hit && hit !== g.from ? hit : null,
       });
@@ -2057,24 +2163,13 @@ export function NodeGraphPage() {
       if (!g.moved && Math.hypot(event.clientX - g.x, event.clientY - g.y) < 6) return;
       g.moved = true;
       const to = toGraph(event.clientX, event.clientY);
-      if (g.edge) {
-        const hit = portAt(to, "input");
-        setLinkPreview({
-          fixed: g.edge.owner,
-          direction: "child",
-          movingChild: g.child,
-          to,
-          target: hit && hit !== g.edge.owner ? hit : null,
-        });
-      } else {
-        const hit = portAt(to, "output");
-        setLinkPreview({
-          fixed: g.child,
-          direction: "owner",
-          to,
-          target: hit && hit !== g.child ? hit : null,
-        });
-      }
+      const hit = portAt(to, "input");
+      setLinkPreview({
+        fixed: g.edge.owner,
+        movingChild: g.child,
+        to,
+        target: hit && hit !== g.edge.owner ? hit : null,
+      });
       return;
     }
 
@@ -2389,16 +2484,52 @@ export function NodeGraphPage() {
       return;
     }
 
+    if (g.kind === "goal-dot") {
+      const { drag } = g;
+      if (cancelled || !drag) {
+        setGoalDrag(null);
+        if (!cancelled) toggleGoal(g.goalId);
+        return;
+      }
+      if (drag.over?.kind === "card") {
+        setGoalDrag(null);
+        setGoalPanel({
+          goalId: g.goalId,
+          session: threadOfNode(drag.over.id),
+        });
+        return;
+      }
+      const target = goals.find((goal) => goal.id === drag.over?.id);
+      const anchor = goalDots.find((d) => d.goal.id === g.goalId)?.anchor;
+      const from = anchor ? positionsRef.current[anchor] : undefined;
+      const change = target
+        ? { goalId: target.id, after: [...new Set([...target.after, g.goalId])] }
+        : nodeAtPoint(drag) || !from
+          ? null
+          : {
+              goalId: g.goalId,
+              place: { dx: Math.round(drag.x - from.x), dy: Math.round(drag.y - from.y) },
+            };
+      if (!change) {
+        setGoalDrag(null);
+        return;
+      }
+      void goalAction({ action: "save_goal", ...change })
+        .then(() => {
+          if (target) setGoalPanel({ goalId: target.id });
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+        .finally(() => setGoalDrag(null));
+      return;
+    }
+
     if (g.kind === "link") {
       setLinkPreview(null);
       if (cancelled) return;
-      const target = portAt(toGraph(event.clientX, event.clientY), "input");
-      if (target && target !== g.from) {
-        void nodeGraphApi
-          .connectEdge(g.from, target, selectedWorkspaceId)
-          .then((next) => setSnapshot(next))
-          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-      }
+      const at = toGraph(event.clientX, event.clientY);
+      const target = portAt(at, "input");
+      if (target && target !== g.from)
+        setGoalPanel({ goalId: null, session: threadOfNode(target), at });
       return;
     }
 
@@ -2406,27 +2537,18 @@ export function NodeGraphPage() {
       setLinkPreview(null);
       if (cancelled || !g.moved) return;
       const pt = toGraph(event.clientX, event.clientY);
-      if (g.edge) {
+      {
         // Picked up an existing wire's input end: drop on another node to rewire, or empty space to unlink!
         const hit = portAt(pt, "input");
         if (hit && hit !== g.edge.owner && hit !== g.child) {
           void nodeGraphApi
             .disconnectEdge(g.child, selectedWorkspaceId)
-            .then(() => nodeGraphApi.connectEdge(g.edge!.owner, hit, selectedWorkspaceId))
+            .then(() => nodeGraphApi.connectEdge(g.edge.owner, hit, selectedWorkspaceId))
             .then((next) => setSnapshot(next))
             .catch((err) => setError(err instanceof Error ? err.message : String(err)));
         } else if (!hit) {
           void nodeGraphApi
             .disconnectEdge(g.child, selectedWorkspaceId)
-            .then((next) => setSnapshot(next))
-            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-        }
-      } else {
-        // Empty input dragged to an output port -> connect!
-        const owner = portAt(pt, "output");
-        if (owner && owner !== g.child) {
-          void nodeGraphApi
-            .connectEdge(owner, g.child, selectedWorkspaceId)
             .then((next) => setSnapshot(next))
             .catch((err) => setError(err instanceof Error ? err.message : String(err)));
         }
@@ -2494,6 +2616,21 @@ export function NodeGraphPage() {
       setError(err instanceof Error ? err.message : "Could not adjust frame");
     }
   };
+
+  const nodeTitle = (nodeId: string) =>
+    shellById.get(threadOfNode(nodeId))?.title ?? snapshot?.legacyMeta[nodeId]?.title ?? "session";
+  const goalTitle = (goalId: string) => goals.find((g) => g.id === goalId)?.title ?? "goal";
+  const goalHint = goalDrag?.over
+    ? {
+        at: goalDrag,
+        text:
+          goalDrag.over.kind === "card"
+            ? `Add ${nodeTitle(goalDrag.over.id)} to “${goalTitle(goalDrag.goalId)}”`
+            : `Start “${goalTitle(goalDrag.over.id)}” after “${goalTitle(goalDrag.goalId)}”`,
+      }
+    : linkPreview?.target && !linkPreview.movingChild
+      ? { at: linkPreview.to, text: `New goal for ${nodeTitle(linkPreview.target)}` }
+      : null;
 
   const openNodeContextMenu = useCallback(
     (nodeId: string | null, clientX: number, clientY: number) => {
@@ -3233,40 +3370,26 @@ export function NodeGraphPage() {
                   </g>
                 );
               }
-              const stroke =
-                reportMode === "off"
-                  ? "rgba(148, 163, 184, 0.42)"
-                  : reportMode === "always"
-                    ? "rgba(251, 191, 36, 0.78)"
-                    : "rgba(96, 165, 250, 0.72)";
               return (
                 <path
                   key={`${edge.owner}->${edge.child}`}
                   d={d}
                   fill="none"
-                  stroke={stroke}
-                  strokeWidth={2}
+                  stroke="rgba(148, 163, 184, 0.5)"
+                  strokeWidth={1.5}
                   strokeDasharray={reportMode === "off" ? "4 4" : undefined}
                 />
               );
             })}
+            <GoalLines dots={goalDots} />
             {linkPreview
               ? (() => {
-                  const start =
-                    linkPreview.direction === "child"
-                      ? portPoint(linkPreview.fixed, "output")
-                      : portPoint(linkPreview.fixed, "input");
+                  const start = portPoint(linkPreview.fixed, "output");
                   if (!start) return null;
                   const end = linkPreview.target
-                    ? portPoint(
-                        linkPreview.target,
-                        linkPreview.direction === "child" ? "input" : "output",
-                      ) ?? linkPreview.to
+                    ? portPoint(linkPreview.target, "input") ?? linkPreview.to
                     : linkPreview.to;
-                  const d =
-                    linkPreview.direction === "child"
-                      ? computeBezierPath(start.x, start.y, end.x, end.y)
-                      : computeBezierPath(end.x, end.y, start.x, start.y);
+                  const d = computeBezierPath(start.x, start.y, end.x, end.y);
                   return (
                     <path
                       d={d}
@@ -3370,7 +3493,9 @@ export function NodeGraphPage() {
               isPopout &&
               ownerActiveThreadId !== null &&
               (liveShell?.id === ownerActiveThreadId || node.nodeId === ownerActiveThreadId);
-            const isLinkTarget = linkPreview?.target === node.nodeId;
+            const isLinkTarget =
+              linkPreview?.target === node.nodeId ||
+              (goalDrag?.over?.kind === "card" && goalDrag.over.id === node.nodeId);
             const status = getShellStatus(liveShell, isFrozen);
             const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
             const title = liveShell?.title ?? legacy?.title ?? node.nodeId.slice(0, 8);
@@ -3418,8 +3543,8 @@ export function NodeGraphPage() {
                         : null,
                 )}
               >
-                {/* Top input port (centered on x + 100 = exact grid line; drag to rewire/unlink!) */}
-                <button
+                {/* Only for wires drawn by hand earlier: drag to rewire or unlink. */}
+                {hasOwner ? <button
                   type="button"
                   data-input-handle={node.nodeId}
                   aria-label={`Input for ${title}`}
@@ -3437,7 +3562,7 @@ export function NodeGraphPage() {
                           : "bg-slate-600 group-hover:bg-slate-400",
                     )}
                   />
-                </button>
+                </button> : null}
 
                 {/* Primary Chat Title (large, up to 2 lines, fills upper body cleanly) */}
                 <div className="flex min-h-0 flex-1 items-center">
@@ -3502,7 +3627,7 @@ export function NodeGraphPage() {
                         title={`Goal: ${goalForNode.title}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setGoalsOpen(true);
+                          toggleGoal(goalForNode.id);
                         }}
                         aria-label={`Goal: ${goalForNode.title}`}
                         className="rounded border border-violet-500/40 bg-violet-500/15 p-[2px] text-violet-300 hover:bg-violet-500/30"
@@ -3528,21 +3653,50 @@ export function NodeGraphPage() {
                   </div>
                 </div>
 
-                {/* Bottom output port (centered on x + 100, y + 80 = exact grid line) */}
-                <button
+                {/* The manager's port gives a session a goal. All other lines are automatic. */}
+                {node.nodeId === managerNode ? <button
                   type="button"
                   data-link-handle={node.nodeId}
                   aria-label={`Output for ${title}`}
-                  title="Output port · drag onto another node to connect"
+                  title="Drag onto a session to give it a goal"
                   style={{ scale: "var(--port-scale, 1)" } as CSSProperties}
                   className="absolute -bottom-3.5 left-1/2 flex size-7 -translate-x-1/2 cursor-crosshair items-center justify-center rounded-full"
                 >
                   <span className="size-3.5 rounded-full border-2 border-[#12161f] bg-slate-500 transition-transform hover:scale-125 hover:bg-blue-400" />
-                </button>
+                </button> : null}
               </div>
             );
           })}
+
+          <GoalDots
+            dots={goalDots}
+            goals={goals}
+            names={viewport.scale >= 0.45}
+            active={activeGoals}
+            onToggle={toggleGoal}
+          />
+          {goalHint ? <GoalHint {...goalHint} scale={viewport.scale} /> : null}
         </div>
+
+        {goalPanel && goalPanelAt ? (
+          <GoalPanel
+            key={goalPanel.goalId ?? `new:${goalPanel.session}`}
+            panel={goalPanel}
+            goal={openDot?.goal ?? null}
+            goals={goals}
+            tone={openDot?.tone ?? "draft"}
+            label={openDot?.label ?? "Draft"}
+            at={{
+              x: viewport.x + goalPanelAt.x * viewport.scale,
+              y: viewport.y + goalPanelAt.y * viewport.scale,
+            }}
+            canvas={{
+              width: canvasRef.current?.clientWidth || 900,
+              height: canvasRef.current?.clientHeight || 600,
+            }}
+            onClose={() => setGoalPanel(null)}
+          />
+        ) : null}
 
         {/* Floating Context Menu (top-level overlay above all nodes/frames, supports multi-select!) */}
         {contextMenu

@@ -24,6 +24,11 @@ export interface GoalCriterion {
   readonly evidence: string | null;
 }
 
+export interface GoalPlace {
+  readonly dx: number;
+  readonly dy: number;
+}
+
 export interface Goal {
   readonly id: string;
   readonly managerId: string | null;
@@ -33,6 +38,10 @@ export interface Goal {
   readonly boundaries: string;
   readonly approach: string;
   readonly check: boolean;
+  /** Goals that must be done before any of this one's tasks start. */
+  readonly after: readonly string[];
+  /** Where the owner put it on the node graph, measured from its first session. */
+  readonly place: GoalPlace | null;
   readonly rank: number;
   readonly status: GoalStatus;
   readonly approval: string | null;
@@ -82,6 +91,8 @@ export interface GoalItem {
   readonly files: readonly string[];
   /** A question for the manager, so it never shows as waiting for the owner. */
   readonly forManager: boolean;
+  /** The task that settles this question; its result is the answer. */
+  readonly fixId: string | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;
@@ -121,6 +132,8 @@ const toGoal = (r: Row): Goal => ({
   boundaries: text(r.boundaries),
   approach: text(r.approach),
   check: r.needs_check === 1,
+  after: parse<string[]>(r.after_json, []),
+  place: parse<GoalPlace | null>(r.place_json, null),
   rank: Number(r.rank),
   status: r.status as GoalStatus,
   approval: nullable(r.approval),
@@ -166,6 +179,7 @@ const toItem = (r: Row): GoalItem => ({
   text: text(r.text),
   files: parse<string[]>(r.files_json, []),
   forManager: r.for_manager === 1,
+  fixId: nullable(r.fix_id),
   status: r.status as GoalItem["status"],
   answer: nullable(r.answer),
   createdAt: Number(r.created_at),
@@ -186,6 +200,8 @@ const GOAL_COLUMNS: Record<keyof GoalPatch, readonly [string, (v: never) => unkn
   boundaries: ["boundaries", (v) => v],
   approach: ["approach", (v) => v],
   check: ["needs_check", (v) => (v ? 1 : 0)],
+  after: ["after_json", (v) => JSON.stringify(v)],
+  place: ["place_json", (v) => (v === null ? null : JSON.stringify(v))],
   rank: ["rank", (v) => v],
   status: ["status", (v) => v],
   approval: ["approval", (v) => v],
@@ -261,6 +277,15 @@ export class GoalStore {
       );
       CREATE TABLE IF NOT EXISTS goal_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    this.addColumn("goals", "after_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.addColumn("goals", "place_json", "TEXT");
+    this.addColumn("goal_items", "fix_id", "TEXT");
+  }
+
+  private addColumn(table: string, name: string, type: string): void {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+    if (!columns.some((column) => column.name === name))
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
 
   getMeta(key: string): string | null {
@@ -435,6 +460,10 @@ export class GoalStore {
         Date.now(),
       );
     return this.getItem(itemId)!;
+  }
+
+  setFix(itemId: string, taskId: string | null): void {
+    this.db.prepare("UPDATE goal_items SET fix_id = ? WHERE id = ?").run(taskId, itemId);
   }
 
   closeItem(itemId: string, answer: string | null): void {

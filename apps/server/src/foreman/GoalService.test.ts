@@ -103,6 +103,37 @@ describe("goal actions", () => {
     ).rejects.toThrow("wait for each other");
   });
 
+  it("refuses goals that would wait for each other", async () => {
+    const first = only().id;
+    await act({ action: "save_goal", title: "Next", result: "r", after: [first] });
+    const second = store.listGoals().find((g) => g.title === "Next")!;
+    expect(second.after).toEqual([first]);
+    await expect(act({ action: "save_goal", goalId: first, after: [second.id] })).rejects.toThrow(
+      "wait for each other",
+    );
+    await expect(act({ action: "save_goal", goalId: first, after: [first] })).rejects.toThrow();
+  });
+
+  it("starts a goal with its session and remembers where the owner put it", async () => {
+    await act({ action: "save_goal", title: "Trailer", result: "Cut", sessionId: "film" });
+    const trailer = store.listGoals().find((g) => g.title === "Trailer")!;
+    expect(trailer.tasks).toMatchObject([{ title: "Trailer", threadId: "film", temporary: false }]);
+    await act({ action: "save_goal", goalId: trailer.id, place: { dx: 4, dy: -20 } });
+    expect(store.getGoal(trailer.id)!.place).toEqual({ dx: 4, dy: -20 });
+  });
+
+  it("ties work to the question it settles, unless that would never end", async () => {
+    const goalId = only().id;
+    await act({ action: "save_task", goalId, title: "build", sessionId: "s" });
+    const build = only().tasks[0]!;
+    const question = store.addItem({ goalId, taskId: build.id, kind: "question", text: "Broken" });
+    const fix = { action: "save_task", goalId, title: "fix", itemId: question.id } as const;
+    await expect(act({ ...fix, sessionId: "s" })).rejects.toThrow("Answer it instead");
+    await expect(act({ ...fix, after: [build.id] })).rejects.toThrow("waits for the task");
+    await act({ ...fix, sessionId: "dev" });
+    expect(store.getItem(question.id)!.fixId).toBe(only().tasks[1]!.id);
+  });
+
   it("shows a manager's question on its board but not as the owner's", async () => {
     const goalId = only().id;
     await act({ action: "save_task", goalId, title: "work", sessionId: "worker" });
