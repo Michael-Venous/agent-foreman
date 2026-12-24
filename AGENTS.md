@@ -14,5 +14,7 @@ Use the repository's Node and pnpm versions. Run focused tests, for example `pnp
 
 Production uses `agent-foreman.service` on loopback port 3006 via Tailscale Serve. Check live work and pending deployments before restarting. Activate builds when idle to avoid interrupting sessions. A restart stops everything sessions started from their shells, including `gpu run` jobs and their queue places; only `gpu submit` jobs and separate systemd units survive.
 
+Client-only changes need no restart when the server bundle is unchanged. Add the new assets to `apps/server/dist/client`, keep the old ones for open tabs, and replace `index.html` last.
+
 - Keep runtime state in `~/.local/state/agent-foreman/`. Keep databases, logs, credentials and transcripts outside Git. Delete native provider histories only through the reviewed cleanup in `src/foreman/SessionCleanup.ts` and `SessionPruneService.ts`.
 - Commit and push finished changes to `main` without attribution trailers. Preserve the gitleaks hook and [upstream MIT attribution](THIRD_PARTY_MIT_T3CODE.txt).
