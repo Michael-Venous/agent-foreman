@@ -26,6 +26,7 @@ import {
   approveGoal,
   expectPause,
   lastWorkTask,
+  looseEnds,
   makeGoalEngine,
   openTasks,
   reopenTask,
@@ -542,9 +543,12 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
             `It already has the ${deviceList(task.has, "and")}, and the ${deviceName(device)} belongs to “${owner.title}” (${owner.id}). Free that first, or plan the rest as its own task.`,
           );
       const asked = input.itemId ? store.getItem(input.itemId) : null;
-      if (input.itemId && (asked?.kind !== "question" || asked.status !== "open"))
-        return yield* refuse("That question is not open.");
-      if (asked) {
+      if (
+        input.itemId &&
+        ((asked?.kind !== "question" && asked?.kind !== "leftover") || asked.status !== "open")
+      )
+        return yield* refuse("That question or loose end is not open.");
+      if (asked?.kind === "question") {
         const asking = asked.taskId ? store.getTask(asked.taskId) : null;
         const session = sessionId || task?.threadId;
         if (asking?.id === task?.id || (session && session === asking?.threadId))
@@ -581,7 +585,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       // The reply says who has it, so nobody is woken when its session stops for that.
       if (input.devices && waitsBehind(store, store.getTask(saved.id)!).length > 0)
         expectPause(store, saved.id);
-      if (asked) store.setFix(asked.id, saved.id);
+      if (asked?.kind === "question") store.setFix(asked.id, saved.id);
+      else if (asked) store.closeItem(asked.id, `Taken by “${store.getTask(saved.id)!.title}” (${saved.id})`);
       if (target.status === "review") store.updateGoal(target.id, { status: "active" });
       break;
     }
@@ -656,6 +661,21 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       const item = store.getItem(input.itemId);
       if (!item) return yield* refuse("No such item.");
       touched = store.getGoal(item.goalId);
+      if (item.kind === "leftover") {
+        if (item.status === "closed") return yield* refuse("That loose end is already settled.");
+        const reason = input.text?.trim();
+        if (task && FINISHED.has(task.status))
+          return yield* refuse("That task is finished, so it can't take this on.");
+        if (!task && !reason)
+          return yield* refuse("Give the taskId that has it now, or the reason to drop it in text.");
+        store.closeItem(
+          item.id,
+          task
+            ? `Taken by “${task.title}” (${task.id})${reason ? `: ${reason}` : ""}`
+            : `Dropped: ${reason}`,
+        );
+        break;
+      }
       yield* engine.answer(item.id, input.text?.trim() ?? "");
       break;
     }
@@ -668,7 +688,9 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!target) return yield* refuse("Choose a goal or task.");
       const running = openTasks(store.view(target)).some((t) => t.status === "working");
       if (running && !owner) return yield* refuse("Sessions are working on it. Pause it first.");
-      yield* engine.finish(target, true);
+      if (!owner && looseEnds(store.view(target)).length > 0)
+        return yield* refuse("Settle its loose ends first; they would be lost with it.");
+      yield* engine.finish(target, true, true);
       store.deleteGoal(target.id);
       touched = null;
       break;
@@ -793,7 +815,7 @@ export function describeGoals(
           ]),
         ...view.items
           .filter((i) => i.status === "open" && i.kind !== "extra")
-          .map((i) => `  ${i.id} ${i.kind}: ${cut(i.text, 400)}`),
+          .map((i) => `  ${i.id} ${i.kind === "leftover" ? "loose end" : i.kind}: ${cut(i.text, 400)}`),
       ];
       return lines.join("\n");
     })

@@ -256,7 +256,7 @@ describe("goal engine", () => {
     done("a");
     await tick();
     const checker = sent.at(-1)!.threadId;
-    applyReport(store, checker, { state: "pass", text: "all good" }, now);
+    applyReport(store, checker, { state: "pass", text: "all good", leftovers: [] }, now);
     const reviewed = store.getGoal(g.id)!;
     expect(reviewed.status).toBe("review");
     expect(reviewed.doneWhen[0]!.met).toBe(true);
@@ -537,7 +537,7 @@ describe("checks", () => {
     expect(store.getTask(late.id)!.wait).toBe("Waiting for the check of “Film”");
     done("a", "rendered again");
     await tick();
-    applyReport(store, checker(), { state: "pass", text: "good" }, now);
+    applyReport(store, checker(), { state: "pass", text: "good", leftovers: [] }, now);
     await tick();
     expect([status(cut.id), status(late.id)]).toEqual(["working", "working"]);
     expect(sent.find((m) => m.threadId === "c")!.text).toContain("rendered again");
@@ -574,7 +574,8 @@ describe("checks", () => {
       done("a");
       await tick();
       const check = store.listTasks(g.id).find((t) => t.kind === "check");
-      if (check) applyReport(store, check.threadId!, { state: "pass", text: "good" }, now);
+      if (check)
+        applyReport(store, check.threadId!, { state: "pass", text: "good", leftovers: [] }, now);
       await tick();
       void work;
       return store.getGoal(g.id)!;
@@ -589,6 +590,83 @@ describe("checks", () => {
       store.addItem({ goalId: asks.id, taskId: null, kind: "question", text: "Which title?" });
     });
     expect(open.status).toBe("review");
+  });
+});
+
+describe("loose ends", () => {
+  /** A goal that Terraris 1.2.1 went through: it passed, and its submission had no owner. */
+  const passed = async (title: string, leftovers: string[]) => {
+    const g = goal(title, true);
+    task(g, "work", { threadId: "a" });
+    await tick();
+    done("a");
+    await tick();
+    const checker = store.listTasks(g.id).find((t) => t.kind === "check")!.threadId!;
+    expect(() => applyReport(store, checker, { state: "pass", text: "good" }, now)).toThrow(
+      "Add leftovers",
+    );
+    applyReport(store, checker, { state: "pass", text: "good", leftovers }, now);
+    end(checker);
+    await tick();
+    return store.getGoal(g.id)!;
+  };
+  const open = (g: Goal) =>
+    store.listItems(g.id).filter((i) => i.kind === "leftover" && i.status === "open");
+
+  it("keep a passed goal open until each is settled, and tell the manager once", async () => {
+    const g = await passed("Build", ["Send 1.2.1 to the store", "Rename the folder"]);
+    expect(g).toMatchObject({ status: "review", accepted: true });
+    expect(retired).toEqual([]);
+    const later = task(goal("Next"), "next", { threadId: "b", after: [g.id] });
+    now += 2 * MINUTE;
+    await tick();
+    await tick();
+    expect(store.getTask(later.id)!.wait).toBe("Waiting for the loose ends of “Build”");
+    const told = sent.filter((m) => m.threadId === "manager");
+    expect(told).toHaveLength(1);
+    expect(told[0]!.text).toContain("Send 1.2.1 to the store");
+    store.closeItem(open(g)[0]!.id, "Taken by “Submit” (t-1)");
+    await tick();
+    expect(store.getGoal(g.id)!.status).toBe("review");
+    store.closeItem(open(g)[0]!.id, "Dropped: not worth it");
+    await tick();
+    expect(store.getGoal(g.id)).toMatchObject({ status: "done", seen: false });
+    expect(retired).toHaveLength(1);
+    await tick();
+    expect(status(later.id)).toBe("working");
+    expect(sent.filter((m) => m.threadId === "manager")).toHaveLength(1);
+  });
+
+  it("wait for the manager after the owner accepted, without asking the owner again", async () => {
+    const g = await passed("Upload the film", ["Post the link"]);
+    expect(g).toMatchObject({ status: "review", accepted: false });
+    await Effect.runPromise(engine.finish(g, true));
+    expect(store.getGoal(g.id)).toMatchObject({ status: "review", accepted: true });
+    store.closeItem(open(g)[0]!.id, "Dropped: posted already");
+    await tick();
+    expect(store.getGoal(g.id)).toMatchObject({ status: "done", seen: true });
+  });
+
+  it("count from the worker too, and need a new pass after a change", async () => {
+    const g = goal("Site", true);
+    task(g, "work", { threadId: "a" });
+    await tick();
+    applyReport(
+      store,
+      "a",
+      { state: "done", text: "x", leftovers: ["Renew the domain", " "] },
+      now,
+    );
+    expect(applyReport(store, "a", { state: "done", text: "x", leftovers: ["Again"] }, now)).toBe(
+      "Already recorded.",
+    );
+    end("a");
+    await tick();
+    expect(open(g).map((i) => i.text)).toEqual(["Renew the domain"]);
+    expect(sent.at(-1)!.text).toContain("Renew the domain");
+    store.updateGoal(g.id, { status: "review", accepted: true });
+    store.updateGoal(g.id, { status: "active" });
+    expect(store.getGoal(g.id)!.accepted).toBe(false);
   });
 });
 
@@ -924,7 +1002,12 @@ describe("hardware", () => {
           if (t.kind === "check") {
             const g = store.getGoal(t.goalId)!;
             const fail = g.checkFailures === 0 && chance(0.4);
-            applyReport(store, id, { state: fail ? "fail" : "pass", text: "checked" }, now);
+            applyReport(
+              store,
+              id,
+              { state: fail ? "fail" : "pass", text: "checked", leftovers: [] },
+              now,
+            );
             end(id);
           } else done(id);
         }

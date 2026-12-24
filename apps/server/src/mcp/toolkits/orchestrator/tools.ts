@@ -561,7 +561,7 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They and `brief` can change while it runs; only a change of devices messages its session. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId.",
+    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They and `brief` can change while it runs; only a change of devices messages its session. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId; for a loose end, give the taskId that has it or the reason to drop it in text.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
@@ -616,6 +616,10 @@ const GoalReportTool = Tool.make("goal_report", {
     ).annotate({ description: "Proof per numbered done-when line." }),
     extras: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: "Small improvements you also made.",
+    }),
+    leftovers: Schema.optional(Schema.Array(Schema.String)).annotate({
+      description:
+        "What still has to be done, outside the done-when list. A `pass` needs it, [] for nothing. The goal closes once each has an owner or a reason to drop it.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])),
     minutes: Schema.optional(Schema.Finite),

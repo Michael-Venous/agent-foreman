@@ -138,8 +138,10 @@ export function openDependency(store: GoalStore, task: GoalTask): string | null 
       continue;
     }
     const goal = store.getGoal(ref);
-    if (goal && goal.status !== "done")
-      return goal.status === "review" ? `your OK on “${goal.title}”` : `“${goal.title}”`;
+    if (goal && goal.status !== "done") {
+      if (goal.status !== "review") return `“${goal.title}”`;
+      return `${goal.accepted ? "the loose ends of" : "your OK on"} “${goal.title}”`;
+    }
   }
   return null;
 }
@@ -189,7 +191,14 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
         ),
       )}`,
       ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
-      `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem.`,
+      ...(looseEnds(store.view(goal)).length > 0
+        ? [
+            `Loose ends already recorded, so don't repeat them:\n${list(
+              looseEnds(store.view(goal)).map((i) => i.text),
+            )}`,
+          ]
+        : []),
+      `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem. A pass needs \`leftovers\`: whatever the reports or your check show still has to be done outside the list above, such as a submission or a follow-up someone promised, or [] for nothing. The goal stays open until each has an owner or a reason to drop it.`,
     ].join("\n\n");
   }
   const others = store
@@ -210,7 +219,7 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
     ...(full
       ? [
           `You own the method. Fix small safe things you notice, as separate changes, and list them as extras. Show bigger ideas with quick proof instead of building them. Publishing, spending, prices and contacting people need the owner's OK in this goal.`,
-          `Use goal_report: "look" for stills on a big visual direction (keep working), "question" when only someone else can decide, "done" when your part is finished and tested. Before "done", save decisions and owner feedback in the project notes; this chat may be cleared after it.`,
+          `Use goal_report: "look" for stills on a big visual direction (keep working), "question" when only someone else can decide, "done" when your part is finished and tested, with anything still to be done by someone as \`leftovers\`. Before "done", save decisions and owner feedback in the project notes; this chat may be cleared after it.`,
         ]
       : [`Report with goal_report when done.`]),
   ].join("\n\n");
@@ -225,6 +234,7 @@ export interface GoalReport {
     | ReadonlyArray<{ readonly item: number; readonly text: string }>
     | undefined;
   readonly extras?: readonly string[] | undefined;
+  readonly leftovers?: readonly string[] | undefined;
   readonly ask?: "owner" | "manager" | undefined;
 }
 
@@ -288,6 +298,18 @@ export function applyReport(
     if (report.state !== "question" && report.state !== "waiting")
       throw new Error(checking ? 'Report "failing", "pass" or "fail".' : `"${report.state}" is for checkers.`);
 
+  if ((report.state === "done" || report.state === "pass") && task.status === "done")
+    return "Already recorded.";
+  // Asked for outright, so that forgetting to look can't pass for finding nothing.
+  if (report.state === "pass" && report.leftovers === undefined)
+    throw new Error(
+      "Add leftovers: what still has to be done outside this goal's list, or [] when there is nothing.",
+    );
+  if (report.state === "done" || report.state === "pass")
+    for (const text of report.leftovers ?? [])
+      if (text.trim())
+        store.addItem({ goalId: goal.id, taskId: task.id, kind: "leftover", text: text.trim() });
+
   if (report.state === "done" || report.state === "pass" || report.state === "fail")
     for (const item of store.listItems(goal.id))
       if (item.taskId === task.id && item.kind === "question" && item.status === "open")
@@ -331,7 +353,6 @@ export function applyReport(
       wakeManager(store, goal, `the owner changed this in the session's chat: ${report.text}`);
       return "The manager will update the goal. Follow the owner's latest words.";
     case "done": {
-      if (task.status === "done") return "Already recorded.";
       store.updateTask(task.id, {
         status: task.ownerGate ? "gate" : "done",
         summary: report.text,
@@ -414,11 +435,18 @@ const PUBLISHES = /\b(publish|upload|releas|launch|go(es)? live)/i;
 
 /** Whether a goal that passed its check still needs the owner. */
 export const needsOwner = (view: GoalView) =>
+  !view.accepted && asksOwner(view);
+
+const asksOwner = (view: GoalView) =>
   !view.check ||
   view.tasks.some((t) => t.ownerGate && t.status !== "cancelled") ||
   view.items.some((i) => i.kind === "question" && i.status === "open") ||
   [view.title, view.result, ...view.doneWhen.map((c) => c.text), ...view.tasks.map((t) => t.title)]
     .some((line) => PUBLISHES.test(line));
+
+/** Work a goal left behind that nobody has yet, and nobody decided to drop. */
+export const looseEnds = (view: GoalView) =>
+  view.items.filter((i) => i.kind === "leftover" && i.status === "open");
 
 export const openTasks = (view: GoalView) => view.tasks.filter((t) => !FINISHED.has(t.status));
 
@@ -1033,10 +1061,26 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const idle = yield* idleNotice(plan, lacking);
     const stopped = pauseNotices(lacking);
     report({
-      notices: [...(idle ? [idle] : []), ...stopped.notices, ...found.notices],
+      notices: [...(idle ? [idle] : []), ...stopped.notices, ...found.notices, ...looseNotices(views)],
       clear: [...stopped.clear, ...found.clear],
     });
   });
+
+  /** What finished goals left behind. The goal waits until the manager settled each of them. */
+  const looseNotices = (views: readonly GoalView[]) =>
+    views.flatMap((view) => {
+      const open = view.status === "review" ? looseEnds(view) : [];
+      if (open.length === 0) return [];
+      return [
+        {
+          key: `loose:${view.id}:${open.map((i) => i.id).join()}`,
+          also: open.map((i) => `loose:${view.id}:${i.id}`),
+          text: `${view.title} (${view.id}) passed, but these loose ends keep it open. Give each to a task (save_task with its itemId, or answer with itemId and the taskId that has it), or drop it with the reason (answer with itemId and text):\n${open
+            .map((i) => `  - ${i.id}: ${i.text}`)
+            .join("\n")}`,
+        },
+      ];
+    });
 
   /** Sessions that do nothing until they get a device, unless the manager planned or knows it. */
   const pauseNotices = (lacking: readonly GoalTask[]) => {
@@ -1110,8 +1154,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     };
   });
 
-  /** Closes a goal and tidies its temporary sessions off the graph. */
-  const finish = Effect.fnUntraced(function* (goal: Goal, seen: boolean) {
+  /**
+   * Closes a goal and tidies its temporary sessions off the graph. With loose ends it only counts as
+   * accepted, and closes when the last one is settled.
+   */
+  const finish = Effect.fnUntraced(function* (goal: Goal, seen: boolean, drop = false) {
+    if (!drop && looseEnds(store.view(goal)).length > 0)
+      return store.updateGoal(goal.id, { status: "review", accepted: true, seen });
     store.updateGoal(goal.id, { status: "done", finishedAt: runtime.now(), seen });
     const temporary = store
       .listTasks(goal.id)
@@ -1123,8 +1172,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     paused.clear();
     for (const view of store.listGoals({ finished: 0 })) {
       if (view.status === "review" && !needsOwner(view)) {
-        // It passed and nothing in it is the owner's to decide, so nobody is asked or woken.
-        yield* finish(view, false);
+        // It passed and nothing in it is the owner's to decide, so the owner isn't asked.
+        if (!view.accepted || looseEnds(view).length === 0)
+          yield* finish(view, view.accepted && view.seen);
         continue;
       }
       if (view.status === "draft" || view.status === "review") continue;

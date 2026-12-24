@@ -45,6 +45,10 @@ export function taskHardware(task: GoalTask): string | null {
   return [device, task.heavy ? "much memory" : null].filter(Boolean).join(", ") || null;
 }
 
+/** Work a goal left behind that the manager still has to give to someone or drop. */
+export const looseEnds = (goal: Goal) =>
+  goal.items.filter((i) => i.kind === "leftover" && i.status === "open");
+
 export interface OwnerNeed {
   readonly key: string;
   readonly kind: "review" | "gate" | "question" | "session";
@@ -78,7 +82,7 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
     else if (running(task) && task.wait && OWNER_WAITS.has(task.wait))
       needs.push({ key: task.id, kind: "session", text: task.wait, task, item: null });
   }
-  if (goal.status === "review")
+  if (goal.status === "review" && !goal.accepted)
     needs.push({
       key: goal.id,
       kind: "review",
@@ -93,7 +97,10 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
   if (goal.status === "draft") return { tone: "draft", label: "Draft" };
   if (goal.status === "done")
     return { tone: "done", label: goal.seen === false ? "Done, new" : "Done" };
-  if (goal.status === "review") return { tone: "attention", label: "Ready for you" };
+  if (goal.status === "review")
+    return goal.accepted
+      ? { tone: "waiting", label: "Settling loose ends" }
+      : { tone: "attention", label: "Ready for you" };
   if (ownerNeeds(goal).length > 0) return { tone: "attention", label: "Needs you" };
   if (goal.status === "paused") return { tone: "waiting", label: "Paused" };
   const tasks = liveTasks(goal);

@@ -212,6 +212,31 @@ describe("goal actions", () => {
     expect(store.getItem(question.id)!.fixId).toBe(only().tasks[1]!.id);
   });
 
+  it("lets a loose end go only to a task or with a reason", async () => {
+    const goalId = only().id;
+    await act({ action: "save_task", goalId, title: "build", sessionId: "s" });
+    const [build] = only().tasks;
+    const loose = (text: string) =>
+      store.addItem({ goalId, taskId: build!.id, kind: "leftover", text }).id;
+    const [submit, rename, post] = [loose("Submit it"), loose("Rename it"), loose("Post it")];
+    expect(describeGoals(store.listGoals())).toContain(`${submit} loose end: Submit it`);
+    await expect(act({ action: "answer", itemId: submit }, manager)).rejects.toThrow("reason");
+    await expect(act({ action: "remove", goalId }, manager)).rejects.toThrow("loose ends");
+    await act({ action: "save_task", goalId, title: "submit", itemId: submit }, manager);
+    expect(store.getItem(submit)).toMatchObject({
+      status: "closed",
+      answer: `Taken by “submit” (${only().tasks[1]!.id})`,
+    });
+    await act({ action: "answer", itemId: rename, taskId: build!.id }, manager);
+    expect(store.getItem(rename)!.answer).toBe(`Taken by “build” (${build!.id})`);
+    store.updateTask(build!.id, { status: "done" });
+    await expect(
+      act({ action: "answer", itemId: post, taskId: build!.id }, manager),
+    ).rejects.toThrow("finished");
+    await act({ action: "answer", itemId: post, text: "the store does it" }, manager);
+    expect(store.getItem(post)!.answer).toBe("Dropped: the store does it");
+  });
+
   it("shows a manager's question on its board but not as the owner's", async () => {
     const goalId = only().id;
     await act({ action: "save_task", goalId, title: "work", sessionId: "worker" });

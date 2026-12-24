@@ -42,7 +42,7 @@ export interface GoalTask {
 export interface GoalItem {
   readonly id: string;
   readonly taskId: string | null;
-  readonly kind: "question" | "look" | "idea" | "extra" | "finding";
+  readonly kind: "question" | "look" | "idea" | "extra" | "finding" | "leftover";
   readonly text: string;
   readonly files: readonly string[];
   readonly forManager: boolean;
@@ -78,6 +78,8 @@ export interface Goal {
   readonly finishedAt: number | null;
   /** False when it finished by itself and the owner hasn't looked yet. */
   readonly seen?: boolean;
+  /** Nothing in it waits for the owner any more; it closes once its loose ends are settled. */
+  readonly accepted?: boolean;
   readonly tasks: readonly GoalTask[];
   readonly items: readonly GoalItem[];
 }

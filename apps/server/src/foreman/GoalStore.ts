@@ -18,7 +18,7 @@ export type GoalTaskStatus =
   | "cancelled";
 /** auto keeps the conversation for the same goal and clears it for a new one. */
 export type GoalTaskContext = "auto" | "keep" | "compact" | "clear";
-export type GoalItemKind = "question" | "look" | "idea" | "extra" | "finding";
+export type GoalItemKind = "question" | "look" | "idea" | "extra" | "finding" | "leftover";
 
 export interface GoalCriterion {
   readonly text: string;
@@ -54,6 +54,8 @@ export interface Goal {
   readonly finishedAt: number | null;
   /** False when it closed by itself and the owner has not opened it since. */
   readonly seen: boolean;
+  /** Passed and accepted, or nothing in it is the owner's to decide. It closes once no loose end is open. */
+  readonly accepted: boolean;
 }
 
 export interface GoalTask {
@@ -168,6 +170,7 @@ const toGoal = (r: Row): Goal => ({
   updatedAt: Number(r.updated_at),
   finishedAt: r.finished_at === null ? null : Number(r.finished_at),
   seen: r.seen === 1,
+  accepted: r.accepted === 1,
 });
 
 const toTask = (r: Row): GoalTask => ({
@@ -244,6 +247,7 @@ const GOAL_COLUMNS: Record<keyof GoalPatch, readonly [string, (v: never) => unkn
   summary: ["summary", (v) => v],
   finishedAt: ["finished_at", (v) => v],
   seen: ["seen", (v) => (v ? 1 : 0)],
+  accepted: ["accepted", (v) => (v ? 1 : 0)],
 };
 
 const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => unknown]> = {
@@ -334,6 +338,7 @@ export class GoalStore {
     this.addColumn("goal_tasks", "told_json", "TEXT NOT NULL DEFAULT '[]'");
     this.addColumn("goal_tasks", "announced", "TEXT");
     this.addColumn("goals", "seen", "INTEGER NOT NULL DEFAULT 1");
+    this.addColumn("goals", "accepted", "INTEGER NOT NULL DEFAULT 0");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
       if (this.columns("goal_tasks").includes("device"))
@@ -462,9 +467,14 @@ export class GoalStore {
     return this.getTask(taskId)!;
   }
 
-  /** A goal that is not running holds no devices. */
+  /** A goal that is not running holds no devices, and one that runs again needs a new OK. */
   updateGoal(goalId: string, patch: GoalPatch): void {
-    this.patch("goals", goalId, patch, GOAL_COLUMNS);
+    this.patch(
+      "goals",
+      goalId,
+      patch.status === "active" ? { accepted: false, ...patch } : patch,
+      GOAL_COLUMNS,
+    );
     if (patch.status !== undefined && patch.status !== "active")
       this.db
         .prepare("UPDATE goal_tasks SET has_json = '[]', told_json = '[]' WHERE goal_id = ?")

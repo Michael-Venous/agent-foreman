@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { goalNow, goalOfSession, goalSections, goalStatus, ownerNeeds, taskHardware } from "./goalStatus";
+import {
+  goalNow,
+  goalOfSession,
+  goalSections,
+  goalStatus,
+  looseEnds,
+  ownerNeeds,
+  taskHardware,
+} from "./goalStatus";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
 
 const goal = (patch: Partial<Goal> = {}): Goal => ({
@@ -83,6 +91,14 @@ describe("goal status", () => {
       goal({ id: "c", tasks: [task()] }),
     ]);
     expect(sections.map((s) => s.name)).toEqual(["Needs you", "In progress", "Drafts"]);
+  });
+
+  it("asks nothing of the owner while only the manager has loose ends to settle", () => {
+    const loose = goal({ status: "review", accepted: true, items: [item({ kind: "leftover" })] });
+    expect(looseEnds(loose)).toHaveLength(1);
+    expect(ownerNeeds(loose)).toEqual([]);
+    expect(goalStatus(loose)).toEqual({ tone: "waiting", label: "Settling loose ends" });
+    expect(goalSections([loose]).map((s) => s.name)).toEqual(["In progress"]);
   });
 
   it("shows a goal that closed by itself as new, without asking for anything", () => {

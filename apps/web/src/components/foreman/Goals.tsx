@@ -39,6 +39,7 @@ import {
   goalSections,
   goalStatus,
   liveTasks,
+  looseEnds,
   ownerNeeds,
   taskHardware,
   type GoalTone,
@@ -539,6 +540,8 @@ function Extras({ goal }: { goal: Goal }) {
   const open = (kind: GoalItem["kind"]) =>
     goal.items.filter((i) => i.kind === kind && i.status === "open");
   const extras = open("extra");
+  const loose = looseEnds(goal);
+  const settled = goal.items.filter((i) => i.kind === "leftover" && i.status === "closed");
   const offers = [...open("look"), ...open("idea")];
   return (
     <>
@@ -589,6 +592,20 @@ function Extras({ goal }: { goal: Goal }) {
         </div>
       ))}
       <Failure text={error} />
+      {loose.length + settled.length > 0 ? (
+        <Field label="Loose ends">
+          <ul className="list-disc space-y-0.5 pl-4 text-xs">
+            {[...loose, ...settled].map((item) => (
+              <li key={item.id}>
+                {plain(item.text)}
+                <span className="block text-muted-foreground">
+                  {item.status === "open" ? "The manager finds an owner for it" : item.answer}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Field>
+      ) : null}
       {extras.length > 0 ? (
         <Field label="Also improved">
           <ul className="list-disc space-y-0.5 pl-4 text-xs">
