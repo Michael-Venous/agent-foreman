@@ -65,7 +65,7 @@ export function commandsOf(processes) {
 function processes() {
   const found = [];
   for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
-    try {
+    if (pid !== String(process.pid)) try {
       const group = fs.readFileSync(`/proc/${pid}/cgroup`, "utf8");
       if (!group.includes("app-t3code-agents")) continue;
       const parent = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1).split(" ")[1];
