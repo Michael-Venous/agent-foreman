@@ -4,7 +4,26 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export type NodeAnnotationColor = "slate" | "blue" | "violet" | "green" | "amber";
+import type {
+  NodeAnnotation,
+  NodeAnnotationColor,
+  NodeJunction,
+  NodeVisualState,
+} from "@t3tools/shared/nodeFrames";
+import {
+  mergeEdit,
+  placeNode,
+  type PlaceHints,
+  removeFromFrames,
+} from "./NodePlacement.ts";
+
+const ANNOTATION_COLORS: readonly NodeAnnotationColor[] = [
+  "slate",
+  "blue",
+  "violet",
+  "green",
+  "amber",
+];
 
 export type NodeEdgeReportMode = "on_assignment" | "always" | "off";
 
@@ -76,28 +95,6 @@ export interface NodeEdge {
   readonly reportMode: NodeEdgeReportMode;
   readonly createdAt: number;
   readonly createdBy: string;
-}
-
-export interface NodeJunction {
-  readonly id: string;
-  readonly x: number;
-  readonly y: number;
-  readonly owner: string | null;
-  readonly label?: string | undefined;
-  readonly rotation?: 0 | 90 | 180 | 270 | undefined;
-  readonly targets?: readonly string[] | undefined;
-}
-
-export interface NodeAnnotation {
-  readonly id: string;
-  readonly kind: "frame" | "text";
-  readonly text: string;
-  readonly color: NodeAnnotationColor;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly members?: readonly string[] | undefined;
 }
 
 export interface NodeLegacyMeta {
@@ -1312,28 +1309,68 @@ export class T3NodeGraphStore {
     };
   }
 
+  /** Runs several writes as one. */
+  private atomic(write: () => void): void {
+    this.db.exec("BEGIN");
+    try {
+      write();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private placedGraph(workspaceId: string): NodeVisualState {
+    const { nodes, annotations, junctions } = this.getSnapshot(workspaceId);
+    const positions = Object.fromEntries(
+      nodes.flatMap(({ nodeId, x, y }) => (x === null || y === null ? [] : [[nodeId, { x, y }]])),
+    );
+    return { positions, annotations, junctions };
+  }
+
+  private writeFrames(
+    workspaceId: string,
+    before: readonly NodeAnnotation[],
+    after: readonly NodeAnnotation[],
+  ): void {
+    const old = new Map(before.map((a) => [a.id, JSON.stringify(a)]));
+    for (const a of after)
+      if (old.get(a.id) !== JSON.stringify(a)) this.writeAnnotation(workspaceId, a);
+  }
+
+  /**
+   * Adds a session. Without a position it goes where it belongs: every way to create a session
+   * ends here, and a node that has a place keeps it.
+   */
   public addNode(
     nodeId: string,
-    options?: {
+    options?: PlaceHints & {
       readonly workspaceId?: string | null;
       readonly x?: number | null;
       readonly y?: number | null;
     },
   ): NodeGraphSnapshot {
     const workspaceId = this.resolveWorkspaceId(options?.workspaceId);
-    const now = Date.now();
-    const x = typeof options?.x === "number" && Number.isFinite(options.x) ? options.x : null;
-    const y = typeof options?.y === "number" && Number.isFinite(options.y) ? options.y : null;
-    this.db
-      .prepare(
-        `INSERT INTO node_members (workspace_id, node_id, x, y, added_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id, node_id) DO UPDATE SET
-           x = COALESCE(excluded.x, node_members.x),
-           y = COALESCE(excluded.y, node_members.y)`,
-      )
-      .run(workspaceId, nodeId, x, y, now);
-    this.touchWorkspace(workspaceId, now);
+    this.atomic(() => {
+      const graph = this.placedGraph(workspaceId);
+      const [x, y] = [options?.x, options?.y];
+      const given = Number.isFinite(x) && Number.isFinite(y) ? { x: x!, y: y! } : null;
+      const place =
+        given || graph.positions[nodeId] ? null : placeNode(graph, nodeId, options);
+      const at = given ?? place?.at ?? null;
+      this.db
+        .prepare(
+          `INSERT INTO node_members (workspace_id, node_id, x, y, added_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(workspace_id, node_id) DO UPDATE SET
+             x = COALESCE(excluded.x, node_members.x),
+             y = COALESCE(excluded.y, node_members.y)`,
+        )
+        .run(workspaceId, nodeId, at?.x ?? null, at?.y ?? null, Date.now());
+      if (place) this.writeFrames(workspaceId, graph.annotations, place.annotations);
+      this.touchWorkspace(workspaceId);
+    });
     return this.getSnapshot(workspaceId);
   }
 
@@ -1355,6 +1392,8 @@ export class T3NodeGraphStore {
       removeRoute.run(ws, id);
       this.cancelActiveAssignmentsForChild(id, "Node removed from graph", ws);
     }
+    const graph = this.placedGraph(ws);
+    this.writeFrames(ws, graph.annotations, removeFromFrames(graph, nodeIds));
     this.touchWorkspace(ws);
     return this.getSnapshot(ws);
   }
@@ -1417,16 +1456,8 @@ export class T3NodeGraphStore {
     }
 
     const now = Date.now();
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO node_members (workspace_id, node_id, x, y, added_at) VALUES (?, ?, NULL, NULL, ?)`,
-      )
-      .run(ws, owner, now);
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO node_members (workspace_id, node_id, x, y, added_at) VALUES (?, ?, NULL, NULL, ?)`,
-      )
-      .run(ws, child, now);
+    this.addNode(owner, { workspaceId: ws, near: [child] });
+    this.addNode(child, { workspaceId: ws, near: [owner] });
     const reportMode = normalizeReportMode(options?.reportMode);
     this.db
       .prepare(
@@ -1477,22 +1508,19 @@ export class T3NodeGraphStore {
     return this.getSnapshot(ws);
   }
 
-  public upsertJunction(junction: NodeJunction, workspaceId?: string | null): NodeGraphSnapshot {
-    const ws = this.resolveWorkspaceId(workspaceId);
-    const id = junction.id?.trim() || randomUUID();
+  private writeJunction(ws: string, j: NodeJunction): void {
     const clean: NodeJunction = {
-      id,
-      x: Number.isFinite(junction.x) ? junction.x : 0,
-      y: Number.isFinite(junction.y) ? junction.y : 0,
-      owner: junction.owner ?? null,
-      ...(junction.label ? { label: junction.label.slice(0, 120) } : {}),
-      ...(junction.rotation === 0 ||
-      junction.rotation === 90 ||
-      junction.rotation === 180 ||
-      junction.rotation === 270
-        ? { rotation: junction.rotation }
+      id: j.id,
+      x: Number.isFinite(j.x) ? Math.round(j.x) : 0,
+      y: Number.isFinite(j.y) ? Math.round(j.y) : 0,
+      owner: typeof j.owner === "string" && j.owner.trim() ? j.owner.trim() : null,
+      ...(typeof j.label === "string" ? { label: j.label.slice(0, 120) } : {}),
+      ...(j.rotation === 0 || j.rotation === 90 || j.rotation === 180 || j.rotation === 270
+        ? { rotation: j.rotation }
         : {}),
-      ...(Array.isArray(junction.targets) ? { targets: junction.targets } : {}),
+      ...(Array.isArray(j.targets)
+        ? { targets: j.targets.filter((t): t is string => typeof t === "string") }
+        : {}),
     };
     this.db
       .prepare(
@@ -1500,7 +1528,12 @@ export class T3NodeGraphStore {
          VALUES (?, ?, ?)
          ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
       )
-      .run(ws, id, JSON.stringify(clean));
+      .run(ws, j.id, JSON.stringify(clean));
+  }
+
+  public upsertJunction(junction: NodeJunction, workspaceId?: string | null): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    this.writeJunction(ws, { ...junction, id: junction.id?.trim() || randomUUID() });
     this.touchWorkspace(ws);
     return this.getSnapshot(ws);
   }
@@ -1515,30 +1548,20 @@ export class T3NodeGraphStore {
     return this.getSnapshot(ws);
   }
 
-  public upsertAnnotation(
-    annotation: NodeAnnotation,
-    workspaceId?: string | null,
-  ): NodeGraphSnapshot {
-    const ws = this.resolveWorkspaceId(workspaceId);
-    const id = annotation.id?.trim() || randomUUID();
-    const validColor: NodeAnnotationColor =
-      annotation.color === "blue" ||
-      annotation.color === "violet" ||
-      annotation.color === "green" ||
-      annotation.color === "amber"
-        ? annotation.color
-        : "slate";
+  private writeAnnotation(ws: string, a: NodeAnnotation): void {
+    const size = (value: number, least: number, usual: number) =>
+      Math.max(least, Math.min(8000, Number.isFinite(value) ? Math.round(value) : usual));
     const clean: NodeAnnotation = {
-      id,
-      kind: annotation.kind === "frame" ? "frame" : "text",
-      text: String(annotation.text ?? "").slice(0, 10_000),
-      color: validColor,
-      x: Number.isFinite(annotation.x) ? annotation.x : 0,
-      y: Number.isFinite(annotation.y) ? annotation.y : 0,
-      width: Math.max(140, Math.min(8000, Number.isFinite(annotation.width) ? annotation.width : 280)),
-      height: Math.max(80, Math.min(8000, Number.isFinite(annotation.height) ? annotation.height : 180)),
-      ...(annotation.kind === "frame" && Array.isArray(annotation.members)
-        ? { members: [...new Set(annotation.members)] }
+      id: a.id,
+      kind: a.kind === "frame" ? "frame" : "text",
+      text: String(a.text ?? "").slice(0, 10_000),
+      color: ANNOTATION_COLORS.includes(a.color) ? a.color : "slate",
+      x: Number.isFinite(a.x) ? Math.round(a.x) : 0,
+      y: Number.isFinite(a.y) ? Math.round(a.y) : 0,
+      width: size(a.width, 140, 280),
+      height: size(a.height, 80, 180),
+      ...(a.kind === "frame" && Array.isArray(a.members)
+        ? { members: [...new Set(a.members)] }
         : {}),
     };
     this.db
@@ -1547,7 +1570,15 @@ export class T3NodeGraphStore {
          VALUES (?, ?, ?)
          ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
       )
-      .run(ws, id, JSON.stringify(clean));
+      .run(ws, a.id, JSON.stringify(clean));
+  }
+
+  public upsertAnnotation(
+    annotation: NodeAnnotation,
+    workspaceId?: string | null,
+  ): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    this.writeAnnotation(ws, { ...annotation, id: annotation.id?.trim() || randomUUID() });
     this.touchWorkspace(ws);
     return this.getSnapshot(ws);
   }
@@ -1560,108 +1591,41 @@ export class T3NodeGraphStore {
   }
 
   /**
-   * Atomically persists node positions, full annotation list (frames + notes + memberships),
-   * and optional junction position updates in a single SQLite transaction.
+   * Saves an edit of the page: moved nodes, the whole list of frames and notes, and junctions.
+   * `base` is the graph the page showed when the edit began, so that only the edit's own changes
+   * are made. A page from before an update sends none, and its lists replace what is here.
    */
   public applyVisualEdit(
-    input: {
-      readonly positions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
-      readonly annotations?: readonly NodeAnnotation[];
-      readonly junctions?: readonly NodeJunction[];
-    },
+    input: Partial<NodeVisualState> & { readonly base?: NodeVisualState },
     workspaceId?: string | null,
   ): NodeGraphSnapshot {
     const ws = this.resolveWorkspaceId(workspaceId);
-    const now = Date.now();
-    this.db.exec("BEGIN");
-    try {
-      if (input.positions) {
-        const updatePos = this.db.prepare(
-          "UPDATE node_members SET x = ?, y = ? WHERE workspace_id = ? AND node_id = ?",
+    this.atomic(() => {
+      let edit: Partial<NodeVisualState> = input;
+      if (input.base) {
+        const here = new Set(this.getSnapshot(ws).nodes.map((n) => n.nodeId));
+        const positions = Object.fromEntries(
+          Object.entries(input.positions ?? {}).filter(([id]) => here.has(id)),
         );
-        for (const [nodeId, point] of Object.entries(input.positions)) {
-          if (
-            !point ||
-            typeof point.x !== "number" ||
-            typeof point.y !== "number" ||
-            !Number.isFinite(point.x) ||
-            !Number.isFinite(point.y)
-          ) {
-            continue;
-          }
-          updatePos.run(Math.round(point.x), Math.round(point.y), ws, nodeId);
-        }
+        edit = mergeEdit(this.placedGraph(ws), input.base, { ...input, positions });
       }
-
-      if (Array.isArray(input.annotations)) {
+      const move = this.db.prepare(
+        "UPDATE node_members SET x = ?, y = ? WHERE workspace_id = ? AND node_id = ?",
+      );
+      for (const [nodeId, point] of Object.entries(edit.positions ?? {}))
+        if (point && Number.isFinite(point.x) && Number.isFinite(point.y))
+          move.run(Math.round(point.x), Math.round(point.y), ws, nodeId);
+      if (edit.annotations) {
         this.db.prepare("DELETE FROM node_annotations WHERE workspace_id = ?").run(ws);
-        const insertAnn = this.db.prepare(
-          "INSERT INTO node_annotations (workspace_id, id, data_json) VALUES (?, ?, ?)",
-        );
-        for (const annotation of input.annotations) {
-          const id = annotation.id?.trim() || randomUUID();
-          const validColor: NodeAnnotationColor =
-            annotation.color === "blue" ||
-            annotation.color === "violet" ||
-            annotation.color === "green" ||
-            annotation.color === "amber"
-              ? annotation.color
-              : "slate";
-          const clean: NodeAnnotation = {
-            id,
-            kind: annotation.kind === "frame" ? "frame" : "text",
-            text: String(annotation.text ?? "").slice(0, 10_000),
-            color: validColor,
-            x: Number.isFinite(annotation.x) ? Math.round(annotation.x) : 0,
-            y: Number.isFinite(annotation.y) ? Math.round(annotation.y) : 0,
-            width: Math.max(
-              140,
-              Math.min(8000, Number.isFinite(annotation.width) ? Math.round(annotation.width) : 280),
-            ),
-            height: Math.max(
-              80,
-              Math.min(8000, Number.isFinite(annotation.height) ? Math.round(annotation.height) : 180),
-            ),
-            ...(annotation.kind === "frame" && Array.isArray(annotation.members)
-              ? { members: [...new Set(annotation.members)] }
-              : {}),
-          };
-          insertAnn.run(ws, id, JSON.stringify(clean));
-        }
+        for (const a of edit.annotations)
+          this.writeAnnotation(ws, { ...a, id: a.id?.trim() || randomUUID() });
       }
-
-      if (Array.isArray(input.junctions)) {
-        const upsertJunction = this.db.prepare(
-          `INSERT INTO node_junctions (workspace_id, id, data_json)
-           VALUES (?, ?, ?)
-           ON CONFLICT(workspace_id, id) DO UPDATE SET data_json = excluded.data_json`,
-        );
-        for (const j of input.junctions) {
-          if (!j || typeof j.id !== "string" || !j.id.trim()) continue;
-          const clean: NodeJunction = {
-            id: j.id.trim(),
-            x: Number.isFinite(j.x) ? Math.round(j.x) : 0,
-            y: Number.isFinite(j.y) ? Math.round(j.y) : 0,
-            owner: typeof j.owner === "string" && j.owner.trim() ? j.owner.trim() : null,
-            ...(typeof j.label === "string" ? { label: j.label.slice(0, 120) } : {}),
-            ...(j.rotation === 0 || j.rotation === 90 || j.rotation === 180 || j.rotation === 270
-              ? { rotation: j.rotation }
-              : {}),
-            ...(Array.isArray(j.targets)
-              ? { targets: j.targets.filter((t): t is string => typeof t === "string") }
-              : {}),
-          };
-          upsertJunction.run(ws, clean.id, JSON.stringify(clean));
-        }
-      }
-
-      this.touchWorkspace(ws, now);
-      this.db.exec("COMMIT");
-      return this.getSnapshot(ws);
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+      for (const j of edit.junctions ?? [])
+        if (typeof j?.id === "string" && j.id.trim())
+          this.writeJunction(ws, { ...j, id: j.id.trim() });
+      this.touchWorkspace(ws);
+    });
+    return this.getSnapshot(ws);
   }
 
   public createWorkspace(name: string, cloneFromWorkspaceId?: string | null): NodeGraphSnapshot {

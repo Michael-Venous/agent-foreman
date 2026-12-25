@@ -83,15 +83,16 @@ import {
   placeSelectionInFrames,
   translateFrame,
   type GraphPoint,
-} from "./nodeFrames";
+  type NodeAnnotation,
+  type NodeAnnotationColor,
+  type NodeJunction,
+  type NodeVisualState,
+} from "@t3tools/shared/nodeFrames";
 import { resolveTouchDoubleTap, type TouchTapRecord } from "./touchDoubleTap";
 import {
   nodeGraphApi,
-  type NodeAnnotation,
-  type NodeAnnotationColor,
   type NodeEdge,
   type NodeGraphSnapshot,
-  type NodeJunction,
   type NodeLegacyMeta,
   type OffGraphArchivePreviewResponse,
   type OffGraphArchiveScope,
@@ -329,16 +330,11 @@ interface SelectionRect {
   readonly height: number;
 }
 
-interface VisualSnapshot {
-  readonly positions: Record<string, GraphPoint>;
-  readonly annotations: readonly NodeAnnotation[];
-  readonly junctions: readonly NodeJunction[];
-}
-
 type UndoEntry =
   | {
       readonly kind: "visual";
-      readonly snapshot: VisualSnapshot;
+      readonly before: NodeVisualState;
+      readonly after: NodeVisualState;
     }
   | {
       readonly kind: "remove-nodes";
@@ -349,8 +345,8 @@ type UndoEntry =
         readonly y: number | null;
       }>;
       readonly edges: ReadonlyArray<{ readonly owner: string; readonly child: string }>;
-      readonly beforeVisual: VisualSnapshot;
-      readonly afterVisual: VisualSnapshot;
+      readonly beforeVisual: NodeVisualState;
+      readonly afterVisual: NodeVisualState;
     };
 
 interface LinkPreview {
@@ -626,6 +622,8 @@ export function NodeGraphPage() {
   const [toolbarSize, setToolbarSize] = useState({ width: 180, height: 40 });
   const pointersRef = useRef(new Map<number, GraphPoint>());
   const gestureRef = useRef<Gesture | null>(null);
+  /** The graph as it was when the gesture began. Sessions may arrive before it ends. */
+  const gestureBeforeRef = useRef<NodeVisualState | null>(null);
   const touchHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelTouchHold = useCallback(() => {
     if (touchHoldTimerRef.current !== null) {
@@ -921,7 +919,7 @@ export function NodeGraphPage() {
     };
   }, []);
 
-  const captureVisualSnapshot = useCallback((): VisualSnapshot => {
+  const captureVisualSnapshot = useCallback((): NodeVisualState => {
     return {
       positions: { ...positionsRef.current },
       annotations: snapshot?.annotations ?? [],
@@ -935,24 +933,28 @@ export function NodeGraphPage() {
   }, []);
 
   const pushUndo = useCallback(
-    (before: VisualSnapshot) => {
-      pushUndoEntry({ kind: "visual", snapshot: before });
+    (before: NodeVisualState, after: NodeVisualState) => {
+      pushUndoEntry({ kind: "visual", before, after });
     },
     [pushUndoEntry],
   );
 
   const commitVisual = useCallback(
     async (
-      before: VisualSnapshot,
+      before: NodeVisualState,
       after: {
         readonly positions?: Readonly<Record<string, GraphPoint>>;
         readonly annotations?: readonly NodeAnnotation[];
         readonly junctions?: readonly NodeJunction[];
       },
     ) => {
-      pushUndo(before);
+      pushUndo(before, {
+        positions: { ...before.positions, ...after.positions },
+        annotations: after.annotations ?? before.annotations,
+        junctions: after.junctions ?? before.junctions,
+      });
       try {
-        const next = await nodeGraphApi.applyVisualEdit(after, selectedWorkspaceId);
+        const next = await nodeGraphApi.applyVisualEdit(before, after, selectedWorkspaceId);
         setSnapshot(next);
         setError(null);
         return next;
@@ -1031,7 +1033,11 @@ export function NodeGraphPage() {
           textIds.length > 0 ||
           JSON.stringify(fittedAnnotations) !== JSON.stringify(beforeVisual.annotations);
         if (annotationsChanged) {
-          latest = await nodeGraphApi.applyVisualEdit({ annotations: fittedAnnotations }, wsId);
+          latest = await nodeGraphApi.applyVisualEdit(
+            beforeVisual,
+            { annotations: fittedAnnotations },
+            wsId,
+          );
         }
         if (latest) {
           setSnapshot(latest);
@@ -1040,7 +1046,7 @@ export function NodeGraphPage() {
           setJunctionDrafts({});
           setError(null);
         }
-        const afterVisual: VisualSnapshot = {
+        const afterVisual: NodeVisualState = {
           positions: nextPositions,
           annotations: fittedAnnotations,
           junctions: nextJunctions,
@@ -1055,7 +1061,7 @@ export function NodeGraphPage() {
             afterVisual,
           });
         } else {
-          pushUndo(beforeVisual);
+          pushUndo(beforeVisual, afterVisual);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -1071,10 +1077,9 @@ export function NodeGraphPage() {
     setUndoStack(prev.slice(0, -1));
 
     if (entry.kind === "visual") {
-      const current = captureVisualSnapshot();
-      setRedoStack((r) => [...r.slice(-29), { kind: "visual", snapshot: current }]);
+      setRedoStack((r) => [...r.slice(-29), entry]);
       void nodeGraphApi
-        .applyVisualEdit(entry.snapshot, selectedWorkspaceId)
+        .applyVisualEdit(entry.after, entry.before, selectedWorkspaceId)
         .then((next) => {
           setSnapshot(next);
           setPositionOverrides({});
@@ -1105,7 +1110,7 @@ export function NodeGraphPage() {
             // Skip edge if peer node is no longer present.
           }
         }
-        latest = await nodeGraphApi.applyVisualEdit(entry.beforeVisual, wsId);
+        latest = await nodeGraphApi.applyVisualEdit(entry.afterVisual, entry.beforeVisual, wsId);
         if (latest) {
           setSnapshot(latest);
           setPositionOverrides({});
@@ -1117,7 +1122,7 @@ export function NodeGraphPage() {
         setError(err instanceof Error ? err.message : String(err));
       }
     })();
-  }, [captureVisualSnapshot, selectedWorkspaceId]);
+  }, [selectedWorkspaceId]);
 
   const handleRedo = useCallback(() => {
     const prev = redoStackRef.current;
@@ -1126,10 +1131,9 @@ export function NodeGraphPage() {
     setRedoStack(prev.slice(0, -1));
 
     if (entry.kind === "visual") {
-      const current = captureVisualSnapshot();
-      setUndoStack((u) => [...u.slice(-29), { kind: "visual", snapshot: current }]);
+      setUndoStack((u) => [...u.slice(-29), entry]);
       void nodeGraphApi
-        .applyVisualEdit(entry.snapshot, selectedWorkspaceId)
+        .applyVisualEdit(entry.before, entry.after, selectedWorkspaceId)
         .then((next) => {
           setSnapshot(next);
           setPositionOverrides({});
@@ -1146,7 +1150,7 @@ export function NodeGraphPage() {
         const wsId = entry.workspaceId ?? selectedWorkspaceId;
         const ids = entry.nodes.map((n) => n.nodeId);
         let latest = await nodeGraphApi.removeNodes(ids, wsId);
-        latest = await nodeGraphApi.applyVisualEdit(entry.afterVisual, wsId);
+        latest = await nodeGraphApi.applyVisualEdit(entry.beforeVisual, entry.afterVisual, wsId);
         setSnapshot(latest);
         setPositionOverrides({});
         setAnnotationDrafts({});
@@ -1156,7 +1160,7 @@ export function NodeGraphPage() {
         setError(err instanceof Error ? err.message : String(err));
       }
     })();
-  }, [captureVisualSnapshot, selectedWorkspaceId]);
+  }, [selectedWorkspaceId]);
 
   // Fit all content into viewport
   const fitView = useCallback(() => {
@@ -1637,6 +1641,7 @@ export function NodeGraphPage() {
     }
     if (event.button !== 0 && event.button !== 1) return;
 
+    gestureBeforeRef.current = captureVisualSnapshot();
     const hadOpenOverlay = Boolean(contextMenu || canvasAddMenu || gridMenuOpen);
     setContextMenu(null);
     setCanvasAddMenu(null);
@@ -2355,7 +2360,7 @@ export function NodeGraphPage() {
         setAnnotationDrafts({});
       };
       if (g.moved && !cancelled) {
-        const before = captureVisualSnapshot();
+        const before = gestureBeforeRef.current!;
         const nextJunctions = g.junctions.map((j) =>
           j.id === g.id ? { ...j, x: g.last.x, y: g.last.y } : j,
         );
@@ -2388,7 +2393,7 @@ export function NodeGraphPage() {
         );
       };
       if (g.moved && !cancelled) {
-        const before = captureVisualSnapshot();
+        const before = gestureBeforeRef.current!;
         try {
           if (g.origin.kind === "frame" && !g.resize) {
             const visual = translateFrame(
@@ -2447,7 +2452,7 @@ export function NodeGraphPage() {
         const moved: Record<string, GraphPoint> = Object.fromEntries(
           Object.entries(g.origins).map(([id, p]) => [id, { x: p.x + deltaX, y: p.y + deltaY }]),
         );
-        const before = captureVisualSnapshot();
+        const before = gestureBeforeRef.current!;
         try {
           const visual = buildMovedSelection(g, moved);
           void commitVisual(before, {
@@ -2753,9 +2758,17 @@ export function NodeGraphPage() {
 
   const handleAutoLayout = async () => {
     const before = captureVisualSnapshot();
-    pushUndo(before);
     try {
       const next = await nodeGraphApi.autoLayout(selectedWorkspaceId);
+      pushUndo(before, {
+        positions: Object.fromEntries(
+          next.nodes.flatMap(({ nodeId, x, y }) =>
+            x === null || y === null ? [] : [[nodeId, { x, y }]],
+          ),
+        ),
+        annotations: next.annotations,
+        junctions: next.junctions,
+      });
       setSnapshot(next);
       setPositionOverrides({});
       window.setTimeout(() => fitView(), 50);
@@ -2823,6 +2836,7 @@ export function NodeGraphPage() {
         );
         if (JSON.stringify(fitted) !== JSON.stringify(next.annotations)) {
           next = await nodeGraphApi.applyVisualEdit(
+            { positions: nextPositions, annotations: next.annotations, junctions: next.junctions },
             { annotations: fitted },
             selectedWorkspaceId,
           );
@@ -3507,6 +3521,11 @@ export function NodeGraphPage() {
             const goalForNode = work?.goal ?? null;
             // A running turn or a frozen session says more than its paused task.
             const resting = Boolean(work?.task.pause) && !status.pingClass && !isFrozen;
+            // A quiet session says what its task waits for.
+            const waits =
+              !resting && (status.kind === "idle" || status.kind === "saved")
+                ? (work?.task.wait ?? null)
+                : null;
 
             return (
               <div
@@ -3565,16 +3584,22 @@ export function NodeGraphPage() {
                 </button> : null}
 
                 {/* Primary Chat Title (large, up to 2 lines, fills upper body cleanly) */}
-                <div className="flex min-h-0 flex-1 items-center">
+                <div className="flex min-h-0 flex-1 flex-col justify-center gap-1">
                   <span
                     className={cn(
-                      "line-clamp-2 w-full text-[15px] font-semibold leading-[1.2] tracking-[-0.01em]",
+                      waits ? "line-clamp-1" : "line-clamp-2",
+                      "w-full text-[15px] font-semibold leading-[1.2] tracking-[-0.01em]",
                       status.kind === "frozen" ? "text-slate-300" : "text-slate-100",
                     )}
                     title={title}
                   >
                     {title}
                   </span>
+                  {waits ? (
+                    <span className="truncate text-[11px] leading-none text-slate-300" title={waits}>
+                      {waits}
+                    </span>
+                  ) : null}
                 </div>
 
                 {/* Simplified Footer: Status dot/icon + label + recency | Provider pill */}
@@ -3607,7 +3632,7 @@ export function NodeGraphPage() {
                       </span>
                     )}
                     <span className={cn("truncate font-medium", status.textClass)}>
-                      {resting ? "Paused" : status.label}
+                      {resting ? "Paused" : waits ? "Waiting" : status.label}
                     </span>
                     {/* The pause button needs the room, and the state matters more. */}
                     {recency && !work ? (
@@ -3620,7 +3645,10 @@ export function NodeGraphPage() {
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {work ? <TaskPause goal={work.goal} task={work.task} onCard /> : null}
+                    {/* On waiting work its symbol would look like the state. The goal has the button. */}
+                    {work && (work.task.pause || work.task.status !== "waiting") ? (
+                      <TaskPause goal={work.goal} task={work.task} onCard />
+                    ) : null}
                     {goalForNode ? (
                       <button
                         type="button"

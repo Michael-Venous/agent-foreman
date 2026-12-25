@@ -2,8 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { goalsBefore, goalSessions, layoutGoals, spread, type GoalMapInput } from "./goalMap";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
-import { NODE_INSET } from "./nodeFrames";
-import type { NodeAnnotation } from "./nodeGraphApi";
+import { NODE_INSET, type NodeAnnotation } from "@t3tools/shared/nodeFrames";
 
 const task = (threadId: string | null, patch: Partial<GoalTask> = {}): GoalTask => ({
   id: `t-${threadId}`,

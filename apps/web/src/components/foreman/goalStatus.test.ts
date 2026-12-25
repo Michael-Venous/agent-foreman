@@ -151,10 +151,15 @@ describe("goal status", () => {
     expect([at(null), at(100)]).toEqual(["Working", "Needs you"]);
   });
 
-  it("names a session's goal only while it works on it", () => {
+  it("names a session's goal while it works on it or waits to start", () => {
     expect(taskOfSession([goal({ tasks: [task()] })], "s")?.goal.id).toBe("g");
     expect(taskOfSession([goal({ tasks: [task({ status: "done" })] })], "s")).toBeNull();
-    expect(taskOfSession([goal({ tasks: [task({ status: "waiting" })] })], "s")).toBeNull();
+    const waiting = [task({ status: "waiting", wait: "Waiting for “Film”" })];
+    expect(taskOfSession([goal({ status: "draft", tasks: waiting })], "s")).toBeNull();
+    expect(taskOfSession([goal({ tasks: waiting }), goal({ tasks: [task()] })], "s")?.task).toEqual(
+      task(),
+    );
+    expect(taskOfSession([goal({ tasks: waiting })], "s")?.task.wait).toBe("Waiting for “Film”");
   });
 });
 

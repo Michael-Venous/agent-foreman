@@ -18754,7 +18754,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             event.payload.lineage.relationshipToParent !== "side_chat" &&
             event.payload.lineage.workflowStep !== true
           ) {
-            graphStore.addNode(event.payload.id);
+            const first = command.type === "thread.create" ? command.initialMessage : undefined;
+            const helps = event.payload.lineage.parentThreadId ?? first?.senderThreadId;
+            graphStore.addNode(event.payload.id, {
+              near: helps ? [helps] : [],
+              // The owner's own schedules aren't the manager's reviews.
+              ...(first?.scheduledTaskId && command.createdBy === "agent"
+                ? { scheduled: event.payload.title }
+                : {}),
+            });
           }
         }
       }

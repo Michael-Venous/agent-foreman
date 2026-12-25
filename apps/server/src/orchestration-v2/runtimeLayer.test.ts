@@ -10784,10 +10784,58 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
 
         const snapshot = store.getSnapshot();
-        assert.isTrue(
-          snapshot.nodes.some((node) => node.nodeId === threadId),
-          "newly created top-level session should be added to the node graph",
-        );
+        const placed = snapshot.nodes.find((node) => node.nodeId === threadId);
+        assert.isNumber(placed?.x, "a new top-level session has a place on the node graph");
+
+        // Sessions it creates join it in its frame, which grows for them.
+        store.applyVisualEdit({
+          annotations: ["Work", "Reviews"].map((text, i) => ({
+            id: text,
+            kind: "frame" as const,
+            text,
+            color: "blue" as const,
+            x: i * 2000 - 12,
+            y: -28,
+            width: 224,
+            height: 120,
+            members: i === 0 ? [threadId] : [],
+          })),
+        });
+        const create = (name: string, message: object, title = name) =>
+          orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`autograph-${name}`),
+            threadId: ThreadId.make(name),
+            projectId,
+            title,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: "/tmp/runtime-layer-autograph",
+            initialMessage: {
+              messageId: MessageId.make(`autograph-${name}-message`),
+              text: "Go",
+              attachments: [],
+              workspaceStrategy: { type: "root" as const },
+              ...message,
+            },
+          });
+        yield* create("launched", { senderThreadId: threadId });
+        yield* create("weekly", { scheduledTaskId: ScheduledTaskId.make("weekly") });
+        yield* create("named", { scheduledTaskId: ScheduledTaskId.make("named") }, "Check Work");
+        // The board places its sessions before it creates them, and that place stays.
+        const board = ThreadId.make("board");
+        const before = store.addNode(board, { near: [threadId] }).nodes;
+        yield* create(board, {});
+        const after = store.getSnapshot();
+        const members = (id: string) => after.annotations.find((a) => a.id === id)?.members;
+        assert.deepEqual(members("Work"), [threadId, "launched", "named", board]);
+        assert.deepEqual(members("Reviews"), ["weekly"]);
+        assert.deepEqual(after.nodes, before);
+        assert.isTrue(after.nodes.every((node) => node.x !== null && node.y !== null));
       } finally {
         rmSync(stateDir, { recursive: true, force: true });
       }

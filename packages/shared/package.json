@@ -188,6 +188,10 @@
       "types": "./src/terminalOutput.ts",
       "import": "./src/terminalOutput.ts"
     },
+    "./nodeFrames": {
+      "types": "./src/nodeFrames.ts",
+      "import": "./src/nodeFrames.ts"
+    },
     "./notebookOutput": {
       "types": "./src/notebookOutput.ts",
       "import": "./src/notebookOutput.ts"

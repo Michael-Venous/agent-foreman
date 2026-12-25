@@ -1,4 +1,27 @@
-import type { NodeAnnotation, NodeJunction } from "./nodeGraphApi";
+/** The node graph's frames, for the page and for the server that places new sessions. */
+export type NodeAnnotationColor = "slate" | "blue" | "violet" | "green" | "amber";
+
+export interface NodeJunction {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly owner: string | null;
+  readonly label?: string | undefined;
+  readonly rotation?: 0 | 90 | 180 | 270 | undefined;
+  readonly targets?: readonly string[] | undefined;
+}
+
+export interface NodeAnnotation {
+  readonly id: string;
+  readonly kind: "frame" | "text";
+  readonly text: string;
+  readonly color: NodeAnnotationColor;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly members?: readonly string[] | undefined;
+}
 
 export const DEFAULT_NODE_GRID_SIZE = 20;
 /** Whole default grid cells (10x4 = 200x80), so cards and centered ports align exactly on grid lines. */
@@ -20,9 +43,9 @@ export type FramePoint = GraphPoint & {
 };
 
 export interface NodeVisualState {
-  readonly positions: Record<string, GraphPoint>;
-  readonly annotations: NodeAnnotation[];
-  readonly junctions: NodeJunction[];
+  readonly positions: Readonly<Record<string, GraphPoint>>;
+  readonly annotations: readonly NodeAnnotation[];
+  readonly junctions: readonly NodeJunction[];
 }
 
 export function framePoints(

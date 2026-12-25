@@ -1,7 +1,12 @@
 import type { Goal } from "./goalsStore";
 import { goalStatus, liveTasks, ORDER, taskTone, type GoalTone } from "./goalStatus";
-import type { NodeAnnotation } from "./nodeGraphApi";
-import { frameMemberIds, NODE_INSET, NODE_SIZE, type GraphPoint } from "./nodeFrames";
+import {
+  frameMemberIds,
+  NODE_INSET,
+  NODE_SIZE,
+  type GraphPoint,
+  type NodeAnnotation,
+} from "@t3tools/shared/nodeFrames";
 
 /**
  * Where goals sit on the node graph. Every goal is one dot between its manager and its sessions.

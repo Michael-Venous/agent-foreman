@@ -7,8 +7,8 @@ import {
   placeInFrame,
   placeSelectionInFrames,
   translateFrame,
-} from "./nodeFrames";
-import type { NodeAnnotation } from "./nodeGraphApi";
+  type NodeAnnotation,
+} from "./nodeFrames.ts";
 
 const frame = (
   id: string,

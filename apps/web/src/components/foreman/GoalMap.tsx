@@ -8,7 +8,7 @@ import { GoalDetails, GoalForm, TONES } from "./Goals";
 import { GOAL_COLOR, goalsBefore, type GoalDot } from "./goalMap";
 import { goalAction, type Goal } from "./goalsStore";
 import type { GoalTone } from "./goalStatus";
-import type { GraphPoint } from "./nodeFrames";
+import type { GraphPoint } from "@t3tools/shared/nodeFrames";
 
 const DASH: Partial<Record<GoalTone, string>> = {
   working: "8 6",

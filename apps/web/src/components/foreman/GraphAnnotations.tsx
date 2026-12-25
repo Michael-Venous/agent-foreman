@@ -1,6 +1,6 @@
 import { memo, type CSSProperties, type KeyboardEvent } from "react";
 
-import type { NodeAnnotation, NodeAnnotationColor } from "./nodeGraphApi";
+import type { NodeAnnotation, NodeAnnotationColor } from "@t3tools/shared/nodeFrames";
 
 export const ANNOTATION_HEX: Record<NodeAnnotationColor, string> = {
   slate: "#64748b",

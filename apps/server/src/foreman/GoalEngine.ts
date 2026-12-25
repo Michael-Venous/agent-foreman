@@ -101,6 +101,7 @@ import {
   roundsText,
   standing,
 } from "./GoalRounds.ts";
+import type { PlaceHints } from "./NodePlacement.ts";
 import type {
   Goal,
   GoalItem,
@@ -165,9 +166,11 @@ export interface GoalRuntime {
     readonly title: string;
     readonly like: string;
     readonly model: GoalTask["model"];
+    readonly near: readonly string[];
+    readonly beside: string | null;
   }) => Effect.Effect<string, Error>;
-  /** Shows a session on the node graph below another. */
-  readonly place: (threadId: string, under: string, temporary: boolean) => Effect.Effect<void>;
+  /** Shows a session on the node graph with the ones it belongs to, unless it has a place. */
+  readonly place: (threadId: string, hints: PlaceHints) => Effect.Effect<void>;
   /** Takes finished temporary sessions off the graph; the daily cleanup deletes them later. */
   readonly retire: (threadIds: readonly string[]) => Effect.Effect<void>;
   readonly hardware: () => Effect.Effect<HardwareState>;
@@ -518,6 +521,8 @@ const changedKey = (taskId: string, what: "part" | "goal") => `changed-${what}:$
 const pausedKey = (taskId: string) => `paused:${taskId}`;
 /** Set to the round of a task while its goal is paused, until its session is told to go on. */
 const restKey = (taskId: string) => `rest:${taskId}`;
+/** The temporary session of a task that already left the graph. */
+const awayKey = (taskId: string) => `away:${taskId}`;
 /** Answers that came in meanwhile. */
 const newsKey = (taskId: string) => `news:${taskId}`;
 const HEARS_SINCE = "hears-since";
@@ -1203,13 +1208,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     session: SessionState | null,
   ) {
     const manager = managerOf(store, goal);
+    // It belongs with the session it helps, or else with the goal's others, the lasting ones first.
+    const others = store
+      .listTasks(goal.id)
+      .flatMap((t) => (t.threadId ? [{ id: t.threadId, temporary: t.temporary }] : []))
+      .toSorted((a, b) => Number(a.temporary) - Number(b.temporary))
+      .map((t) => t.id)
+      .filter((id) => id !== manager && id !== task.threadId);
+    const near = [...(task.under ? [task.under] : []), ...others];
     if (task.threadId === null || session === null) {
-      const home = store
-        .listTasks(goal.id)
-        .find((t) => t.threadId !== null && !t.temporary)?.threadId;
-      const under = task.under ?? home ?? manager;
-      const like = manager ?? under;
-      if (!under || !like) return setWait(task, "Choose a manager session first");
+      const like = manager ?? near[0];
+      if (!like) return setWait(task, "Choose a manager session first");
       const threadId = yield* attempt(
         task,
         goal,
@@ -1218,15 +1227,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           title: task.kind === "check" ? `Check: ${goal.title}` : task.title,
           like,
           model: task.model,
+          near,
+          beside: manager,
         }),
       );
       if (threadId === null) return;
       store.updateTask(task.id, { threadId, temporary: true, nudges: 0 });
-      yield* runtime.place(threadId, under, true);
       return yield* begin(goal, store.getTask(task.id)!, false);
     }
 
-    if (manager && manager !== task.threadId) yield* runtime.place(task.threadId, manager, false);
+    if (manager && manager !== task.threadId)
+      yield* runtime.place(task.threadId, { near, beside: manager });
 
     const context = resolveContext(store, task);
     if (context === "keep" || !session.hasHistory) return yield* begin(goal, task, false);
@@ -2664,10 +2675,26 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (!drop && looseEnds(store.view(goal)).length > 0)
       return store.updateGoal(goal.id, { status: "review", accepted: true, seen });
     store.updateGoal(goal.id, { status: "done", finishedAt: runtime.now(), seen });
-    const temporary = store
-      .listTasks(goal.id)
-      .flatMap((t) => (t.temporary && t.threadId ? [t.threadId] : []));
-    yield* runtime.retire(temporary);
+    yield* retire(store.listTasks(goal.id));
+  });
+
+  /** Takes the temporary sessions of these tasks off the graph, each once. */
+  const retire = Effect.fnUntraced(function* (tasks: readonly GoalTask[]) {
+    const away = tasks.filter(
+      (t) => t.temporary && t.threadId && store.getMeta(awayKey(t.id)) !== t.threadId,
+    );
+    for (const t of away) store.setMeta(awayKey(t.id), t.threadId!);
+    yield* runtime.retire(away.map((t) => t.threadId!));
+  });
+
+  /** A finished check leaves the graph: its result is in the goal by now. */
+  const clearChecks = Effect.fnUntraced(function* (view: GoalView) {
+    for (const task of view.tasks) {
+      if (task.kind !== "check" || task.status !== "done" || !task.threadId) continue;
+      if (store.getMeta(awayKey(task.id)) === task.threadId) continue;
+      const session = yield* runtime.session(task.threadId);
+      if (session.idle && !talking(session)) yield* retire([task]);
+    }
   });
 
   /** Pauses a goal. Its sessions stop now, unless they may finish their turn. */
@@ -2766,9 +2793,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         letters.set(worker, [...(letters.get(worker) ?? []), item]);
       }
     }
-    yield* runtime.retire(
-      store.listTasks(goal.id).flatMap((t) => (t.temporary && t.threadId ? [t.threadId] : [])),
-    );
+    yield* retire(store.listTasks(goal.id));
     const manager = managerOf(store, goal);
     for (const [threadId, items] of letters) {
       const next = store.taskForThread(threadId);
@@ -3125,6 +3150,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       yield* runtime.logChanged(at, task.id, "Not used: the plan or its numbers changed meanwhile");
     }
     for (const view of store.listGoals({ finished: 0 })) {
+      yield* clearChecks(view);
       if (view.status === "review" && !needsOwner(view)) {
         // It passed and nothing in it is the owner's to decide, so the owner isn't asked.
         if (!view.accepted || looseEnds(view).length === 0)

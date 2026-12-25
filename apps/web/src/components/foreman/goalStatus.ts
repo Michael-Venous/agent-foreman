@@ -238,7 +238,7 @@ export function goalSections(goals: readonly Goal[]) {
   ].filter((section) => section.goals.length > 0);
 }
 
-/** What a session is working on now or was paused in, for its node. */
+/** What a session is working on now, or was paused in, or waits to start, for its node. */
 export function taskOfSession(
   goals: readonly Goal[],
   threadId: string,
@@ -251,6 +251,7 @@ export function taskOfSession(
   return (
     own.find(({ task: t }) => running(t) || t.status === "stuck" || t.status === "gate") ??
     own.find(({ task: t }) => t.pause && t.status === "waiting") ??
+    own.find(({ goal: g, task: t }) => g.status === "active" && t.status === "waiting") ??
     null
   );
 }

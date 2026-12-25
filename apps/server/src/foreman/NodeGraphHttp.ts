@@ -12,6 +12,7 @@ import {
   MessageId,
   ThreadId,
 } from "@t3tools/contracts";
+import type { NodeAnnotation, NodeJunction, NodeVisualState } from "@t3tools/shared/nodeFrames";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { devices, isHardwarePolicy } from "./HardwarePolicy.ts";
 import {
@@ -32,10 +33,8 @@ import {
   getNodeGraphStoreForStateDir,
   isNodeEdgeReportMode,
   type T3NodeGraphStore,
-  type NodeAnnotation,
   type NodeEdgeReportMode,
   type NodeGraphAssignment,
-  type NodeJunction,
 } from "./NodeGraphStore.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, previewCleanup } from "./SessionCleanup.ts";
 import {
@@ -67,6 +66,17 @@ const readJsonBody = Effect.fn("foreman.nodeGraph.body")(function* () {
     ? (raw as Record<string, unknown>)
     : {};
 });
+
+/** The graph a page showed when its edit began. */
+const isVisualState = (value: unknown): value is NodeVisualState => {
+  const graph = value as Partial<NodeVisualState> | null | undefined;
+  return (
+    typeof graph?.positions === "object" &&
+    graph.positions !== null &&
+    Array.isArray(graph.annotations) &&
+    Array.isArray(graph.junctions)
+  );
+};
 
 const encodeHardware = (value: unknown) => JSON.stringify(value);
 
@@ -411,6 +421,7 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
           ...(Array.isArray(body.junctions)
             ? { junctions: body.junctions as readonly NodeJunction[] }
             : {}),
+          ...(isVisualState(body.base) ? { base: body.base } : {}),
         },
         typeof body.workspaceId === "string" ? body.workspaceId : null,
       ),

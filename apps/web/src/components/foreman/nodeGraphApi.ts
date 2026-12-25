@@ -1,6 +1,5 @@
+import type { NodeAnnotation, NodeJunction, NodeVisualState } from "@t3tools/shared/nodeFrames";
 import { broadcastNodeGraphUpdated } from "./nodesPopoutBridge";
-
-export type NodeAnnotationColor = "slate" | "blue" | "violet" | "green" | "amber";
 
 export type NodeEdgeReportMode = "on_assignment" | "always" | "off";
 
@@ -51,28 +50,6 @@ export interface NodeEdge {
   readonly reportMode?: NodeEdgeReportMode | undefined;
   readonly createdAt: number;
   readonly createdBy: string;
-}
-
-export interface NodeJunction {
-  readonly id: string;
-  readonly x: number;
-  readonly y: number;
-  readonly owner: string | null;
-  readonly label?: string | undefined;
-  readonly rotation?: 0 | 90 | 180 | 270 | undefined;
-  readonly targets?: readonly string[] | undefined;
-}
-
-export interface NodeAnnotation {
-  readonly id: string;
-  readonly kind: "frame" | "text";
-  readonly text: string;
-  readonly color: NodeAnnotationColor;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly members?: readonly string[] | undefined;
 }
 
 export interface NodeLegacyMeta {
@@ -293,17 +270,15 @@ export const nodeGraphApi = {
       body: JSON.stringify({ positions, workspaceId }),
     });
   },
+  /** Saves what an edit changed since `base`, the graph it began on. */
   applyVisualEdit(
-    input: {
-      readonly positions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
-      readonly annotations?: readonly NodeAnnotation[];
-      readonly junctions?: readonly NodeJunction[];
-    },
+    base: NodeVisualState,
+    edit: Partial<NodeVisualState>,
     workspaceId?: string | null,
   ) {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/visual", {
       method: "POST",
-      body: JSON.stringify({ ...input, workspaceId }),
+      body: JSON.stringify({ ...edit, base, workspaceId }),
     });
   },
   connectEdge(owner: string, child: string, workspaceId?: string | null) {

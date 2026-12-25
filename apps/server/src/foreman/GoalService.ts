@@ -102,7 +102,7 @@ import {
 import { judgeLine, standing } from "./GoalRounds.ts";
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
-import { getNodeGraphStoreForStateDir, type T3NodeGraphStore } from "./NodeGraphStore.ts";
+import { getNodeGraphStoreForStateDir } from "./NodeGraphStore.ts";
 import { hardwareState, readComputer } from "./SessionBrief.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, runCleanup } from "./SessionCleanup.ts";
 
@@ -186,22 +186,6 @@ export function matchSession(
   return found.length === 1 ? found[0]!.id : null;
 }
 
-/** The first free spot in rows below a node, so new sessions never cover others. */
-export function freeSpot(graph: T3NodeGraphStore, under: string): { x: number; y: number } | null {
-  const nodes = graph
-    .getSnapshot()
-    .nodes.flatMap((n) => (n.x === null || n.y === null ? [] : [{ id: n.nodeId, x: n.x, y: n.y }]));
-  const parent = nodes.find((n) => n.id === under);
-  if (!parent) return null;
-  for (let row = 1; row < 12; row++)
-    for (const column of [0, 1, -1, 2, -2, 3, -3]) {
-      const x = parent.x + column * 220;
-      const y = parent.y + row * 140;
-      if (nodes.every((n) => Math.abs(n.x - x) >= 210 || Math.abs(n.y - y) >= 100)) return { x, y };
-    }
-  return null;
-}
-
 /** The owner's messages, each with a link to its chat. */
 const makeSaid = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig;
@@ -233,6 +217,14 @@ const makeRuntime = Effect.gen(function* () {
   const written = (write: () => void) =>
     Effect.try({ try: write, catch: asError }).pipe(
       Effect.catch((error) => Effect.logWarning("foreman.goals.reviewNotLogged", { error })),
+    );
+
+  const place: GoalRuntime["place"] = (threadId, hints) =>
+    Effect.sync(() => graph.addNode(threadId, hints)).pipe(
+      Effect.asVoid,
+      Effect.catchDefect((cause) =>
+        Effect.logDebug("foreman.goals.placeSkipped", { threadId, cause }),
+      ),
     );
 
   const runtime: GoalRuntime = {
@@ -314,6 +306,8 @@ const makeRuntime = Effect.gen(function* () {
       Effect.gen(function* () {
         const like = yield* shellOf(input.like);
         const threadId = ThreadId.make(`goal-session:${input.key}`);
+        // The board knows where it belongs, so it has its place before any page can show it.
+        yield* place(threadId, input);
         yield* threads.dispatch({
           type: "thread.create",
           createdBy: "agent",
@@ -333,18 +327,12 @@ const makeRuntime = Effect.gen(function* () {
           interactionMode: "default",
           branch: null,
           worktreePath: null,
-        });
+        }).pipe(
+          Effect.tapError(() => Effect.sync(() => graph.removeNodes([threadId]))),
+        );
         return String(threadId);
       }).pipe(Effect.mapError(asError)),
-    place: (threadId, under) =>
-      Effect.sync(() => {
-        const onGraph = graph.getSnapshot().nodes.some((n) => n.nodeId === threadId);
-        if (!onGraph) graph.addNode(threadId, freeSpot(graph, under) ?? {});
-      }).pipe(
-        Effect.catchDefect((cause) =>
-          Effect.logDebug("foreman.goals.placeSkipped", { threadId, cause }),
-        ),
-      ),
+    place,
     retire: (threadIds) =>
       Effect.forEach(
         threadIds,

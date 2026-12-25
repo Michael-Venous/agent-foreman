@@ -15,6 +15,7 @@ import {
 } from "./GoalEngine.ts";
 import { goalDevices } from "./GoalHardware.ts";
 import { goalAction, type GoalActionInput } from "./GoalService.ts";
+import type { PlaceHints } from "./NodePlacement.ts";
 import { needsReview, type ReviewRow, type Said } from "./GoalReview.ts";
 import { GoalStore, criterion, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
 
@@ -37,7 +38,7 @@ let sessions: Map<string, SessionState>;
 let sent: Array<{ threadId: string; text: string; fresh: boolean; key: string }>;
 let retired: string[];
 let stopped: Array<[string, string]>;
-let placed: Array<[string, string]>;
+let placed: Array<[string, PlaceHints]>;
 let failSends: boolean;
 let bootedAt: number;
 let devices: Map<string, { held: boolean; user: string | null; queue: string[] }>;
@@ -102,10 +103,10 @@ const runtime: GoalRuntime = {
     Effect.sync(() => {
       const id = `new-${sessions.size}`;
       sessions.set(id, idle);
-      void input;
+      placed.push([id, { near: input.near, beside: input.beside }]);
       return id;
     }),
-  place: (id, under) => Effect.sync(() => void placed.push([id, under])),
+  place: (id, hints) => Effect.sync(() => void placed.push([id, hints])),
   retire: (ids) => Effect.sync(() => void retired.push(...ids)),
   hardware: () => Effect.sync(() => ({ devices, computers })),
   needsReview: (task) => (reviewing ? needsReview(task) : null),
@@ -301,8 +302,11 @@ describe("goal engine", () => {
     await tick();
     expect(status(work.id)).toBe("working");
     expect(sent.at(-1)!.text).toContain("out of focus");
+    // Its result went on to the work, so its card leaves the graph, once.
+    expect(retired).toEqual([checker.threadId]);
     done("a");
     await tick();
+    expect(retired).toEqual([checker.threadId]);
     const second = sent.at(-1)!;
     expect(second.threadId).not.toBe(checker.threadId);
     applyReport(store, second.threadId, { state: "fail", text: "still soft" }, now);
@@ -444,8 +448,8 @@ describe("goal engine", () => {
     task(g, "main", { threadId: "a" });
     task(g, "helper", { temporary: true, under: "a" });
     await tick();
-    expect(placed).toContainEqual(["a", "manager"]);
-    expect(placed.some(([id, under]) => id.startsWith("new-") && under === "a")).toBe(true);
+    expect(placed).toContainEqual(["a", { near: [], beside: "manager" }]);
+    expect(placed.find(([id]) => id.startsWith("new-"))?.[1].near?.[0]).toBe("a");
   });
 
   it("continues a blocked session when the work it needs is done", async () => {
@@ -1348,7 +1352,8 @@ describe("loose ends", () => {
   it("keep a passed goal open until each is settled, and tell the manager once", async () => {
     const g = await passed("Build", ["Send 1.2.1 to the store", "Rename the folder"]);
     expect(g).toMatchObject({ status: "review", accepted: true });
-    expect(retired).toEqual([]);
+    // Only its check is over; the work's session may still be needed.
+    expect(retired).toHaveLength(1);
     const later = task(goal("Next"), "next", { threadId: "b", after: [g.id] });
     now += 2 * MINUTE;
     await tick();
