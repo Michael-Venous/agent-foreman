@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { commandsOf, recentInstall } from "./deploy.mjs";
+import { commandsOf, holdBack, recentInstall } from "./deploy.mjs";
 
 const work = (command: string, agent = false) => ({ command, agent });
 const left = (...commands: string[]) =>
@@ -42,4 +42,22 @@ it("counts only real installs of the last day", () => {
   ];
   expect(recentInstall(none, now)).toBeUndefined();
   expect(recentInstall([...none, "2026-12-24T10:00:00Z def installed"], now)).toContain("def");
+});
+
+it("holds the goal board back for 5 minutes at most, once only a turn or two is left", () => {
+  const near = { turns: 1, helpers: 0, commands: [] as string[] };
+  const minute = 60_000;
+  expect(holdBack({ ...near, turns: 3 }, null, 0).hold).toBe(false);
+  expect(holdBack({ ...near, helpers: 1 }, null, 0).hold).toBe(false);
+  expect(holdBack({ ...near, commands: ["node build.mjs"] }, null, 0).hold).toBe(false);
+
+  let since: number | null = null;
+  const held: number[] = [];
+  for (let at = 0; at < 45; at++) {
+    // Work in between doesn't start the 5 minutes over.
+    const step = holdBack(at === 2 ? { ...near, turns: 4 } : near, since, at * minute);
+    since = step.since;
+    if (step.hold) held.push(at);
+  }
+  expect(held).toEqual([0, 1, 3, 4, 35, 36, 37, 38, 39]);
 });

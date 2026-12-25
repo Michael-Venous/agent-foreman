@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   CommandId,
   MessageId,
@@ -1047,6 +1049,19 @@ export function goalsReminder(store: GoalStore | null, threadId: string): string
 
 export class GoalService extends Context.Service<GoalService, Goals>()("t3/foreman/GoalService") {}
 
+/**
+ * Whether `scripts/deploy.mjs` waits for the last turns to end, so the board starts nothing. What it
+ * has to send stays in its database. A time further ahead than the script writes is a mistake.
+ */
+export function installing(stateDir: string, now: number): boolean {
+  try {
+    const left = Number(readFileSync(join(stateDir, "installing"), "utf8")) - now;
+    return left > 0 && left <= 60_000;
+  } catch {
+    return false;
+  }
+}
+
 export const layer = Layer.effect(
   GoalService,
   Effect.gen(function* () {
@@ -1056,7 +1071,9 @@ export const layer = Layer.effect(
     const turn = yield* Semaphore.make(1);
     const scope = yield* Effect.scope;
     const run = turn.withPermits(1)(
-      engine.tick.pipe(
+      Effect.suspend(() =>
+        installing(config.stateDir, Date.now()) ? Effect.void : engine.tick,
+      ).pipe(
         Effect.catchCause((cause) => Effect.logWarning("foreman.goals.tickFailed", { cause })),
       ),
     );

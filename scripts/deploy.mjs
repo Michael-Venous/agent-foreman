@@ -8,10 +8,12 @@
  *   --again "why"   a second install within a day needs a reason
  *   --with "cmd"    a command to run at that moment, for a change elsewhere that belongs to this build;
  *                   run again with UNDO=1 if the earlier build has to come back
- *   --hours 12      how long to look for a quiet moment before giving up
+ *   --hours 72      how long to look for a quiet moment before giving up
  *   --client        client files only; needs no restart, so it installs at once
  *
- * The waiting part runs in its own systemd unit, so it outlives the session that started it.
+ * The waiting part runs in its own systemd unit, so it outlives the session that started it. Once
+ * only a turn or two is left, it asks the goal board to start nothing for up to 5 minutes. What
+ * the board had to send goes out afterwards; the owner's own messages always go through.
  */
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -29,6 +31,9 @@ const STATE = join(homedir(), ".local/state/agent-foreman/userdata");
 const LOG = join(STATE, "deploys.log");
 const DAY = 86_400_000;
 const QUIET_CHECKS = 6;
+/** Says until when the goal board starts nothing. `installing` in GoalService.ts reads it. */
+const HOLD = join(STATE, "installing");
+const MINUTE = 60_000;
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const built = join(root, "apps/server/dist");
@@ -88,6 +93,15 @@ function processes() {
 export const recentInstall = (lines, now = Date.now()) =>
   lines.find((line) => /^\S+ \S+ installed/.test(line) && now - Date.parse(line.split(" ")[0]) < DAY);
 
+/** Whether the goal board should start nothing now: 5 minutes at most, then half an hour not. */
+export function holdBack({ turns, helpers, commands }, since, now) {
+  const near = turns <= 2 && helpers === 0 && commands.length === 0;
+  const over = since !== null && now - since >= 5 * MINUTE;
+  const again = since === null || now - since >= 35 * MINUTE;
+  if (!near || (over && !again)) return { hold: false, since: again ? null : since };
+  return { hold: true, since: again ? now : since };
+}
+
 /** What a restart would interrupt now. */
 function inTheWay() {
   const db = new DatabaseSync(join(STATE, "statev2.sqlite"), { readOnly: true });
@@ -107,13 +121,13 @@ function inTheWay() {
     // An older one lost its end.
     .filter((row) => Date.now() - Date.parse(row.at) < DAY).length;
   db.close();
-  const work = commandsOf(processes());
-  return [
-    ...(turns > 0 ? [`${turns} session${turns > 1 ? "s" : ""} in a turn`] : []),
-    ...(helpers > 0 ? [`${helpers} helper${helpers > 1 ? "s" : ""} at work`] : []),
-    ...work.map((p) => p.command.slice(0, 100)),
-  ];
+  return { turns, helpers, commands: commandsOf(processes()).map((p) => p.command.slice(0, 100)) };
 }
+const listed = ({ turns, helpers, commands }) => [
+  ...(turns > 0 ? [`${turns} session${turns > 1 ? "s" : ""} in a turn`] : []),
+  ...(helpers > 0 ? [`${helpers} helper${helpers > 1 ? "s" : ""} at work`] : []),
+  ...commands,
+];
 
 const files = (dir) =>
   fs
@@ -169,8 +183,17 @@ async function install(commit, hours, why, also) {
   const until = Date.now() + hours * 3_600_000;
   let quiet = 0;
   let last = "";
+  let since = null;
+  process.on("exit", () => fs.rmSync(HOLD, { force: true }));
+  process.on("SIGTERM", () => process.exit(1));
   while (quiet < QUIET_CHECKS) {
-    const blockers = inTheWay();
+    const found = inTheWay();
+    const held = holdBack(found, since, Date.now());
+    since = held.since;
+    // It runs out by itself, so the board goes on if this process is killed.
+    if (held.hold) fs.writeFileSync(HOLD, String(Date.now() + MINUTE / 2));
+    else fs.rmSync(HOLD, { force: true });
+    const blockers = listed(found);
     quiet = blockers.length === 0 ? quiet + 1 : 0;
     const now = blockers.join("; ");
     if (now && now !== last) say(`Waiting for: ${now}`);
@@ -220,7 +243,7 @@ function prune(keep) {
 
 async function main() {
   if (mode === "status") {
-    const blockers = inTheWay();
+    const blockers = listed(inTheWay());
     console.log(blockers.length ? `In the way now:\n- ${blockers.join("\n- ")}` : "Quiet now.");
     console.log(`Last installs:\n${installs().slice(-5).join("\n") || "none recorded"}`);
     return;
@@ -231,7 +254,7 @@ async function main() {
   }
   // The waiting part names the commit that was built, also when the worktree has moved on.
   const commit = option("commit") ?? run("git", ["rev-parse", "--short", "HEAD"]);
-  const hours = Number(option("hours") ?? 12);
+  const hours = Number(option("hours") ?? 72);
   const why = option("again");
   const also = option("with");
   if (mode === "wait") return install(commit, hours, why, also);

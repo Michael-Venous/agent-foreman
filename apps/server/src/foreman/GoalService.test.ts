@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,7 @@ import {
   goalAction,
   goalBatch,
   goalsReminder,
+  installing,
   matchSession,
   sessionState,
   type GoalActionInput,
@@ -554,4 +555,15 @@ describe("goal actions", () => {
     expect(goalsReminder(store, "manager")).toContain("1 drafts");
     expect(goalsReminder(store, "worker")).toBe("");
   });
+});
+
+it("starts nothing while an install waits for the last turns, but never for long", () => {
+  expect(installing(dir, 1_000)).toBe(false);
+  writeFileSync(join(dir, "installing"), "31000");
+  expect(installing(dir, 1_000)).toBe(true);
+  expect(installing(dir, 31_000)).toBe(false);
+  writeFileSync(join(dir, "installing"), "9000000");
+  expect(installing(dir, 1_000)).toBe(false);
+  writeFileSync(join(dir, "installing"), "");
+  expect(installing(dir, 1_000)).toBe(false);
 });
