@@ -1742,6 +1742,24 @@ describe("reviews before a start", () => {
     expect(sheets).toHaveLength(2);
     expect(sheets[1]).toContain("the other zip");
     expect(sent.some((s) => s.text.includes("the other zip"))).toBe(false);
+    // Its notes are saved, so it isn't asked for them again.
+    await settle();
+    expect(status(it.id)).toBe("working");
+    expect(sent.filter((s) => s.text.includes("about to be cleared"))).toHaveLength(1);
+  });
+
+  it("starts at once when its device comes free after the 15 minutes", async () => {
+    slow = new Promise(() => {});
+    const film = task(goal(), "film", { threadId: "a", devices: ["3090"], ...long });
+    devices.get("3090")!.user = "someone";
+    for (let i = 0; i < 40; i++) {
+      await tick();
+      now += MINUTE;
+    }
+    expect(wait(film.id)).toContain("after a job still running there");
+    devices.get("3090")!.user = null;
+    await tick();
+    expect(status(film.id)).toBe("working");
   });
 
   it("starts the 15 minutes again after a hold", async () => {

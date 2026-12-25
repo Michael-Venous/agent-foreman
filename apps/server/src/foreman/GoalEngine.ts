@@ -851,8 +851,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         return block(task, goal, "saving its notes did not finish, so it was not cleared");
       // What it publishes may have changed while the session saved its notes.
       const said = yield* spokeLast(goal, task, session);
-      if (!mayPublish(goal, task, said))
+      if (!mayPublish(goal, task, said)) {
+        // Its notes are saved, so it isn't asked for them again.
+        if (clear) store.setMeta(`saved:${task.threadId}`, String(runtime.now()));
         return store.updateTask(task.id, { status: "waiting", round: task.round + 1, wait: null });
+      }
       return yield* begin(goal, task, clear);
     }
     const asked = store
@@ -1514,7 +1517,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       plan.borrowers.has(t.id) ? 0 : settled.has(t.id) ? 1 : t.kind === "check" ? 2 : 3;
     ready.sort((a, b) => urgency(a.task) - urgency(b.task));
 
-    /** Tasks that lack nothing but their review. */
+    /** Tasks that lack nothing but their review, and those whose 15 minutes are up. */
     const reviewed = new Set<string>();
     for (const [
       index,
@@ -1559,7 +1562,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         continue;
       }
       const review = yield* beforeStart(view, id, yield* spokeLast(view, task, session));
-      if (review?.keep) reviewed.add(id);
+      reviewed.add(id);
       if (review !== null && !review.keep) {
         setWait(task, review.wait);
         if (task.has.length > 0) store.updateTask(id, { has: [] });

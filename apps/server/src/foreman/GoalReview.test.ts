@@ -35,6 +35,13 @@ describe("which work is reviewed", () => {
       "Make 1.2 public on Gumroad",
       "Test and deploy the site",
       "Send the newsletter",
+      "Ship 1.3",
+      "Build, test & release 1.3",
+      "Put Fumaris on Fab",
+      "Put the reel on Patreon",
+      "Add the reel to the website",
+      "Email customers the update",
+      "Reply to the Superhive reviewer",
     ])
       expect(why(title, 0.5)).toBe("publishes");
     for (const title of [
@@ -42,6 +49,9 @@ describe("which work is reviewed", () => {
       "Post-processing pass",
       "Speed up launch of the app",
       "Test on Linux and pack the release",
+      "Add live preview to the viewport",
+      "Make the live link faster",
+      "Set up public variables",
     ])
       expect(why(title, 1)).toBeNull();
   });

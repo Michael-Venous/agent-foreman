@@ -40,10 +40,18 @@ export const withoutVerdict = (answer: string) => answer.replace(VERDICT, "").tr
  * Work that leaves the owner's machines. A wrong catch costs one review, a miss could publish the
  * wrong build. "Pack the release" and "post-processing" publish nothing.
  */
+const PLACES =
+  "stores?|gumroad|superhive|fab|patreon|blender extensions|youtube|instagram|tiktok|reddit|discord|(web)?site|customers?";
 const PUBLISHES = [
   /\b(publish|upload|submit|announc|newsletter|go(es)? (live|public))/i,
-  /(^|\band |, )(re-?)?(release|launch|post|deploy)\b(?!-)/i,
-  /\b(put|push|post|list|send|release|deploy|ship|update|replace|change|add|make|set|swap)\b.*\b(stores?|gumroad|superhive|youtube|instagram|tiktok|reddit|discord|website|(web)?site|customers|public|live)\b/i,
+  /(^|\band |, |& )(re-?)?(release|launch|post|deploy|ship)\b(?!-)/i,
+  /\b(put|push|post|list|send|release|deploy|ship|update|replace|change|swap)\b.*\b(public|live)\b/i,
+  /\b(make|set)\b.*\b(public|live)$/i,
+  new RegExp(
+    `\\b(put|push|post|list|send|release|deploy|ship|update|replace|change|add|make|set|swap|email|message|reply)\\b.*\\b(${PLACES})\\b`,
+    "i",
+  ),
+  /\b(email|message|reply|write to|contact)\b.*\b(buyers?|reviewers?)\b/i,
 ];
 /** A title that starts a render or bake, not one that names the render PC or its settings. */
 const RENDERS = /(^|\band |, )(re-?)?(render|bake)\b/i;
