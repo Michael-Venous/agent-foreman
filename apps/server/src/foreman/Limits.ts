@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /**
- * What the daily review may never change, kept here because it can edit the file that says it.
+ * What the weekly look may never change, kept here because it can edit the file that says it.
  * Only the owner changes these. Change the file and this copy in one commit, quoting them.
  */
 export const LIMITS: ReadonlyArray<{
@@ -17,9 +17,9 @@ export const LIMITS: ReadonlyArray<{
     text: `Only the owner changes these.
 
 - The system can't widen its own permissions. Publishing, spending, prices, contacting people and restricted places keep their rules.
-- What the owner decided stays decided. The review may recommend a change with evidence.
-- Agreed on 2026-12-24 ("go ahead with the plan"): one daily review by one Claude Opus 5.6 and one Gemini Neon, starting from what the owner had to correct, instead of the 90-minute audits. Its measures are owner step-ins a day and results accepted the first time. The audit scores stay as history.
-- A lesson becomes a shared rule only after two separate cases, when code can't hold it, and when a test it wasn't written from fails without it. A rule without a repeat goes after 14 days.
+- What the owner decided stays decided. A review may recommend a change with evidence.
+- Agreed on 2026-12-24, first "go ahead with the plan", then that evening "use your judgment based on both your recommendations and Astros whatever you think is best. then proceed with the updated recommendation": one independent Claude Opus 5.6 reviewer looks at costly work before it starts and at work that stalls, and only advises. A short weekly look rechecks past fixes, counts avoidable step-ins and names what can be removed. They replace the 90-minute audits and the daily review. The measures are avoidable step-ins a day and results accepted the first time. The audit scores stay as history.
+- A lesson becomes a shared rule only after two separate cases, when code can't hold it, and when a test it wasn't written from fails without it. A rule that stays quiet for 14 days gets a look, never automatic removal: quiet can also mean it works.
 - Nobody marks their own work: whoever made a fix doesn't decide that it held, and scoring never changes to make a score look better. Date every scoring change.
 - Checks for safety, accuracy or product quality aren't removed to save time or tokens.
 - It doesn't interrupt working sessions or take a device.`,

@@ -594,7 +594,7 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when a fresh reader says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
+    "Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
   parameters: Schema.Struct({
     state: Schema.Literals([
       "done",

@@ -1,15 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  bestOf,
-  lowerIsBetter,
-  nextStep,
-  numberIn,
-  renewed,
-  standing,
-  verdictOf,
-  withoutVerdict,
-} from "./GoalRounds.ts";
+import { bestOf, lowerIsBetter, nextStep, numberIn, renewed, standing } from "./GoalRounds.ts";
 import { noProgress, type GoalJudge, type GoalTask } from "./GoalStore.ts";
 
 const task = (values: readonly number[], judge: GoalJudge = { measure: "score" }, worked = 0) =>
@@ -37,7 +28,9 @@ describe("past work", () => {
   it("is left alone while it improves", () => {
     // Aquaris solver over frames 10-15, and Terraris preset times, where lower is better.
     expect(firstRead([104.9, 140.4, 159.3, 169.9, 185.5, 183.2])).toBe(0);
-    expect(firstRead([9.1, 6, 2.4, 1.8, 0.75], { measure: "s", now: "9.1 s", target: "2 s" })).toBe(0);
+    expect(firstRead([9.1, 6, 2.4, 1.8, 0.75], { measure: "s", now: "9.1 s", target: "2 s" })).toBe(
+      0,
+    );
   });
 });
 
@@ -65,7 +58,11 @@ describe("judging", () => {
     expect(lower({ target: "9", minimum: "8" })).toBe(false);
     expect(lower({ target: "under 15", lower: false })).toBe(false);
     expect(["1,500 ms", "0,125", "2.5 s", "12,000.5", "none"].map((l) => numberIn(l))).toEqual([
-      1500, 0.125, 2.5, 12000.5, null,
+      1500,
+      0.125,
+      2.5,
+      12000.5,
+      null,
     ]);
   });
 
@@ -90,12 +87,5 @@ describe("judging", () => {
     expect(nextStep(task([], { measure: "score" }, 2))).toBe("ask");
     const again = task([5, 5, 5], judge, 7);
     expect(nextStep({ ...again, progress: renewed(again.progress) })).toBeNull();
-  });
-
-  it("takes the last verdict and leaves it out of the message", () => {
-    const answer = "Not VERDICT: STOP yet.\nScores are flat.\n**VERDICT: CHANGE**";
-    expect(verdictOf(answer)).toBe("change");
-    expect(withoutVerdict("Scores are flat.\n**VERDICT: CHANGE**")).toBe("Scores are flat.");
-    expect(verdictOf("no idea")).toBeNull();
   });
 });

@@ -51,7 +51,17 @@ import {
   type GoalTask,
   type GoalView,
 } from "./GoalStore.ts";
-import { judgeLine, readSheet, standing } from "./GoalRounds.ts";
+import {
+  folderFor,
+  logChanged,
+  logReview,
+  needsReview,
+  ownerWords,
+  reviewLog,
+  reviewText,
+  runReview,
+} from "./GoalReview.ts";
+import { judgeLine, standing } from "./GoalRounds.ts";
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
 import { getNodeGraphStoreForStateDir, type T3NodeGraphStore } from "./NodeGraphStore.ts";
@@ -169,6 +179,12 @@ const makeRuntime = Effect.gen(function* () {
         ),
       );
 
+  // A log that can't be written must not stop the board.
+  const written = (write: () => void) =>
+    Effect.try({ try: write, catch: asError }).pipe(
+      Effect.catch((error) => Effect.logWarning("foreman.goals.reviewNotLogged", { error })),
+    );
+
   const runtime: GoalRuntime = {
     now: () => Date.now(),
     bootedAt: Date.now(),
@@ -269,7 +285,15 @@ const makeRuntime = Effect.gen(function* () {
         { discard: true },
       ),
     hardware: () => Effect.promise(() => hardwareState().catch(() => unknownHardware)),
-    read: readSheet,
+    needsReview,
+    review: async ({ sheet, threadId, manager }) => {
+      const folder = folderFor(config.stateDir, threadId, sheet);
+      const chats = [...new Set([threadId, manager].filter((id) => id !== null))];
+      return runReview(reviewText(sheet, ownerWords(config.stateDir, chats), folder), folder);
+    },
+    logReview: (row) => written(() => logReview(reviewLog(), row)),
+    logChanged: (at, taskId, changed) =>
+      written(() => logChanged(reviewLog(), at, taskId, changed)),
     jobsEnded,
   };
   return runtime;
@@ -873,7 +897,7 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
     ...hardware,
     ...(task.ownerGate ? ["owner gate"] : []),
     ...(standing(task) ? [standing(task)!] : []),
-    ...(task.progress.due ? ["reader says change"] : []),
+    ...(task.progress.due ? ["reviewer says change"] : []),
     ...(task.model ? [`${task.model.instanceId}/${task.model.model}`] : []),
     ...(task.after.length > 0 ? [`after ${task.after.join(", ")}`] : []),
   ];
@@ -930,7 +954,7 @@ export function describeGoals(
               ? [`    Brief: ${t.brief.replaceAll("\n", "\n    ")}`]
               : []),
             ...(full && t.judge ? [`    Judged on: ${judgeLine(t.judge)}`] : []),
-            ...(full && t.progress.verdict ? [`    Fresh reader: ${t.progress.verdict}`] : []),
+            ...(full && t.progress.verdict ? [`    Reviewer: ${t.progress.verdict}`] : []),
             ...(full && t.note ? [`    Change requested: ${t.note}`] : []),
           ]),
         ...view.items
@@ -951,7 +975,7 @@ export function describeChange(store: GoalStore, change: Change, names: Names = 
   if (task)
     return `${taskLine(task, names)}${
       task.brief && !FINISHED.has(task.status)
-        ? `${task.judge || task.kind === "check" ? "" : "\n  No judge yet: add one if it is over an hour of work."}\n  Brief, ${task.brief.length} characters: ${cut(task.brief.replace(/\s+/g, " "), 80)}`
+        ? `${task.judge || task.kind === "check" ? "" : "\n  No judge yet: add one with its time limit if it is over an hour of work. Without a limit the reviewer looks at it first."}\n  Brief, ${task.brief.length} characters: ${cut(task.brief.replace(/\s+/g, " "), 80)}`
         : ""
     }${waitsBehind(store, task)
       .map(
@@ -1059,7 +1083,7 @@ export const layer = Layer.effect(
           if (problem)
             store.addWake(
               manager!,
-              `the daily review is stopped: ${problem}. Only the owner changes that. Put it back from Git and find out who changed it.`,
+              `the weekly look is stopped: ${problem}. Only the owner changes that. Put it back from Git and find out who changed it.`,
             );
         }),
         Effect.andThen(Effect.sleep("10 minutes")),

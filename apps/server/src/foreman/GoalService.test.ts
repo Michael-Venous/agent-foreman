@@ -65,7 +65,10 @@ beforeEach(async () => {
     place: () => Effect.void,
     retire: () => Effect.void,
     hardware: () => Effect.succeed(unknownHardware),
-    read: () => Promise.reject(new Error("unused")),
+    needsReview: () => null,
+    review: () => Promise.reject(new Error("unused")),
+    logReview: () => Effect.void,
+    logChanged: () => Effect.void,
     jobsEnded: () => null,
   });
   goals = {

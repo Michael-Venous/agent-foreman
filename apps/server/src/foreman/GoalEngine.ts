@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import * as Effect from "effect/Effect";
 
 import {
@@ -32,16 +34,23 @@ import {
   type Evidence,
 } from "./GoalProof.ts";
 import {
+  planSheet,
+  stallSheet,
+  verdictOf,
+  withoutVerdict,
+  type Reason,
+  type Review,
+  type ReviewRow,
+} from "./GoalReview.ts";
+import {
   bestOf,
   halfway,
   judgeLine,
   nextStep,
   reaches,
   renewed,
-  sheet,
+  roundsText,
   standing,
-  verdictOf,
-  withoutVerdict,
 } from "./GoalRounds.ts";
 import type {
   Goal,
@@ -106,8 +115,17 @@ export interface GoalRuntime {
   /** Takes finished temporary sessions off the graph; the daily cleanup deletes them later. */
   readonly retire: (threadIds: readonly string[]) => Effect.Effect<void>;
   readonly hardware: () => Effect.Effect<HardwareState>;
-  /** Shows a task's numbers to a fresh reader. */
-  readonly read: (sheet: string) => Promise<string>;
+  /** Whether a task is looked at before it starts, and why. */
+  readonly needsReview: (task: GoalTask) => Reason | null;
+  /** Asks the independent reviewer, who also gets the owner's own words from these chats. */
+  readonly review: (input: {
+    readonly sheet: string;
+    readonly threadId: string | null;
+    readonly manager: string | null;
+  }) => Promise<Review>;
+  readonly logReview: (row: ReviewRow) => Effect.Effect<void>;
+  /** Adds to the log what came of a review. */
+  readonly logChanged: (at: number, taskId: string, changed: string) => Effect.Effect<void>;
   /** How each `gpu submit` job ended, or null when any of them has not. */
   readonly jobsEnded: (ids: readonly string[]) => readonly string[] | null;
 }
@@ -123,6 +141,11 @@ const NOTICE_KEPT_MS = 7 * 86_400_000;
 const PAUSED_MS = 10 * 60_000;
 /** The next task waits this long for the owner's look, then carries on without it. */
 const LOOK_HOLD_MS = 4 * 3_600_000;
+/** How long a task that could start waits for its review, and then for the manager's answer. */
+const REVIEW_MS = 15 * 60_000;
+/** Each takes some memory and usage, and several goals can become ready at once. */
+const REVIEWS_AT_ONCE = 3;
+const REVIEW_TRIES = 3;
 const QUEUE_MS = 30 * 60_000;
 const QUEUE_TASKS = 2;
 /** The work counted between two looks at a task; a longer gap means the server was away. */
@@ -351,6 +374,37 @@ export function reopenTask(store: GoalStore, task: GoalTask, note: string): void
   });
 }
 
+/** Names a plan, so that a changed one is seen. For what gets published, everything counts. */
+function planOf(store: GoalStore, goal: Goal, task: GoalTask, strict: boolean): string {
+  const parts = [
+    task.brief,
+    task.judge,
+    ...(strict
+      ? [
+          task.note,
+          goal.result,
+          goal.boundaries,
+          goal.doneWhen.map((c) => c.text),
+          waitsFor(store, task.id).map((ref) => {
+            const before = store.getTask(ref);
+            return before ? [before.round, before.build, before.summary] : ref;
+          }),
+        ]
+      : []),
+  ];
+  return `plan ${createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16)}`;
+}
+
+/** Whether all the work a task builds on is done, though perhaps not checked or approved yet. */
+const builtOn = (store: GoalStore, task: GoalTask) =>
+  waitsFor(store, task.id).every((ref) => {
+    const before = store.getTask(ref) ?? store.getGoal(ref);
+    return !before || ["done", "gate", "review"].includes(before.status);
+  });
+
+/** From ~/Assistant/research/improvement/dead-ends. */
+const ODDS = `It misjudged 2 of 10 past runs, so say so if it is wrong.`;
+
 const changedKey = (taskId: string, what: "part" | "goal") => `changed-${what}:${taskId}`;
 const pausedKey = (taskId: string) => `paused:${taskId}`;
 
@@ -360,7 +414,7 @@ export function expectPause(store: GoalStore, taskId: string, now = Date.now()):
   store.setMeta("notices", JSON.stringify({ ...notices, [pausedKey(taskId)]: now }));
 }
 
-const OWES_PLAN = `The fresh reader still waits for your answer: goal_report "plan" with a new approach, or with the number that shows it wrong.`;
+const OWES_PLAN = `The reviewer still waits for your answer: goal_report "plan" with a new approach, or with the number that shows it wrong.`;
 
 /** Closes older looks at the same thing, so the owner never judges an outdated one. */
 function replaceLooks(store: GoalStore, task: GoalTask, about: string | null, all = false): void {
@@ -476,7 +530,7 @@ export function applyReport(
       const before = bestOf({ judge: known, progress });
       const rounds = [...progress.rounds, { at: now, value, text: report.text, files }];
       const best = bestOf({ judge: known, progress: { ...progress, rounds } });
-      // A better number is the answer to a reader who saw no gain.
+      // A better number is the answer to a reviewer who saw no gain.
       const better = value !== null && before !== null && best!.number > before.number;
       store.setProgress(task.id, { rounds, due: progress.due && !better });
       return [
@@ -745,12 +799,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   const inWork = new Set<string>();
   const worked = new Map<string, number>();
   let countedAt = runtime.now();
-  /** Fresh readers, with the rounds they were shown. `answer` is null while one still reads. */
-  const readers = new Map<
+  /** Reviews under way or just back, by task. `result` is null while one still runs. */
+  const reviews = new Map<
     string,
-    { readonly round: number; readonly rounds: number; readonly answer: string | null }
+    {
+      /** The plan it is about, or the round of the task whose numbers it reads. */
+      readonly about: string;
+      readonly rounds: number;
+      readonly result: Review | Error | null;
+    }
   >();
-  const readFailures = new Map<string, number>();
+  /** Reviews that came back too late to matter. They cost the same, so they are logged too. */
+  const late: Array<{ readonly task: GoalTask; readonly result: Review }> = [];
+  const reviewTries = new Map<string, number>();
+  /** When a task first lacked nothing but its review. */
+  const readySince = new Map<string, number>();
 
   /** Sessions that stopped because they lack a device, with the end of their last turn. */
   const paused = new Map<string, number>();
@@ -917,12 +980,189 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     store.updateGoal(view.id, { status: "review" });
   };
 
+  /** Writes what came of a task's last review next to it in the log. */
+  const cameOf = Effect.fnUntraced(function* (taskId: string, changed: string) {
+    const at = store.getTask(taskId)?.progress.unanswered ?? null;
+    if (at === null) return;
+    store.setProgress(taskId, { unanswered: null });
+    yield* runtime.logChanged(at, taskId, changed);
+  });
+
+  const settleReview = Effect.fnUntraced(function* (item: GoalItem, changed: string) {
+    store.closeItem(item.id, changed);
+    if (item.taskId) yield* cameOf(item.taskId, changed);
+  });
+
+  /** Asks the reviewer, who answers minutes later while the board goes on. */
+  const askReviewer = (goal: Goal, task: GoalTask, about: string, sheet: string) => {
+    if ([...reviews.values()].filter((r) => r.result === null).length >= REVIEWS_AT_ONCE) return;
+    const { id, threadId } = task;
+    const rounds = bestOf(task)?.rounds ?? 0;
+    const settled = (result: Review | Error) => {
+      if (reviews.get(id)?.about === about) reviews.set(id, { about, rounds, result });
+    };
+    reviews.set(id, { about, rounds, result: null });
+    runtime.review({ sheet, threadId, manager: managerOf(store, goal) }).then(
+      (result) => {
+        reviewTries.delete(id);
+        if (reviews.get(id)?.about === about) settled(result);
+        else late.push({ task, result });
+      },
+      (error: unknown) => {
+        const tries = (reviewTries.get(id) ?? 0) + 1;
+        reviewTries.set(id, tries);
+        if (tries < REVIEW_TRIES) {
+          if (reviews.get(id)?.about === about) reviews.delete(id);
+          return;
+        }
+        reviewTries.delete(id);
+        settled(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  };
+
+  /** Logs a review that came back, whatever it says, and returns its verdict. */
+  const logged = Effect.fnUntraced(function* (
+    task: GoalTask,
+    trigger: string,
+    result: Review | Error,
+  ) {
+    const at = runtime.now();
+    const failed = result instanceof Error;
+    const verdict = failed ? null : verdictOf(result.answer);
+    const said = failed ? result.message.slice(0, 300) : withoutVerdict(result.answer);
+    yield* runtime.logReview({
+      at,
+      taskId: task.id,
+      title: task.title,
+      trigger,
+      verdict: verdict ?? "none",
+      found: said,
+      tokens: failed ? 0 : result.tokens,
+      minutes: failed ? 0 : result.minutes,
+    });
+    return { at, verdict, said };
+  });
+
+  /** Leaves the manager something to answer, so that what it decided ends up in the log. */
+  const tellReview = (
+    goal: Goal,
+    task: GoalTask,
+    said: string,
+    message: (id: string) => string,
+  ) => {
+    const item = store.addItem({
+      goalId: goal.id,
+      taskId: task.id,
+      kind: "review",
+      text: said,
+      files: [],
+      forManager: true,
+    });
+    wakeManager(store, goal, `${message(item.id)}\n\n${said}`);
+    return item.id;
+  };
+
+  /** Records a review of a plan that came back. After the task started it is only passed on. */
+  const takeReview = Effect.fnUntraced(function* (goal: Goal, taskId: string) {
+    const review = reviews.get(taskId);
+    if (!review || review.result === null) return;
+    const task = store.getTask(taskId)!;
+    reviews.delete(taskId);
+    const { at, verdict, said } = yield* logged(task, "before start", review.result);
+    const strict = runtime.needsReview(task) === "publishes";
+    if (review.about !== planOf(store, goal, task, strict))
+      return yield* runtime.logChanged(at, taskId, "Not used: the plan changed meanwhile");
+    const name = `“${task.title}” (${task.id})`;
+    const next = STARTED.has(task.status)
+      ? "It has started already."
+      : strict
+        ? "It publishes, so it waits for you."
+        : `Without an answer it starts by itself ${REVIEW_MS / 60_000} minutes after this, or after it is ready.`;
+    const how = (id: string) =>
+      `Check the points at their source. ${next} Change its brief, or use answer with itemId ${id} and what you decided.`;
+    const itemId =
+      verdict === "go" || (verdict === null && !strict)
+        ? null
+        : tellReview(goal, task, said, (id) =>
+            verdict === null
+              ? `${name} could not be reviewed. ${how(id)}`
+              : verdict === "change"
+                ? `the reviewer would change the plan of ${name}. ${how(id)}`
+                : `the reviewer has something for the owner to decide about ${name}. Ask the owner only if the board and their words don't settle it. ${how(id)}`,
+          );
+    store.setProgress(taskId, {
+      start: { at, plan: review.about, verdict, itemId },
+      unanswered: itemId === null ? null : at,
+    });
+  });
+
+  /**
+   * Has costly work looked at before it starts, while it still waits for something else. Returns why
+   * it can't start yet, or null. Only work that publishes waits longer than `REVIEW_MS`.
+   */
+  const beforeStart = Effect.fnUntraced(function* (
+    goal: Goal,
+    taskId: string,
+    /** Null while it still waits for something else. */
+    spokeAt: number | null,
+  ) {
+    const reason = runtime.needsReview(store.getTask(taskId)!);
+    if (reason === null) return null;
+    const strict = reason === "publishes";
+    const plan = planOf(store, goal, store.getTask(taskId)!, strict);
+    if (reviews.get(taskId)?.about !== plan && reviews.get(taskId)?.result === null)
+      // Its answer is about a plan that is gone.
+      reviews.delete(taskId);
+    yield* takeReview(goal, taskId);
+    const task = store.getTask(taskId)!;
+    const past = task.progress.start;
+    const item = past?.itemId ? store.getItem(past.itemId) : null;
+    const open = item?.status === "open" ? item : null;
+    // The owner's newest word counts, also when it came after the review.
+    const spoke = strict && past !== null && (spokeAt ?? 0) > past.at;
+    let reviewed = past?.plan === plan && !spoke;
+    if (past && !reviewed) {
+      if (open)
+        yield* settleReview(open, spoke ? "The owner spoke since" : "The manager changed the plan");
+      // That was the answer to the review, so the new plan needs no second one.
+      if (!strict && past.itemId !== null) {
+        store.setProgress(taskId, { start: { ...past, plan } });
+        reviewed = true;
+      }
+    }
+    if (!reviewed && !reviews.has(taskId))
+      askReviewer(
+        goal,
+        task,
+        plan,
+        planSheet(reason, taskPrompt(store, goal, task, true), runtime.now()),
+      );
+    if (spokeAt === null || (reviewed && !open)) return null;
+    if (strict)
+      return reviewed
+        ? { wait: "Reviewed, and waiting for the manager's answer", keep: false }
+        : { wait: "Being reviewed first", keep: true };
+    if (!readySince.has(taskId)) readySince.set(taskId, runtime.now());
+    // The manager gets the same time to answer as the reviewer got to look.
+    const since = Math.max(readySince.get(taskId)!, reviewed ? past!.at : 0);
+    if (runtime.now() - since >= REVIEW_MS) return null;
+    return {
+      wait: reviewed ? "Reviewed, and waiting for the manager's answer" : "Being reviewed first",
+      keep: true,
+    };
+  });
+
   /** Sends an answer to the session that asked. */
   const answer = Effect.fnUntraced(function* (itemId: string, reply: string, accepted?: boolean) {
     const item = store.getItem(itemId);
     const task = item?.taskId ? store.getTask(item.taskId) : null;
     if (!item || item.status === "closed")
       return yield* Effect.fail(new Error("That item is already closed."));
+    if (item.kind === "review") {
+      if (!reply) return yield* Effect.fail(new Error("Say in text what you decided, and why."));
+      return yield* settleReview(item, reply);
+    }
     const words = reply || (accepted || item.holdUntil !== null ? "accepted. Carry on." : "");
     const goal = store.getGoal(item.goalId);
     const tellManager = Effect.sync(() => {
@@ -962,8 +1202,24 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       store.setFix(item.id, null);
       wakeManager(store, view, `the work for ${item.id} ${why}. Still open: ${item.text}`);
     };
+    for (const { id, status, progress } of view.tasks) {
+      if (progress.unanswered === null || progress.due) continue;
+      if (view.items.some((i) => i.kind === "review" && i.taskId === id && i.status === "open"))
+        continue;
+      const plan = progress.rounds.findLast((r) => r.plan && r.at >= progress.unanswered!);
+      yield* cameOf(
+        id,
+        plan?.text ?? (FINISHED.has(status) ? "The work ended first" : "A better number came in"),
+      );
+    }
     for (const item of view.items) {
       if (item.status !== "open") continue;
+      if (item.kind === "review") {
+        const about = item.taskId ? store.getTask(item.taskId) : null;
+        if (!about || FINISHED.has(about.status))
+          yield* settleReview(item, "Not answered before the work ended");
+        continue;
+      }
       if (item.kind === "finding") {
         const work = lastWorkTask(store, view.id);
         store.closeItem(item.id, null);
@@ -1180,10 +1436,19 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         }
         if (task.status !== "waiting") continue;
         const dependency = openDependency(store, task, runtime.now());
+        const taken = task.threadId !== null && busy.has(task.threadId);
+        // What it publishes may still change until everything before it is done.
+        if (
+          task.held === null &&
+          (runtime.needsReview(task) === "publishes"
+            ? dependency === null && !taken
+            : builtOn(store, task))
+        )
+          yield* beforeStart(view, task.id, null);
         if (task.held !== null) setWait(task, `On hold: ${task.held}`);
         else if (dependency !== null) setWait(task, `Waiting for ${dependency}`);
         else if (task.threadId === null) ready.push({ view, task, session: null });
-        else if (busy.has(task.threadId)) setWait(task, "Next for its session");
+        else if (taken) setWait(task, "Next for its session");
         else {
           const session = yield* runtime.session(task.threadId);
           if (!session.exists) block(task, view, "its session was deleted or archived");
@@ -1250,7 +1515,19 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         lacking.push(task);
         continue;
       }
+      const review = yield* beforeStart(view, id, session?.lastOwnerMessageAt ?? 0);
+      if (review !== null && !review.keep) {
+        setWait(task, review.wait);
+        if (task.has.length > 0) store.updateTask(id, { has: [] });
+        continue;
+      }
       task = give(plan, task, has);
+      if (review !== null) {
+        setWait(task, review.wait);
+        for (const device of has) plan.kept.set(device, { task, whole: true });
+        busy.add(task.threadId);
+        continue;
+      }
       if (!clear(task)) {
         setWait(task, `Next on the ${deviceList(has, "and")}, after a job still running there`);
         for (const device of has) plan.kept.set(device, { task, whole: true });
@@ -1259,6 +1536,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       yield* start(view, task, session);
       const after = store.getTask(id)!;
       if (!STARTED.has(after.status)) continue;
+      readySince.delete(id);
       busy.add(after.threadId);
       for (const device of has) plan.owners.set(device, after);
       if (loadsMain(after, has)) plan.heavy = after;
@@ -1392,38 +1670,46 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           Effect.as(true),
           Effect.catch(() => Effect.succeed(false)),
         );
+    const about = `round ${task.round}`;
+    const review = reviews.get(taskId);
+    if (review?.result === null) return;
+    // It started before the review of its plan was back.
+    if (review?.about.startsWith("plan ")) return yield* takeReview(goal, taskId);
     // An answer about an earlier round of the task says nothing about this one.
-    if (readers.get(taskId)?.round !== task.round) readers.delete(taskId);
-    const reader = readers.get(taskId);
-    if (reader?.answer === null) return;
-    if (!reader && nextStep(task) === null) return;
+    const back = review?.about === about ? review : undefined;
+    if (review && !back) reviews.delete(taskId);
+    if (!back && nextStep(task) === null) return;
     if (!reachable(yield* runtime.session(task.threadId))) return;
-    if (reader) {
-      const answer = reader.answer!;
+    if (back?.result) {
+      const { result } = back;
       // A new best that came in meanwhile is the better answer.
-      const outdated = (bestOf(task)?.number ?? 0) > reader.rounds;
-      const verdict = outdated ? "continue" : verdictOf(answer);
-      const said = withoutVerdict(answer);
+      const outdated = (bestOf(task)?.number ?? 0) > back.rounds;
+      const wants = result instanceof Error || outdated ? null : verdictOf(result.answer);
       if (
-        verdict === "change" &&
+        wants === "change" &&
         !(yield* tell(
           "change",
-          `A fresh reader saw only the numbers of “${task.title}” and says to change the approach:\n\n${said}\n\nAnswer with goal_report "plan": your new approach, or the number that shows it wrong. It misjudged 2 of 10 good runs before, so say so if it is wrong.`,
+          `The independent reviewer looked at “${task.title}” and says to change the approach:\n\n${withoutVerdict((result as Review).answer)}\n\nCheck its points at their source, then answer with goal_report "plan": your new approach, or what shows it wrong. ${ODDS}`,
         ))
       )
         return;
-      readers.delete(taskId);
-      if (verdict === "stop")
-        wakeManager(
-          store,
+      reviews.delete(taskId);
+      const { at, verdict, said } = yield* logged(task, "stalled", result);
+      if (outdated) yield* runtime.logChanged(at, taskId, "Not used: a new best came in meanwhile");
+      if (wants === "ask owner")
+        tellReview(
           goal,
-          `a fresh reader of the numbers of “${task.title}” (${task.id}, ${standing(task) ?? "no numbers"}) says to stop: ${said} Nothing was stopped, and the session wasn't told. Leave it, or change its brief to finish with ${task.judge?.fallback ?? "what it has"}.`,
+          task,
+          said,
+          (id) =>
+            `the reviewer has something for the owner to decide about “${task.title}” (${task.id}, ${standing(task) ?? "no numbers"}), which stopped getting better. It carries on meanwhile, and its session wasn't told. Ask the owner only if the board and their words don't settle it. Change its brief if needed, then use answer with itemId ${id} and what you decided.`,
         );
       return store.setProgress(taskId, {
         read: bestOf(task)?.rounds ?? 0,
         half: task.progress.half || halfway(task),
-        verdict: verdict && `${verdict}: ${said}`,
-        due: verdict === "change",
+        verdict: outdated || !verdict ? null : `${verdict}: ${said}`,
+        due: wants === "change",
+        ...(wants === "change" || wants === "ask owner" ? { unanswered: at } : {}),
       });
     }
     switch (nextStep(task)) {
@@ -1443,28 +1729,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         )
           store.setProgress(taskId, { asked: true });
         return;
-      case "read": {
-        // It answers minutes later, and the board goes on meanwhile.
-        const rounds = bestOf(task)?.rounds ?? 0;
-        const { round } = task;
-        const settled = (answer: string) => {
-          if (readers.get(taskId)?.round === round) readers.set(taskId, { round, rounds, answer });
-        };
-        readers.set(taskId, { round, rounds, answer: null });
-        runtime.read(sheet(goal, task, runtime.now())).then(
-          (answer) => {
-            readFailures.delete(taskId);
-            settled(answer);
-          },
-          () => {
-            const failed = (readFailures.get(taskId) ?? 0) + 1;
-            readFailures.set(taskId, failed);
-            // Without a reader the work simply goes on, until its next rounds.
-            if (failed > 2) settled("");
-            else if (readers.get(taskId)?.round === round) readers.delete(taskId);
-          },
+      case "read":
+        askReviewer(
+          goal,
+          task,
+          about,
+          stallSheet(roundsText(task), taskPrompt(store, goal, task, true), runtime.now()),
         );
-      }
     }
   });
 
@@ -1631,6 +1902,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     paused.clear();
     inWork.clear();
     yield* continueAfterJobs;
+    for (const { task, result } of late.splice(0)) {
+      const { at } = yield* logged(task, "outdated", result);
+      yield* runtime.logChanged(at, task.id, "Not used: the plan or its numbers changed meanwhile");
+    }
     for (const view of store.listGoals({ finished: 0 })) {
       if (view.status === "review" && !needsOwner(view)) {
         // It passed and nothing in it is the owner's to decide, so the owner isn't asked.

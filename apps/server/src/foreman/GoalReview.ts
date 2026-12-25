@@ -1,0 +1,287 @@
+import { execFile } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import type { GoalTask } from "./GoalStore.ts";
+
+/**
+ * The one independent reviewer: a fresh Opus 5.6 that looks at costly work before it starts and at
+ * work that stalled. It can read files but change nothing, and it only advises. When it runs, how
+ * often it was wrong and what came of it: ~/Assistant/research/reviews.
+ */
+
+/** Tested on past tasks (~/Assistant/research/reviews/past), so change it only with a new test. */
+export const PROMPT = `You're the independent reviewer. You didn't plan or do this work. Read only: change nothing, message nobody, start no device jobs. Take about 10 minutes.
+
+Ask whether this work, as planned, will get the owner what they asked for, in the least time. Check what the plan depends on at its source; a summary isn't proof. Consider: the riskiest assumption and whether a cheap test comes first; whether it fixes the cause or patches a symptom; whether comparisons are fair and show every measure that got worse; whether it still fits the owner's latest words; what could be left out.
+
+If the work has already started and has numbers: has the thing the owner asked for improved? "Change" needs two flat or worse rounds on it, or a plan that can't reach it.
+
+"Nothing worth changing" is a good answer. Otherwise give at most three points, worst first, each with its source, what it costs if ignored, and what to do. Say what you couldn't check. Last line: \`VERDICT: GO\`, \`VERDICT: CHANGE\` or \`VERDICT: ASK OWNER\`.`;
+
+export type Verdict = "go" | "change" | "ask owner";
+const VERDICT = /\**`?VERDICT:\s*(GO|CHANGE|ASK OWNER)\b`?\**\.?/g;
+export function verdictOf(answer: string): Verdict | null {
+  const found = [...answer.matchAll(VERDICT)].at(-1);
+  return found ? (found[1]!.toLowerCase() as Verdict) : null;
+}
+export const withoutVerdict = (answer: string) => answer.replace(VERDICT, "").trim();
+
+/** Work that leaves the owner's machines. */
+const PUBLISHES = /\b(publish|upload|releas|launch|submit|announc|post(s|ed|ing)?\b|go(es)? live)/i;
+/** A title that starts a render or bake, not one that names the render PC or its settings. */
+const RENDERS = /(^|\band |, )(re-?)?(render|bake)\b/i;
+const LONG_HOURS = 2;
+
+export type Reason = "publishes" | "renders" | "long" | "unknown";
+/** Why a task is reviewed before it starts, or null for ordinary work. */
+export function needsReview(task: Pick<GoalTask, "kind" | "title" | "judge">): Reason | null {
+  if (task.kind === "check") return null;
+  if (PUBLISHES.test(task.title)) return "publishes";
+  if (RENDERS.test(task.title)) return "renders";
+  const hours = task.judge?.hours;
+  if (hours === undefined) return "unknown";
+  return hours >= LONG_HOURS ? "long" : null;
+}
+
+const WHY: Record<Reason, string> = {
+  publishes: `It hasn't started, and it publishes something. Also check the exact build, version and files it would put out against the owner's latest decision. "Go" needs both to match.`,
+  renders: "It hasn't started, and it holds a long render or bake.",
+  long: "It hasn't started, and it is planned to take hours.",
+  unknown: `It hasn't started, and nobody said how long it takes. If it is clearly under ${LONG_HOURS} hours of work, answer "go" at once without looking further.`,
+};
+
+const stamp = (at: number) =>
+  `${new Date(at).toLocaleDateString("sv-SE")} ${new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+
+/** What the board knows about a task that hasn't started. */
+export const planSheet = (reason: Reason, told: string, now: number) =>
+  [`It is ${stamp(now)}. ${WHY[reason]}`, `What its session will be told:\n<<<\n${told}\n>>>`].join(
+    "\n\n",
+  );
+
+/** What the board knows about a task whose numbers stopped getting better. */
+export const stallSheet = (rounds: string, told: string, now: number) =>
+  [
+    `It is ${stamp(now)}. This work has started, and it stopped getting better or used half its time.`,
+    rounds,
+    `What its session was told:\n<<<\n${told}\n>>>`,
+  ].join("\n\n");
+
+export interface Said {
+  readonly at: string;
+  readonly where: string;
+  readonly text: string;
+}
+const cut = (line: string, length: number) =>
+  line.length > length ? `${line.slice(0, length).trimEnd()}…` : line;
+
+/** The owner's own messages in these chats, oldest first, so that nobody chooses among them. */
+export function ownerWords(
+  stateDir: string,
+  threads: readonly string[],
+  count = 25,
+): readonly Said[] {
+  const db = new DatabaseSync(join(stateDir, "statev2.sqlite"), { readOnly: true });
+  try {
+    const rows = threads.flatMap((id) =>
+      db
+        .prepare(
+          `SELECT m.created_at AS at, json_extract(t.payload_json,'$.title') AS place,
+            json_extract(m.payload_json,'$.text') AS body
+          FROM orchestration_v2_projection_messages m
+          JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+          WHERE m.thread_id = ? AND m.role = 'user'
+            AND json_extract(m.payload_json,'$.createdBy') = 'user'
+            AND json_extract(m.payload_json,'$.senderThreadId') IS NULL
+            AND body NOT LIKE '[%' AND body NOT LIKE 'Background command%' AND trim(body) != ''
+          ORDER BY m.created_at DESC LIMIT ?`,
+        )
+        .all(id, count),
+    );
+    return rows
+      .map((r) => ({ at: String(r.at), where: String(r.place), text: String(r.body) }))
+      .toSorted((a, b) => a.at.localeCompare(b.at))
+      .slice(-count);
+  } finally {
+    db.close();
+  }
+}
+
+/** Everything the reviewer gets: always the same prompt, the board, and the owner's own words. */
+export const reviewText = (sheet: string, said: readonly Said[], folder: string) =>
+  [
+    PROMPT,
+    sheet,
+    ...(said.length > 0
+      ? [
+          `The owner's latest messages in this session's chat and the manager's:\n${said
+            .map(
+              (s) =>
+                `- ${stamp(Date.parse(s.at))}, ${s.where}: ${cut(s.text.replace(/\s+/g, " "), 500)}`,
+            )
+            .join("\n")}`,
+        ]
+      : []),
+    `You start in ${folder}. You can read there, in ~/Assistant (INDEX.md says where things are), ~/Documents and ~/.cache/agent-work (worktrees and scratch). Commands that only read, such as ls and grep, work, and git log, show and diff for the repository you start in; anything else is refused.`,
+  ].join("\n\n");
+
+/**
+ * Where the reviewer starts, which is the only place it can read Git history: the session's project,
+ * or for sessions that start in the home folder the code project that the task names most.
+ */
+export function folderFor(
+  stateDir: string,
+  thread: string | null,
+  text: string,
+  home = homedir(),
+): string {
+  const db = new DatabaseSync(join(stateDir, "statev2.sqlite"), { readOnly: true });
+  let root = "";
+  try {
+    const row =
+      thread === null
+        ? undefined
+        : db
+            .prepare(
+              `SELECT p.workspace_root AS root FROM orchestration_v2_projection_threads t
+              JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id = ?`,
+            )
+            .get(thread);
+    root = String(row?.root ?? "");
+  } finally {
+    db.close();
+  }
+  const code = join(home, "Documents/code");
+  if (root.startsWith(`${code}/`) && existsSync(root)) return root;
+  const words = text.toLowerCase();
+  const named = readdirSync(code, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map(({ name }) => ({ name, count: words.split(name.toLowerCase()).length - 1 }))
+    .filter(({ count }) => count > 0)
+    .toSorted((a, b) => b.count - a.count)[0];
+  return named ? join(code, named.name) : join(home, "Assistant");
+}
+
+export interface Review {
+  readonly answer: string;
+  /** New ones only; what it read again from its own cache costs little. */
+  readonly tokens: number;
+  readonly minutes: number;
+}
+
+const LONGEST_MS = 14 * 60_000;
+/** Starts the reviewer without anyone's instructions, tools that change things or a saved session. */
+export const runReview = (
+  text: string,
+  folder: string,
+  places: readonly string[] = ["Assistant", "Documents", ".cache/agent-work"].map((p) =>
+    join(homedir(), p),
+  ),
+): Promise<Review> =>
+  new Promise((resolve, reject) => {
+    const started = Date.now();
+    const child = execFile(
+      "claude",
+      [
+        ...["-p", "--model", "claude-opus-5-6", "--effort", "medium", "--setting-sources", ""],
+        ...["--strict-mcp-config", "--no-session-persistence", "--output-format", "json"],
+        ...["--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"],
+        ...["--allowedTools", ...places.map((p) => `Read(/${p}/**)`)],
+        ...["--disallowedTools", "Read(**/.env)", "Read(**/.env.*)", "Read(**/*.key)"],
+        ...["Read(**/*.pem)", "Read(**/credentials.json)", "Read(**/auth.json)"],
+      ],
+      {
+        cwd: folder,
+        env: { ...process.env, PATH: `${homedir()}/.local/bin:${process.env.PATH ?? ""}` },
+        timeout: LONGEST_MS,
+        maxBuffer: 10_000_000,
+      },
+      (error, stdout) => {
+        if (error) return reject(error);
+        try {
+          const out = JSON.parse(stdout) as {
+            readonly result?: string;
+            readonly is_error?: boolean;
+            readonly usage?: Readonly<Record<string, number>>;
+          };
+          if (out.is_error || !out.result) throw new Error(out.result ?? "no answer");
+          const used = (key: string) => out.usage?.[key] ?? 0;
+          resolve({
+            answer: out.result.trim(),
+            tokens:
+              used("input_tokens") + used("cache_creation_input_tokens") + used("output_tokens"),
+            minutes: Math.round((Date.now() - started) / 6_000) / 10,
+          });
+        } catch (cause) {
+          reject(cause as Error);
+        }
+      },
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(text);
+  });
+
+/** One line of the review log. `outcome` is left for the weekly look. */
+export interface ReviewRow {
+  readonly at: number;
+  readonly taskId: string;
+  readonly title: string;
+  readonly trigger: string;
+  readonly verdict: string;
+  readonly found: string;
+  readonly tokens: number;
+  readonly minutes: number;
+}
+export const reviewLog = (home = homedir()) => join(home, "Assistant/research/reviews/log.csv");
+
+const field = (value: string) =>
+  /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+const oneLine = (value: string) => value.replace(/\s+/g, " ").trim();
+
+/** Splits CSV text into rows of fields; a quoted field may hold commas, quotes and line breaks. */
+export function csvRows(text: string): string[][] {
+  const rows: string[][] = [[]];
+  for (const [, quoted, plain = "", end] of text.matchAll(
+    /(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r?\n|$)/g,
+  )) {
+    rows.at(-1)!.push(quoted?.replaceAll('""', '"') ?? plain);
+    if (end === "") break;
+    if (end !== ",") rows.push([]);
+  }
+  return rows.filter((row) => row.length > 1);
+}
+
+export function logReview(file: string, row: ReviewRow): void {
+  const line = [
+    stamp(row.at),
+    `${oneLine(row.title)} (${row.taskId})`,
+    row.trigger,
+    row.verdict.toUpperCase(),
+    cut(oneLine(row.found), 900),
+    String(row.tokens),
+    String(row.minutes),
+    "",
+    "",
+  ];
+  appendFileSync(file, `${line.map(field).join(",")}\n`);
+}
+
+/** Adds what came of a review to its line, unless someone wrote that already. */
+export function logChanged(file: string, at: number, taskId: string, changed: string): void {
+  const rows = csvRows(readFileSync(file, "utf8"));
+  const row = rows.findLast((r) => r[0] === stamp(at) && r[1]!.endsWith(`(${taskId})`));
+  if (!row || row[7]) return;
+  row[7] = cut(oneLine(changed), 400);
+  writeFileSync(`${file}.new`, `${rows.map((r) => r.map(field).join(",")).join("\n")}\n`);
+  renameSync(`${file}.new`, file);
+}

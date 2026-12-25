@@ -56,7 +56,7 @@ export interface GoalTask {
 export interface GoalItem {
   readonly id: string;
   readonly taskId: string | null;
-  readonly kind: "question" | "look" | "idea" | "extra" | "finding" | "leftover";
+  readonly kind: "question" | "look" | "idea" | "extra" | "finding" | "leftover" | "review";
   readonly text: string;
   readonly files: readonly string[];
   readonly forManager: boolean;

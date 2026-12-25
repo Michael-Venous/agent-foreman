@@ -13,6 +13,7 @@ import {
   type SessionState,
 } from "./GoalEngine.ts";
 import { goalDevices } from "./GoalHardware.ts";
+import { needsReview, type ReviewRow } from "./GoalReview.ts";
 import { GoalStore, criterion, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
 
 const MINUTE = 60_000;
@@ -40,6 +41,10 @@ let devices: Map<string, { held: boolean; user: string | null; queue: string[] }
 let computers: Map<string, { at: number; memory: number | null; disk: number | null }>;
 let sheets: string[];
 let verdict: string | Error;
+/** Most tests are about something else, so their tasks need no review. */
+let reviewing: boolean;
+let slow: Promise<void> | null;
+let log: Array<ReviewRow & { changed: string }>;
 let liveJobs: Set<string>;
 let engine: ReturnType<typeof makeGoalEngine>;
 
@@ -73,10 +78,18 @@ const runtime: GoalRuntime = {
   place: (id, under) => Effect.sync(() => void placed.push([id, under])),
   retire: (ids) => Effect.sync(() => void retired.push(...ids)),
   hardware: () => Effect.sync(() => ({ devices, computers })),
-  read: (sheet) => {
+  needsReview: (task) => (reviewing ? needsReview(task) : null),
+  review: async ({ sheet }) => {
     sheets.push(sheet);
-    return verdict instanceof Error ? Promise.reject(verdict) : Promise.resolve(verdict);
+    if (slow) await slow;
+    if (verdict instanceof Error) throw verdict;
+    return { answer: verdict, tokens: 60_000, minutes: 1 };
   },
+  logReview: (row) => Effect.sync(() => void log.push({ ...row, changed: "" })),
+  logChanged: (at, taskId, changed) =>
+    Effect.sync(() => {
+      log.findLast((r) => r.at === at && r.taskId === taskId)!.changed = changed;
+    }),
   jobsEnded: (ids) => (ids.some((id) => liveJobs.has(id)) ? null : ids.map((id) => `${id}: done`)),
 };
 
@@ -91,8 +104,8 @@ const end = (id: string, status = "completed") => {
     latestRunCompletedAt: now,
   });
 };
-const done = (id: string, text = "did it") => {
-  applyReport(store, id, { state: "done", text }, now);
+const done = (id: string, text = "did it", files: readonly string[] = []) => {
+  applyReport(store, id, { state: "done", text, files }, now);
   end(id);
 };
 const goal = (title = "Launch", check = false): Goal => {
@@ -128,7 +141,10 @@ beforeEach(() => {
   devices = new Map(goalDevices.map((d) => [d, { held: false, user: null, queue: [] }]));
   computers = new Map();
   sheets = [];
-  verdict = "Still improving.\nVERDICT: CONTINUE";
+  verdict = "Still improving.\nVERDICT: GO";
+  reviewing = false;
+  slow = null;
+  log = [];
   liveJobs = new Set();
   engine = makeGoalEngine(store, runtime);
 });
@@ -1322,7 +1338,7 @@ describe("measured rounds", () => {
     return made.id;
   };
 
-  it("shows the numbers to a fresh reader after two rounds without a new best", async () => {
+  it("asks the reviewer after two rounds without a new best", async () => {
     const id = await begin();
     for (const value of [6, 6.5, 6.5]) score(value);
     await work(1);
@@ -1346,6 +1362,9 @@ describe("measured rounds", () => {
     applyReport(store, "a", { state: "plan", text: "a new eruption" }, now);
     score(6.2);
     await work(2);
+    expect(log).toMatchObject([
+      { trigger: "stalled", verdict: "change", found: "Flat at 6.5.", changed: "a new eruption" },
+    ]);
     expect(sheets).toHaveLength(1);
     score(6.1);
     await work(2);
@@ -1353,7 +1372,7 @@ describe("measured rounds", () => {
     expect(sheets[1]).toContain("New plan: a new eruption");
   });
 
-  it("lets a new best answer the reader, even one that comes in while it reads", async () => {
+  it("lets a new best answer the reviewer, even one that comes in while it reads", async () => {
     const id = await begin();
     for (const value of [6, 6, 6]) score(value);
     verdict = "Flat.\nVERDICT: CHANGE";
@@ -1370,17 +1389,22 @@ describe("measured rounds", () => {
     expect(store.getTask(id)!.progress.due).toBe(false);
   });
 
-  it("sends “stop” to the manager only, and stops nothing", async () => {
+  it("sends what only the owner can decide to the manager, and stops nothing", async () => {
     const id = await begin();
     for (const value of [9, 9, 9]) score(value);
-    verdict = "Good enough.\nVERDICT: STOP";
+    verdict = "Is 9 enough?\nVERDICT: ASK OWNER";
     const before = told("a").length;
     await work(1);
     expect(told("a")).toHaveLength(before);
     expect(status(id)).toBe("working");
-    expect(wakes()).toEqual([expect.stringContaining("says to stop: Good enough.")]);
+    expect(wakes()).toEqual([expect.stringContaining("Is 9 enough?")]);
+    const [item] = store.listItems(store.getTask(id)!.goalId);
+    expect(wakes()[0]).toContain(item!.id);
+    await Effect.runPromise(engine.answer(item!.id, "The owner says 9 is fine"));
     await work(30);
+    expect(told("a")).toHaveLength(before);
     expect(wakes()).toHaveLength(1);
+    expect(log).toMatchObject([{ verdict: "ask owner", changed: "The owner says 9 is fine" }]);
   });
 
   it("asks for a measure at half time when there is none, and counts only work", async () => {
@@ -1439,7 +1463,7 @@ describe("measured rounds", () => {
     ).toEqual([expect.stringContaining("changed your part"), "[Goals] The goal changed"]);
   });
 
-  it("drops a reader's answer about an earlier round of the task", async () => {
+  it("drops a review of an earlier round of the task", async () => {
     const id = await begin();
     verdict = "Flat.\nVERDICT: CHANGE";
     for (const value of [6, 5, 5]) score(value);
@@ -1463,7 +1487,7 @@ describe("measured rounds", () => {
     expect(store.getTask(id)!.judge).toEqual({ measure: "seconds a frame", lower: true });
   });
 
-  it("goes on without a reader that can't be reached", async () => {
+  it("goes on without a reviewer that can't be reached", async () => {
     const id = await begin();
     for (const value of [6, 6, 6]) score(value);
     verdict = new Error("offline");
@@ -1488,6 +1512,185 @@ describe("measured rounds", () => {
     const prompt = told(check.threadId!)[0];
     expect(prompt).toContain("Reported: 7, below the minimum");
     expect(prompt).toContain("Build: abc123");
+  });
+});
+
+describe("reviews before a start", () => {
+  const long = { judge: { measure: "score", hours: 4 } };
+  const wakes = () => store.listWakes().map((w) => w.text);
+  const items = (g: Goal) => store.listItems(g.id).filter((i) => i.kind === "review");
+  const wait = (id: string) => store.getTask(id)!.wait;
+  const settle = async () => {
+    await tick();
+    await tick();
+  };
+  beforeEach(() => {
+    reviewing = true;
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+  });
+
+  it("looks at costly work while it waits, so a good plan loses no time", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", devices: ["3090"], ...long });
+    task(g, "small fix", { threadId: "b", judge: { measure: "tests", hours: 1 } });
+    devices.set("3090", { held: true, user: "other", queue: [] });
+    await settle();
+    expect(sent.map((s) => s.threadId)).toEqual(["b"]);
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0]).toContain("[Goal task " + film.id);
+    expect(log).toMatchObject([{ trigger: "before start", verdict: "go", tokens: 60_000 }]);
+    devices.set("3090", { held: false, user: null, queue: [] });
+    await tick();
+    expect(status(film.id)).toBe("working");
+    expect(wakes()).toEqual([]);
+  });
+
+  it("waits for the work it builds on, and is left alone when held", async () => {
+    const g = goal();
+    const first = task(g, "one", { threadId: "a", judge: { measure: "x", hours: 1 } });
+    task(g, "two", { threadId: "b", after: [first.id], ...long });
+    task(g, "three", { threadId: "c", held: "not yet", ...long });
+    await settle();
+    expect(sheets).toEqual([]);
+    done("a", "did it", ["x"]);
+    await settle();
+    expect(sheets).toHaveLength(1);
+  });
+
+  it("starts after 15 minutes when the review isn't back, and passes it on later", async () => {
+    let finish = () => {};
+    slow = new Promise((resolve) => void (finish = resolve));
+    verdict = "Test the cause first.\nVERDICT: CHANGE";
+    const film = task(goal(), "film", { threadId: "a", devices: ["3090"], ...long });
+    await tick();
+    expect(wait(film.id)).toBe("Being reviewed first");
+    // It keeps its device meanwhile.
+    expect(store.getTask(film.id)!.has).toEqual(["3090"]);
+    now += 14 * MINUTE;
+    await tick();
+    expect(status(film.id)).toBe("waiting");
+    now += MINUTE;
+    await tick();
+    expect(status(film.id)).toBe("working");
+    finish();
+    await settle();
+    expect(wakes()).toEqual([expect.stringContaining("It has started already.")]);
+    expect(sent.map((s) => s.threadId)).toEqual(["a"]);
+  });
+
+  it("gives the manager time to change the plan, and doesn't review that answer again", async () => {
+    verdict = "Test the cause first.\nVERDICT: CHANGE";
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", ...long });
+    await settle();
+    expect(wait(film.id)).toBe("Reviewed, and waiting for the manager's answer");
+    expect(wakes()).toEqual([expect.stringMatching(/would change the plan[^]*Test the cause/)]);
+    expect(items(g)).toMatchObject([{ status: "open", forManager: true }]);
+    store.updateTask(film.id, { brief: "Test the cause, then film" });
+    await tick();
+    expect(status(film.id)).toBe("working");
+    expect(sheets).toHaveLength(1);
+    expect(log).toMatchObject([{ verdict: "change", changed: "The manager changed the plan" }]);
+    expect(items(g)).toMatchObject([{ status: "closed" }]);
+  });
+
+  it("starts on the manager's answer, or without one", async () => {
+    verdict = "Hm.\nVERDICT: CHANGE";
+    const g = goal();
+    const one = task(g, "one", { threadId: "a", ...long });
+    const two = task(g, "two", { threadId: "b", ...long });
+    await settle();
+    const mine = items(g).find((i) => i.taskId === one.id)!;
+    await Effect.runPromise(engine.answer(mine.id, "Checked: it already does that"));
+    await tick();
+    expect(status(one.id)).toBe("working");
+    expect(status(two.id)).toBe("waiting");
+    now += 15 * MINUTE;
+    await tick();
+    expect(status(two.id)).toBe("working");
+    expect(sent.map((s) => s.threadId)).toEqual(["a", "b"]);
+    done("b", "did it", ["x"]);
+    await tick();
+    expect(log.map((r) => r.changed)).toEqual([
+      "Checked: it already does that",
+      "Not answered before the work ended",
+    ]);
+  });
+
+  it("reviews a plan again when it changed after a go", async () => {
+    const film = task(goal(), "film", { threadId: "a", devices: ["3090"], ...long });
+    devices.set("3090", { held: true, user: "other", queue: [] });
+    await settle();
+    store.updateTask(film.id, { brief: "Something else" });
+    await settle();
+    expect(sheets).toHaveLength(2);
+    expect(sheets[1]).toContain("Something else");
+  });
+
+  it("logs a review whose plan changed while it ran, and doesn't use it", async () => {
+    let finish = () => {};
+    slow = new Promise((resolve) => void (finish = resolve));
+    verdict = "Old point.\nVERDICT: CHANGE";
+    const film = task(goal(), "film", { threadId: "a", ...long });
+    await tick();
+    store.updateTask(film.id, { brief: "Something else" });
+    await tick();
+    verdict = "Fine.\nVERDICT: GO";
+    finish();
+    await settle();
+    await tick();
+    expect(status(film.id)).toBe("working");
+    expect(log.some((r) => r.changed.startsWith("Not used"))).toBe(true);
+    expect(wakes()).toEqual([]);
+  });
+
+  it("never starts what publishes without a review of its newest state", async () => {
+    let finish = () => {};
+    slow = new Promise((resolve) => void (finish = resolve));
+    const g = goal();
+    const build = task(g, "build", { threadId: "b", judge: { measure: "x", hours: 1 } });
+    const small = { judge: { measure: "live", hours: 0.5 } };
+    const post = task(g, "Publish it", { threadId: "a", after: [build.id], ...small });
+    await tick();
+    applyReport(store, "b", { state: "done", text: "built", files: ["x"], build: "abc123" }, now);
+    end("b");
+    await tick();
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0]).toContain("abc123");
+    expect(sheets[0]).toContain("exact build");
+    now += 120 * MINUTE;
+    await tick();
+    expect(wait(post.id)).toBe("Being reviewed first");
+    verdict = "Is it public?\nVERDICT: ASK OWNER";
+    finish();
+    await settle();
+    now += 120 * MINUTE;
+    await tick();
+    expect(wait(post.id)).toBe("Reviewed, and waiting for the manager's answer");
+    // The owner's answer in its chat is newer than the review.
+    slow = null;
+    verdict = "Both match.\nVERDICT: GO";
+    sessions.set("a", { ...idle, lastOwnerMessageAt: now });
+    now += MINUTE;
+    await settle();
+    expect(sheets).toHaveLength(2);
+    expect(status(post.id)).toBe("working");
+    expect(log.map((r) => r.changed)).toEqual(["The owner spoke since", ""]);
+  });
+
+  it("goes on without a reviewer that fails, except to publish", async () => {
+    verdict = new Error("usage limit");
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", ...long });
+    const post = task(g, "Upload the film", { threadId: "b" });
+    for (let i = 0; i < 5; i++) await tick();
+    expect(status(film.id)).toBe("working");
+    expect(status(post.id)).toBe("waiting");
+    expect(wakes()).toEqual([expect.stringMatching(/“Upload the film”.*could not be reviewed/)]);
+    expect(log).toHaveLength(2);
+    await Effect.runPromise(engine.answer(items(g)[0]!.id, "Checked it myself"));
+    await tick();
+    expect(status(post.id)).toBe("working");
   });
 });
 

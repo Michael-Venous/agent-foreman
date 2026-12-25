@@ -1,0 +1,107 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  csvRows,
+  folderFor,
+  logChanged,
+  logReview,
+  needsReview,
+  ownerWords,
+  verdictOf,
+  withoutVerdict,
+} from "./GoalReview.ts";
+
+let dir: string;
+beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), "review-"))));
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("which work is reviewed", () => {
+  const why = (title: string, hours?: number, kind: "work" | "check" = "work") =>
+    needsReview({ kind, title, judge: hours === undefined ? null : { measure: "x", hours } });
+
+  it("always takes what publishes, however short", () => {
+    for (const title of [
+      "Upload the Unreal reel to YouTube",
+      "Publish on Gumroad and check it",
+      "Submit 1.2.1 to Superhive",
+      "Release Aquaris",
+    ])
+      expect(why(title, 0.5)).toBe("publishes");
+    expect(why("Improve the compost and poster scene", 1)).toBeNull();
+  });
+
+  it("takes renders and bakes, but not work on the computer that does them", () => {
+    expect(why("Render the large-scale hero shot", 1)).toBe("renders");
+    expect(why("Light, rebake and render the film", 1)).toBe("renders");
+    expect(why("Clean the render PC, Mac and laptop", 1)).toBeNull();
+  });
+
+  it("takes long work and work that nobody timed, and leaves the rest and all checks", () => {
+    expect(why("Build the solver", 6)).toBe("long");
+    expect(why("Build the solver")).toBe("unknown");
+    expect(why("Fix a label", 1)).toBeNull();
+    expect(why("Publish it", 6, "check")).toBeNull();
+  });
+});
+
+it("takes the last verdict and leaves it out of the message", () => {
+  const answer = "Not VERDICT: GO yet.\nScores are flat.\n**VERDICT: CHANGE**";
+  expect(verdictOf(answer)).toBe("change");
+  expect(withoutVerdict("Scores are flat.\n\n`VERDICT: ASK OWNER`")).toBe("Scores are flat.");
+  expect(verdictOf("VERDICT: ASK OWNER")).toBe("ask owner");
+  expect(verdictOf("no idea")).toBeNull();
+});
+
+it("logs each review on its own line and adds what came of it once", () => {
+  const file = join(dir, "log.csv");
+  const old =
+    'time,work,trigger,verdict,found,tokens,minutes,changed,outcome\n1,"a, b",x,GO,"says ""hi""",1,2,,\n';
+  writeFileSync(file, old);
+  const row = { at: 0, taskId: "t-1", title: "Film, long", trigger: "before start" };
+  logReview(file, { ...row, verdict: "change", found: "One.\n\nTwo", tokens: 5, minutes: 1.5 });
+  expect(readFileSync(file, "utf8").startsWith(old)).toBe(true);
+  logChanged(file, 0, "t-1", "Brief rewritten,\nshorter");
+  logChanged(file, 0, "t-1", "again");
+  logChanged(file, 0, "t-none", "nobody");
+  const rows = csvRows(readFileSync(file, "utf8"));
+  expect(rows).toHaveLength(3);
+  expect(rows[1]).toEqual(["1", "a, b", "x", "GO", 'says "hi"', "1", "2", "", ""]);
+  expect(rows[2]!.slice(1)).toEqual([
+    ...["Film, long (t-1)", "before start", "CHANGE", "One. Two", "5", "1.5"],
+    ...["Brief rewritten, shorter", ""],
+  ]);
+});
+
+it("reads the owner's own words and starts in the project the task names", () => {
+  const db = new DatabaseSync(join(dir, "statev2.sqlite"));
+  db.exec(`CREATE TABLE orchestration_v2_projection_messages (thread_id, role, created_at, payload_json);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id, project_id, payload_json);
+    CREATE TABLE projection_projects (project_id, workspace_root);`);
+  const code = join(dir, "Documents/code");
+  for (const name of ["aquaris", "fumaris"]) mkdirSync(join(code, name), { recursive: true });
+  db.prepare("INSERT INTO projection_projects VALUES ('home', ?), ('water', ?)").run(
+    dir,
+    join(code, "aquaris"),
+  );
+  const thread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)");
+  thread.run("a", "home", '{"title":"film"}');
+  thread.run("w", "water", '{"title":"sea"}');
+  const say = (id: string, at: string, text: string, more: object = {}) =>
+    db
+      .prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, 'user', ?, ?)")
+      .run(id, at, JSON.stringify({ text, createdBy: "user", ...more }));
+  say("a", "2026-12-24T10:00:00Z", "make it blue");
+  say("a", "2026-12-24T11:00:00Z", "[Goals] carry on", { createdBy: "agent" });
+  say("a", "2026-12-24T12:00:00Z", "from a session", { senderThreadId: "b" });
+  say("m", "2026-12-24T09:00:00Z", "elsewhere");
+  db.close();
+  expect(ownerWords(dir, ["a"]).map((s) => [s.where, s.text])).toEqual([["film", "make it blue"]]);
+  expect(folderFor(dir, "w", "about fumaris", dir)).toBe(join(code, "aquaris"));
+  expect(folderFor(dir, "a", "fumaris and Aquaris and Fumaris", dir)).toBe(join(code, "fumaris"));
+  expect(folderFor(dir, "a", "nothing named", dir)).toBe(join(dir, "Assistant"));
+  expect(folderFor(dir, null, "nothing named", dir)).toBe(join(dir, "Assistant"));
+});

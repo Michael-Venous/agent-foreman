@@ -18,7 +18,14 @@ export type GoalTaskStatus =
   | "cancelled";
 /** auto keeps the conversation for the same goal and clears it for a new one. */
 export type GoalTaskContext = "auto" | "keep" | "compact" | "clear";
-export type GoalItemKind = "question" | "look" | "idea" | "extra" | "finding" | "leftover";
+export type GoalItemKind =
+  | "question"
+  | "look"
+  | "idea"
+  | "extra"
+  | "finding"
+  | "leftover"
+  | "review";
 
 /** One requirement of a goal. Its id stays when the list is reordered, added to or reworded. */
 export interface GoalCriterion {
@@ -116,17 +123,32 @@ export interface GoalProgress {
   readonly rounds: readonly GoalRound[];
   /** Milliseconds in a turn or with an own job on a device. */
   readonly worked: number;
-  /** Measured rounds when a fresh reader last looked. */
+  /** Measured rounds when the reviewer last looked. */
   readonly read: number;
   readonly half: boolean;
   /** Its session was asked for a measure. */
   readonly asked: boolean;
   /** The manager heard that the time limit passed. */
   readonly over: boolean;
-  /** The reader said to change, and the session has not answered yet. */
+  /** The reviewer said to change, and the session has not answered yet. */
   readonly due: boolean;
   readonly verdict: string | null;
   readonly final: number | null;
+  /** The review before it started, or null when it had none yet. */
+  readonly start: GoalReviewed | null;
+  /** When a review was logged that still lacks what came of it. */
+  readonly unanswered: number | null;
+}
+
+/** What the independent reviewer said about a task before it started. */
+export interface GoalReviewed {
+  readonly at: number;
+  /** The plan it was about, see `planOf` in GoalEngine. */
+  readonly plan: string;
+  /** Null when it could not be reviewed. */
+  readonly verdict: "go" | "change" | "ask owner" | null;
+  /** The item the manager answers, when it found something. */
+  readonly itemId: string | null;
 }
 export const noProgress: GoalProgress = {
   rounds: [],
@@ -138,6 +160,8 @@ export const noProgress: GoalProgress = {
   due: false,
   verdict: null,
   final: null,
+  start: null,
+  unanswered: null,
 };
 
 export interface GoalTask {
