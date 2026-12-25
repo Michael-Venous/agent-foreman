@@ -308,28 +308,28 @@ const makeRuntime = Effect.gen(function* () {
         const threadId = ThreadId.make(`goal-session:${input.key}`);
         // The board knows where it belongs, so it has its place before any page can show it.
         yield* place(threadId, input);
-        yield* threads.dispatch({
-          type: "thread.create",
-          createdBy: "agent",
-          creationSource: "server",
-          commandId: CommandId.make(input.key),
-          threadId,
-          projectId: like.projectId,
-          title: input.title.slice(0, 80),
-          titleRenamed: true,
-          modelSelection: input.model
-            ? {
-                instanceId: ProviderInstanceId.make(input.model.instanceId),
-                model: input.model.model,
-              }
-            : like.modelSelection,
-          runtimeMode: like.runtimeMode,
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        }).pipe(
-          Effect.tapError(() => Effect.sync(() => graph.removeNodes([threadId]))),
-        );
+        yield* threads
+          .dispatch({
+            type: "thread.create",
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make(input.key),
+            threadId,
+            projectId: like.projectId,
+            title: input.title.slice(0, 80),
+            titleRenamed: true,
+            modelSelection: input.model
+              ? {
+                  instanceId: ProviderInstanceId.make(input.model.instanceId),
+                  model: input.model.model,
+                }
+              : like.modelSelection,
+            runtimeMode: like.runtimeMode,
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          })
+          .pipe(Effect.tapError(() => Effect.sync(() => graph.removeNodes([threadId]))));
         return String(threadId);
       }).pipe(Effect.mapError(asError)),
     place,
