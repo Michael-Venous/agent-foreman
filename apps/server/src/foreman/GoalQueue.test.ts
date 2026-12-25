@@ -25,9 +25,10 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { applyReport, approveGoal, makeGoalEngine } from "./GoalEngine.ts";
+import { applyReport, approveGoal, makeGoalEngine, type GoalRuntime } from "./GoalEngine.ts";
 import { goalDevices, type GoalDevice } from "./GoalHardware.ts";
 import { makeKeeper } from "./GoalQueue.ts";
+import { needsReview } from "./GoalReview.ts";
 import { makeRuntime } from "./GoalService.ts";
 import { criterion, getGoalStoreForStateDir, type GoalTaskPatch } from "./GoalStore.ts";
 
@@ -68,7 +69,10 @@ const layerTest = ThreadManagementService.layer.pipe(
 const HALF = 31_000;
 
 /** A session at work on a task, with other people's messages in its queue. */
-const setup = Effect.fnUntraced(function* (patch: GoalTaskPatch = {}) {
+const setup = Effect.fnUntraced(function* (
+  patch: GoalTaskPatch = {},
+  over: (real: GoalRuntime) => Partial<GoalRuntime> = () => ({}),
+) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const store = getGoalStoreForStateDir((yield* ServerConfig).stateDir);
   const threadId = ThreadId.make("session");
@@ -94,11 +98,15 @@ const setup = Effect.fnUntraced(function* (patch: GoalTaskPatch = {}) {
     now: () => Date.now() + later,
     said: () => [],
     needsReview: () => null,
+    // The real ones write to the owner's log.
+    logReview: () => Effect.void,
+    logChanged: () => Effect.void,
     hardware: () =>
       Effect.succeed({
         devices: new Map(goalDevices.map((d) => [d, { held: false, user: null, queue: [] }])),
         computers: new Map(),
       }),
+    ...over(real),
   });
   const send = (
     id: string,
@@ -331,5 +339,62 @@ live(
     yield* engine.tick;
     assert.deepEqual(yield* board, []);
     assert.include(store.getTask(next.id), { status: "waiting", round: 1, startedAt: null });
+  }),
+);
+
+// 25 December, 16:51 to 16:54: publishing Fumaris for Blender 2.3.0.
+live(
+  "starts reviewed work with the manager's answer, the newest brief and goal, and nothing twice",
+  Effect.gen(function* () {
+    let free = false;
+    const { store, engine, goal, task, look, board } = yield* setup({}, (real) => ({
+      needsReview: (t) => (t.title.startsWith("Publish") ? needsReview(t) : null),
+      review: () =>
+        Promise.resolve({
+          answer: "The text list misses the manual.\nVERDICT: CHANGE",
+          tokens: 0,
+          minutes: 0,
+        }),
+      session: (id) =>
+        real.session(id).pipe(
+          Effect.map((s) => ({
+            ...s,
+            lastOwnerMessageAt: null,
+            ...(free ? { idle: true, busy: null, working: false } : {}),
+          })),
+        ),
+    }));
+    // Its session knows the goal from the work before.
+    store.updateTask(task().id, { status: "done" });
+    const publish = store.createTask(goal.id, {
+      ...{ title: "Publish the Blender update and check it", brief: "Upload it" },
+      ...{ threadId: "session", devices: [], judge: { measure: "It bakes", hours: 3 } },
+    });
+    store.updateGoal(goal.id, { result: "Customers get the new solver" });
+    engine.announce(store.getGoal(goal.id)!);
+    store.updateTask(publish.id, { brief: "Correct the text, then upload it" });
+    engine.announcePart(store.getTask(publish.id)!);
+    yield* look;
+    yield* Effect.promise(() => Promise.resolve());
+    yield* look;
+    const review = store.listItems(goal.id).find((i) => i.kind === "review")!;
+    assert.equal(review.status, "open");
+    const answer = "Go ahead. 1. Correct DOCUMENTATION.md:94. 2. Only repack. 3. Copy to core/sell.";
+    yield* engine.answer(review.id, answer, undefined, "manager");
+    free = true;
+    yield* look;
+    free = false;
+    assert.equal(store.getTask(publish.id)!.status, "working");
+    yield* look;
+    yield* look;
+    const all = yield* board;
+    const count = (part: string) => all.join("\n").split(part).length - 1;
+    assert.deepEqual(
+      [answer, "Your part: Correct the text, then upload it", "Customers get the new solver"].map(
+        count,
+      ),
+      [1, 1, 1],
+    );
+    assert.lengthOf(all, 1);
   }),
 );

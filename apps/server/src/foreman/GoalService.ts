@@ -26,6 +26,7 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   FINISHED,
+  keptFrom,
   STARTED,
   approveGoal,
   expectPause,
@@ -1069,6 +1070,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         break;
       }
       if (item.kind !== "look") {
+        if (item.kind === "review")
+          note = keptFrom(item.taskId ? store.getTask(item.taskId) : null, item) ?? note;
         yield* engine.answer(item.id, reply, undefined, by);
         // The owner's words also lift the pause or the step that they are about.
         const asker = item.taskId ? store.getTask(item.taskId)?.threadId : null;

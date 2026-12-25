@@ -167,6 +167,36 @@ describe("usage limits", () => {
 });
 
 describe("goal actions", () => {
+  it("says when the answer to a review doesn't reach the session", async () => {
+    const goalId = only().id;
+    const work = store.createTask(goalId, { title: "Publish it", threadId: "s" });
+    const answer = async (plan: boolean, patch: Parameters<GoalStore["updateTask"]>[1]) => {
+      store.updateTask(work.id, patch);
+      const item = store.addItem({
+        ...{ goalId, taskId: work.id, kind: "review" as const, text: "Misses the manual" },
+        ...{ files: [], forManager: true },
+      });
+      store.setProgress(work.id, {
+        start: {
+          at: 1,
+          asked: 1,
+          plan: "plan 1",
+          verdict: "change",
+          itemId: plan ? item.id : null,
+        },
+      });
+      return JSON.stringify(
+        await act({ action: "answer", itemId: item.id, text: "Correct it" }, manager),
+      );
+    };
+    const silent = /session|log/;
+    expect(await answer(true, { status: "waiting" })).not.toMatch(silent);
+    expect(store.getMeta(`news:${work.id}`)).toContain("Correct it");
+    expect(await answer(true, { status: "gate" })).toContain("only if it goes on");
+    expect(await answer(false, { status: "working" })).toContain("only goes in the log");
+    expect(await answer(true, { status: "done" })).toContain("work has ended");
+  });
+
   it("saves goals as drafts and keeps checked lines through an edit", async () => {
     expect(only()).toMatchObject({ status: "draft", title: "Launch" });
     expect(only().doneWhen.map((c) => c.text)).toEqual(["a", "b"]);

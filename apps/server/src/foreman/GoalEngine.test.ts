@@ -2289,7 +2289,10 @@ describe("reviews before a start", () => {
     const two = task(g, "two", { threadId: "b", ...long });
     await settle();
     const mine = items(g).find((i) => i.taskId === one.id)!;
-    await Effect.runPromise(engine.answer(mine.id, "Checked: it already does that"));
+    await Effect.runPromise(
+      engine.answer(mine.id, "Checked: it already does that", undefined, "manager"),
+    );
+    expect(sent).toEqual([]);
     await tick();
     expect(status(one.id)).toBe("working");
     expect(status(two.id)).toBe("waiting");
@@ -2297,12 +2300,68 @@ describe("reviews before a start", () => {
     await tick();
     expect(status(two.id)).toBe("working");
     expect(sent.map((s) => s.threadId)).toEqual(["a", "b"]);
+    expect(sent[0]!.text).toContain(
+      "The manager's answer to the independent review of this plan, which adds to your part:\n\nChecked: it already does that",
+    );
     done("b", "did it", ["x"]);
     await tick();
     expect(log.map((r) => r.changed)).toEqual([
       "Checked: it already does that",
       "Not answered before the work ended",
     ]);
+  });
+
+  it("gives the manager's answer to a session that started without it, or once it goes on", async () => {
+    verdict = "Hm.\nVERDICT: CHANGE";
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", ...long });
+    const cut = task(g, "cut", { threadId: "b", ...long });
+    await settle();
+    now += 15 * MINUTE;
+    await tick();
+    expect([status(film.id), status(cut.id)]).toEqual(["working", "working"]);
+    const answer = (id: string, text: string) =>
+      Effect.runPromise(
+        engine.answer(items(g).find((i) => i.taskId === id)!.id, text, undefined, "manager"),
+      );
+    failSends = true;
+    await expect(answer(film.id, "Test the cause")).rejects.toThrow("offline");
+    failSends = false;
+    await answer(film.id, "Test the cause");
+    expect(sent.at(-1)).toMatchObject({ threadId: "a", mode: "auto" });
+    expect(sent.at(-1)!.text).toMatch(/review of this plan[^]*Test the cause/);
+    await expect(answer(film.id, "And more")).rejects.toThrow("doesn't get this");
+    await Effect.runPromise(engine.pause(store.getGoal(g.id)!, true, null));
+    const before = sent.length;
+    await answer(cut.id, "Shorter");
+    expect(sent).toHaveLength(before);
+    end("b");
+    store.updateGoal(g.id, { status: "active" });
+    await tick();
+    expect(sent.filter((s) => s.text.includes("Shorter"))).toMatchObject([{ threadId: "b" }]);
+  });
+
+  it("keeps the answer and a changed goal for the next try when a start fails", async () => {
+    verdict = "Hm.\nVERDICT: CHANGE";
+    const g = goal();
+    task(g, "one", { threadId: "a", judge: { measure: "x", hours: 1 } });
+    await tick();
+    done("a", "did it", ["x"]);
+    const post = task(g, "Publish it", { threadId: "a", ...long });
+    store.updateGoal(g.id, { result: "It flies" });
+    engine.announce(store.getGoal(g.id)!);
+    await settle();
+    await Effect.runPromise(engine.answer(items(g)[0]!.id, "Only the text", undefined, "manager"));
+    failSends = true;
+    await tick();
+    expect(status(post.id)).toBe("waiting");
+    failSends = false;
+    await tick();
+    expect(status(post.id)).toBe("working");
+    expect(sent.at(-1)!.text).toMatch(/Result: It flies[^]*Only the text/);
+    now += MINUTE;
+    await tick();
+    expect(sent).toHaveLength(2);
   });
 
   it("reviews a plan again when it changed after a go", async () => {

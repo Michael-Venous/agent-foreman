@@ -358,7 +358,14 @@ const changedPart = (store: GoalStore, task: GoalTask) =>
 
 const PROOF = `In \`evidence\`, item is the id of the requirement a proof is for. Leave item out for a point that only your own part has.`;
 
-export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: boolean): string {
+export function taskPrompt(
+  store: GoalStore,
+  goal: Goal,
+  task: GoalTask,
+  full: boolean,
+  /** The goal's text changed since a session that knows the goal may have read it. */
+  changed = false,
+): string {
   const background = task.after.flatMap((ref) => {
     const dependency = store.getTask(ref) ?? store.getGoal(ref);
     if (!dependency?.summary) return [];
@@ -404,9 +411,11 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
     // Without the list, a follow-up numbers its proof by its own brief.
     ...(full
       ? [`Goal: ${goal.title}`, ...goalText(goal)]
-      : goal.doneWhen.length > 0
-        ? [`The goal is done when:\n${requirementLines(goal).join("\n")}`]
-        : []),
+      : changed
+        ? goalText(goal)
+        : goal.doneWhen.length > 0
+          ? [`The goal is done when:\n${requirementLines(goal).join("\n")}`]
+          : []),
     ...agreedText(store, goal.id),
     ...(changedPart(store, task) ? [changedPart(store, task)] : []),
     ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
@@ -556,6 +565,17 @@ const toResume = (store: GoalStore, { id, status, round }: GoalTask) =>
 
 /** Set on work whose OK from the owner comes after the check. */
 const gateKey = (taskId: string) => `gate-after-check:${taskId}`;
+
+/** Why the answer to a review doesn't reach the session, or null when it does. */
+export function keptFrom(task: GoalTask | null, item: GoalItem): string | null {
+  if (!task || FINISHED.has(task.status))
+    return "That work has ended, so its session doesn't get this.";
+  if (task.progress.start?.itemId !== item.id)
+    return "This only goes in the log. To tell its session, change its brief.";
+  return task.status === "gate"
+    ? "That work waits for the owner, so its session gets this only if it goes on."
+    : null;
+}
 
 /** Asks the owner about work that went to the check first. */
 export function openGates(store: GoalStore, goalId: string): void {
@@ -1188,6 +1208,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     // The text has every change up to now, so only later ones are passed on after it.
     const goal = store.getGoal(view.id) ?? view;
     const task = store.getTask(old.id) ?? old;
+    const changed = !!store.getMeta(changedKey(task.id, "goal"));
     for (const what of ["part", "goal"] as const) store.setMeta(changedKey(task.id, what), "");
     const news = newsOf(store, task.id);
     store.setMeta(restKey(task.id), "");
@@ -1198,7 +1219,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     keeper.remember(task, {
       hardware: hardwareLine(task) ?? "",
       part: task.kind === "check" ? "" : changedPart(store, task),
-      goal: full ? goalBlock(store, goal) : doneBlock(store, goal),
+      goal: full || changed ? goalBlock(store, goal) : doneBlock(store, goal),
       news,
     });
     const run = yield* attempt(
@@ -1208,7 +1229,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         threadId,
         key: key(task, `start:${task.nudges}`),
         text: [
-          taskPrompt(store, goal, task, full),
+          taskPrompt(store, goal, task, full, changed),
           ...marked(goal, `${task.brief}\n${task.note ?? ""}`),
           ...news,
         ].join("\n\n"),
@@ -1217,8 +1238,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         from: managerOf(store, goal),
       }),
     );
-    if (run === null)
+    if (run === null) {
+      if (changed) noteChange(task, "goal");
       return store.setMeta(newsKey(task.id), JSON.stringify([...news, ...newsOf(store, task.id)]));
+    }
     store.updateTask(task.id, {
       status: "working",
       startedAt: runtime.now(),
@@ -1628,7 +1651,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         ? "It publishes, so it waits for you."
         : `Without an answer it starts by itself ${REVIEW_MS / 60_000} minutes after this, or after it is ready.`;
     const how = (id: string) =>
-      `Check the points at their source. ${next} Change its brief, or use answer with itemId ${id} and what you decided.`;
+      `Check the points at their source. ${next} Change its brief, or use answer with itemId ${id} and what you decided. Its session gets your answer but hasn't seen this review, so write out what it should do.`;
     const itemId =
       verdict === "go" || (verdict === null && !strict)
         ? null
@@ -1702,7 +1725,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         goal,
         task,
         plan,
-        planSheet(reason, taskPrompt(store, goal, task, true), runtime.now()),
+        planSheet(
+          reason,
+          // With what the manager answered to an earlier review, because its session gets that too.
+          [taskPrompt(store, goal, task, true), ...newsOf(store, taskId)].join("\n\n"),
+          runtime.now(),
+        ),
       );
     if (spokeAt === null || (reviewed && !open)) return null;
     if (strict)
@@ -1734,9 +1762,36 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const item = store.getItem(itemId);
     const task = item?.taskId ? store.getTask(item.taskId) : null;
     if (!item || item.status === "closed")
-      return yield* Effect.fail(new Error("That item is already closed."));
+      return yield* Effect.fail(
+        new Error(
+          item?.kind === "review"
+            ? `That review is already settled (${(item.answer ?? "no answer").slice(0, 160)}), so its session doesn't get this. Put it in the brief instead.`
+            : "That item is already closed.",
+        ),
+      );
     if (item.kind === "review") {
       if (!reply) return yield* Effect.fail(new Error("Say in text what you decided, and why."));
+      const about = store.getGoal(item.goalId);
+      const plan = task?.progress.start?.itemId === item.id;
+      if (about && task && plan && !FINISHED.has(task.status)) {
+        const news = [
+          `The ${by}'s answer to the independent review of this plan, which adds to your part:`,
+          reply,
+          ...(by === "manager" ? marked(about, reply) : []),
+        ].join("\n\n");
+        // Its start or the message when it goes on has it. Only a session at work gets it now.
+        if (atRest(store, task) || (task.status !== "working" && task.status !== "stuck"))
+          store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), news]));
+        else {
+          yield* runtime.send({
+            threadId: task.threadId!,
+            key: `goal-answer:${item.id}`,
+            text: `[Goals] ${news}`,
+            mode: "auto",
+          });
+          store.updateTask(task.id, { nudges: 0 });
+        }
+      }
       return yield* settleReview(item, reply);
     }
     if (asksToGoOn(item)) {
@@ -2510,7 +2565,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           task,
           said,
           (id) =>
-            `the reviewer has something for the owner to decide about “${task.title}” (${task.id}, ${standing(task) ?? "no numbers"}), which stopped getting better. It carries on meanwhile, and its session wasn't told. Ask the owner only if the board and their words don't settle it. Change its brief if needed, then use answer with itemId ${id} and what you decided.`,
+            `the reviewer has something for the owner to decide about “${task.title}” (${task.id}, ${standing(task) ?? "no numbers"}), which stopped getting better. It carries on meanwhile, and its session wasn't told. Ask the owner only if the board and their words don't settle it. Change its brief if needed, then use answer with itemId ${id} and what you decided. That answer only goes in the log.`,
         );
       return store.setProgress(taskId, {
         read: bestOf(task)?.rounds ?? 0,
@@ -2624,7 +2679,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (told.news!.length > 0)
         store.setMeta(newsKey(id), JSON.stringify([...told.news!, ...newsOf(store, id)]));
       // It never began, so it starts anew once it may.
-      if (task.status === "working" && keys.some((k) => k.startsWith(`goal:${id}:${round}:start:`)))
+      if (
+        task.status === "working" &&
+        keys.some((k) => k.startsWith(`goal:${id}:${round}:start:`))
+      ) {
+        if (told.goal?.startsWith("Result: ")) noteChange(task, "goal");
         store.updateTask(id, {
           status: "waiting",
           round: round + 1,
@@ -2632,7 +2691,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           // Its session never read the goal, so the next start has it in full again.
           ...(told.goal?.startsWith("Result: ") ? { startedAt: null } : {}),
         });
-      else if (told.goal || keys.some((k) => k.startsWith("goal-change:") && k.includes(":goal:")))
+      } else if (
+        told.goal ||
+        keys.some((k) => k.startsWith("goal-change:") && k.includes(":goal:"))
+      )
         noteChange(task, "goal");
     }
   });
