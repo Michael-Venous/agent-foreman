@@ -25,6 +25,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { getPrimaryGoals, goalAction, GoalActionInput, type Goals } from "./GoalService.ts";
+import { latestProofs } from "./GoalProof.ts";
 import { standing } from "./GoalRounds.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
@@ -110,6 +111,7 @@ const runningGoals = Effect.suspend(() => {
 const goalBoard = (goals: Goals) => ({
   goals: goals.store.listGoals({ finished: 30 }).map((goal) => ({
     ...goal,
+    proofs: latestProofs(goal),
     tasks: goal.tasks.map(({ progress, ...task }) => ({
       ...task,
       standing: standing({ judge: task.judge, progress }),
@@ -353,10 +355,7 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       if (hardware !== undefined) store.setMeta("gpu-policy:" + id, encodeHardware(hardware));
       if (typeof objective === "string")
         store.setMeta("objective:" + id, objective.trim().slice(0, 200));
-      if (
-        typeof home === "string" &&
-        ["", ...devices].includes(home)
-      )
+      if (typeof home === "string" && ["", ...devices].includes(home))
         store.setMeta("home:" + id, home);
       return jsonOk({ ok: true });
     }).pipe(Effect.catch(handleError)),
@@ -482,7 +481,9 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       } else if (typeof body.batchId === "string" && body.batchId.trim()) {
         cancelled.push(...store.cancelBatch(body.batchId.trim(), reason));
       } else if (typeof body.childId === "string" && body.childId.trim()) {
-        cancelled.push(...store.cancelActiveAssignmentsForChild(body.childId.trim(), reason, workspaceId));
+        cancelled.push(
+          ...store.cancelActiveAssignmentsForChild(body.childId.trim(), reason, workspaceId),
+        );
       } else {
         return jsonOk({ error: "Provide assignmentId, batchId, or childId." }, 400);
       }
@@ -825,7 +826,9 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       const url = new URL(request.url, "http://127.0.0.1");
       const rawDays = Number(url.searchParams.get("days") ?? DEFAULT_OFF_GRAPH_INACTIVE_DAYS);
       const minInactiveDays =
-        Number.isFinite(rawDays) && rawDays >= 1 ? Math.floor(rawDays) : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+        Number.isFinite(rawDays) && rawDays >= 1
+          ? Math.floor(rawDays)
+          : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
       const store = getNodeGraphStoreForStateDir(config.stateDir);
       return jsonOk(previewPruneInactiveOffGraph(config.stateDir, store, { minInactiveDays }));
     }).pipe(Effect.catch(handleError)),
@@ -842,7 +845,9 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       const body = yield* readJsonBody();
       const rawDays = Number(body.days ?? DEFAULT_OFF_GRAPH_INACTIVE_DAYS);
       const minInactiveDays =
-        Number.isFinite(rawDays) && rawDays >= 1 ? Math.floor(rawDays) : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+        Number.isFinite(rawDays) && rawDays >= 1
+          ? Math.floor(rawDays)
+          : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
       const deleteProviderHistory = body.deleteProviderHistory !== false;
       const dryRun = body.dryRun === true;
       const store = getNodeGraphStoreForStateDir(config.stateDir);

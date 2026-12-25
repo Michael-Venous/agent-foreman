@@ -158,9 +158,11 @@ describe("goal actions", () => {
   it("saves goals as drafts and keeps checked lines through an edit", async () => {
     expect(only()).toMatchObject({ status: "draft", title: "Launch" });
     expect(only().doneWhen.map((c) => c.text)).toEqual(["a", "b"]);
-    store.updateGoal(only().id, { doneWhen: [{ text: "a", met: true, evidence: "ran it" }] });
-    await act({ action: "save_goal", goalId: only().id, doneWhen: ["a", "c"] });
-    expect(only().doneWhen.map((c) => c.met)).toEqual([true, false]);
+    const [a] = only().doneWhen;
+    store.updateGoal(only().id, { doneWhen: [{ ...a!, met: true, metBy: "p-1" }] });
+    await act({ action: "save_goal", goalId: only().id, doneWhen: ["c", "a"] });
+    expect(only().doneWhen.map((c) => c.met)).toEqual([false, true]);
+    expect(only().doneWhen[1]!.id).toBe(a!.id);
     expect(only().result).toBe("Live");
   });
 
@@ -186,9 +188,9 @@ describe("goal actions", () => {
 
   it("refuses waits that can never end", async () => {
     const goalId = only().id;
-    await expect(
-      act({ action: "save_task", goalId, title: "x", after: [goalId] }),
-    ).rejects.toThrow("cannot wait");
+    await expect(act({ action: "save_task", goalId, title: "x", after: [goalId] })).rejects.toThrow(
+      "cannot wait",
+    );
     await expect(
       act({ action: "save_task", goalId, title: "x", after: ["t-missing"] }),
     ).rejects.toThrow("No task or goal");
@@ -196,9 +198,9 @@ describe("goal actions", () => {
     const one = only().tasks[0]!;
     await act({ action: "save_task", goalId, title: "two", after: [one.id] });
     const two = only().tasks[1]!;
-    await expect(
-      act({ action: "save_task", taskId: one.id, after: [two.id] }),
-    ).rejects.toThrow("wait for each other");
+    await expect(act({ action: "save_task", taskId: one.id, after: [two.id] })).rejects.toThrow(
+      "wait for each other",
+    );
   });
 
   it("refuses goals that would wait for each other", async () => {
@@ -280,7 +282,12 @@ describe("goal actions", () => {
     const film = store.listGoals().find((g) => g.title === "Film")!;
     expect(film.tasks).toMatchObject([
       { title: "Bake", devices: ["3090", "3080"], heavy: true, held: null },
-      { title: "Edit", devices: [], after: [film.tasks[0]!.id], held: "until the bake is reviewed" },
+      {
+        title: "Edit",
+        devices: [],
+        after: [film.tasks[0]!.id],
+        held: "until the bake is reviewed",
+      },
     ]);
     expect(describeChange(store, made[1]!)).toContain("devices 3090 or 3080 · heavy");
     await expect(
@@ -422,10 +429,20 @@ describe("goal actions", () => {
 
   it("tells a running session about a changed brief or judge, and says when a judge is missing", async () => {
     const goalId = only().id;
-    const plain = await act({ action: "save_task", goalId, title: "one", brief: "Do it", sessionId: "worker" });
+    const plain = await act({
+      action: "save_task",
+      goalId,
+      title: "one",
+      brief: "Do it",
+      sessionId: "worker",
+    });
     expect(describeChange(store, plain)).toContain("No judge yet");
     const taskId = only().tasks[0]!.id;
-    await act({ action: "save_task", taskId, judge: { measure: "seconds", target: "10", now: "40" } });
+    await act({
+      action: "save_task",
+      taskId,
+      judge: { measure: "seconds", target: "10", now: "40" },
+    });
     expect(sent).toEqual([]);
     store.updateTask(taskId, { status: "working", startedAt: 1 });
     store.setProgress(taskId, { over: true });
@@ -433,7 +450,11 @@ describe("goal actions", () => {
     await act({ action: "save_task", taskId, brief: "Do it well" });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("Do it well");
-    await act({ action: "save_task", taskId, judge: { measure: "seconds", target: "5", now: "40", hours: 2 } });
+    await act({
+      action: "save_task",
+      taskId,
+      judge: { measure: "seconds", target: "5", now: "40", hours: 2 },
+    });
     expect(sent[1]).toContain("target: 5");
     expect(store.getTask(taskId)!.progress.over).toBe(false);
     applyReport(store, "worker", { state: "round", text: "first", value: 12 });

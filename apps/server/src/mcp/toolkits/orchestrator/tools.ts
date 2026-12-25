@@ -561,7 +561,7 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They, `brief` and `judge` can change while it runs; its session is told. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId; for a look, only pass on what the owner said; for a loose end, give the taskId that has it or the reason to drop it in text.",
+    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. A `doneWhen` line keeps its proof when it starts with its id: `r-1a2b3c: new words`. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They, `brief` and `judge` can change while it runs; its session is told. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks, checks results and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` need the owner's words quoted in text. `redo` sends work back with text. `answer` closes an itemId; for a look, only pass on what the owner said; for a loose end, give the taskId that has it or the reason to drop it in text.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
@@ -614,8 +614,18 @@ const GoalReportTool = Tool.make("goal_report", {
       description: "Absolute paths of results, stills or videos.",
     }),
     evidence: Schema.optional(
-      Schema.Array(Schema.Struct({ item: Schema.Finite, text: Schema.String })),
-    ).annotate({ description: "Proof per numbered done-when line." }),
+      Schema.Array(
+        Schema.Struct({
+          item: Schema.optional(Schema.Union([Schema.String, Schema.Finite])),
+          text: Schema.String,
+          proof: Schema.optional(Schema.String),
+          met: Schema.optional(Schema.Boolean),
+        }),
+      ),
+    ).annotate({
+      description:
+        "Proof per requirement of the goal. item: its id, such as r-1a2b3c; leave it out for a point only your own part has. proof: the build, test or clip that shows it. met: a checker's verdict; true needs proof.",
+    }),
     extras: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: "Small improvements you also made.",
     }),

@@ -77,9 +77,11 @@ export interface Goal {
   readonly title: string;
   readonly result: string;
   readonly doneWhen: ReadonlyArray<{
+    readonly id: string;
     readonly text: string;
     readonly met: boolean;
-    readonly evidence: string | null;
+    /** The proof that verdict stands on. */
+    readonly metBy: string | null;
   }>;
   readonly boundaries: string;
   readonly approach: string;
@@ -101,6 +103,21 @@ export interface Goal {
   readonly accepted?: boolean;
   readonly tasks: readonly GoalTask[];
   readonly items: readonly GoalItem[];
+  /** What each task last said about each requirement, oldest first. */
+  readonly proofs: readonly GoalProof[];
+}
+
+export interface GoalProof {
+  readonly id: string;
+  /** Null, or no longer in the list, when it matches no requirement. */
+  readonly criterionId: string | null;
+  readonly taskId: string | null;
+  readonly text: string;
+  /** The build, test or clip that shows it. */
+  readonly proof: string | null;
+  /** What the requirement said at the time. */
+  readonly wording: string | null;
+  readonly at: number;
 }
 
 export interface CleanupResult {

@@ -7,10 +7,13 @@ import {
   goalStatus,
   looseEnds,
   ownerNeeds,
+  proofOf,
+  requirementLines,
   taskHardware,
   toCheck,
+  unmatchedProof,
 } from "./goalStatus";
-import type { Goal, GoalItem, GoalTask } from "./goalsStore";
+import type { Goal, GoalItem, GoalProof, GoalTask } from "./goalsStore";
 
 const goal = (patch: Partial<Goal> = {}): Goal => ({
   id: "g",
@@ -29,6 +32,7 @@ const goal = (patch: Partial<Goal> = {}): Goal => ({
   finishedAt: null,
   tasks: [],
   items: [],
+  proofs: [],
   ...patch,
 });
 const task = (patch: Partial<GoalTask> = {}): GoalTask => ({
@@ -73,9 +77,9 @@ describe("goal status", () => {
     expect(ownerNeeds(goal({ tasks: [task({ status: "stuck" })] }))).toEqual([]);
     expect(ownerNeeds(goal({ status: "draft", items: [item()] }))).toEqual([]);
     expect(ownerNeeds(goal({ status: "review" }))[0]!.kind).toBe("review");
-    expect(
-      ownerNeeds(goal({ tasks: [task({ wait: "Stopped in its chat" })] }))[0]!.kind,
-    ).toBe("session");
+    expect(ownerNeeds(goal({ tasks: [task({ wait: "Stopped in its chat" })] }))[0]!.kind).toBe(
+      "session",
+    );
   });
 
   it("says what a goal waits for", () => {
@@ -105,7 +109,8 @@ describe("goal status", () => {
   });
 
   it("lists every claim once, what holds up work first, also from closed goals", () => {
-    const look = (id: string, patch: Partial<GoalItem> = {}) => item({ id, kind: "look", ...patch });
+    const look = (id: string, patch: Partial<GoalItem> = {}) =>
+      item({ id, kind: "look", ...patch });
     const list = toCheck([
       goal({
         id: "a",
@@ -154,5 +159,32 @@ describe("hardware", () => {
     expect(taskHardware(task({ devices: ["mac"], shared: true }))).toBe("Shares the Mac");
     expect(taskHardware(task({ ...plan, status: "done" }))).toBeNull();
     expect(taskHardware(task({ devices: [] }))).toBeNull();
+  });
+});
+
+describe("proof", () => {
+  const proof = (id: string, criterionId: string | null, at: number): GoalProof => ({
+    ...{ id, criterionId, at, taskId: "t", text: id, proof: null, wording: null },
+  });
+
+  it("shows what a verdict stands on first, and matches the rest to nothing", () => {
+    const line = { id: "r-1", text: "Fast", met: true, metBy: "old" };
+    const g = goal({
+      doneWhen: [line],
+      proofs: [proof("old", "r-1", 1), proof("new", "r-1", 3), proof("gone", "r-2", 2)].concat(
+        proof("own", null, 4),
+      ),
+    });
+    expect(proofOf(g, line).map((p) => p.id)).toEqual(["old", "new"]);
+    expect(unmatchedProof(g).map((p) => p.id)).toEqual(["gone", "own"]);
+  });
+
+  it("keeps a requirement's id when its box is reworded, and splits pasted lines", () => {
+    const rows = [
+      { id: "r-1", text: " Faster \nTests pass" },
+      { id: "r-2", text: " " },
+      { id: null, text: "New" },
+    ];
+    expect(requirementLines(rows)).toEqual(["r-1: Faster", "Tests pass", "New"]);
   });
 });

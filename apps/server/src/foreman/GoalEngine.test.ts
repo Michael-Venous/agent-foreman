@@ -13,7 +13,7 @@ import {
   type SessionState,
 } from "./GoalEngine.ts";
 import { goalDevices } from "./GoalHardware.ts";
-import { GoalStore, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
+import { GoalStore, criterion, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
 
 const MINUTE = 60_000;
 const idle: SessionState = {
@@ -100,7 +100,7 @@ const goal = (title = "Launch", check = false): Goal => {
     title,
     result: `${title} works`,
     check,
-    doneWhen: [{ text: "tests pass", met: false, evidence: null }],
+    doneWhen: [criterion("tests pass")],
   });
   approveGoal(store, made, "go", "manager");
   return store.getGoal(made.id)!;
@@ -108,6 +108,11 @@ const goal = (title = "Launch", check = false): Goal => {
 const task = (g: Goal, title: string, patch: GoalTaskPatch = {}) =>
   store.createTask(g.id, { title, brief: title, ...patch });
 const status = (id: string) => store.getTask(id)!.status;
+/** A checker's verdict that everything in its goal is met. */
+const met = (threadId: string) =>
+  store
+    .getGoal(store.taskForThread(threadId)!.goalId)!
+    .doneWhen.map((c) => ({ item: c.id, text: "ran it", proof: "test.log", met: true }));
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "goals-"));
@@ -267,7 +272,8 @@ describe("goal engine", () => {
     done("a");
     await tick();
     const checker = sent.at(-1)!.threadId;
-    applyReport(store, checker, { state: "pass", text: "all good", leftovers: [] }, now);
+    const evidence = met(checker);
+    applyReport(store, checker, { state: "pass", text: "all good", leftovers: [], evidence }, now);
     const reviewed = store.getGoal(g.id)!;
     expect(reviewed.status).toBe("review");
     expect(reviewed.doneWhen[0]!.met).toBe(true);
@@ -280,12 +286,16 @@ describe("goal engine", () => {
     task(g, "work", { threadId: "a" });
     await tick();
     expect(() => applyReport(store, "a", { state: "pass", text: "trust me" })).toThrow();
-    applyReport(store, "a", { state: "done", text: "x", evidence: [{ item: 1, text: "log" }] });
-    expect(store.getGoal(g.id)!.doneWhen[0]).toEqual({
-      text: "tests pass",
-      met: false,
-      evidence: "log",
+    const [line] = g.doneWhen;
+    applyReport(store, "a", {
+      state: "done",
+      text: "x",
+      evidence: [{ item: line!.id, text: "log", proof: "a.log", met: true }],
     });
+    expect(store.getGoal(g.id)!.doneWhen).toEqual([line]);
+    expect(store.listProofs(g.id)).toMatchObject([
+      { criterionId: line!.id, text: "log", proof: "a.log", met: null },
+    ]);
   });
 
   it("reminds a silent session once, then hands it to the manager", async () => {
@@ -548,7 +558,8 @@ describe("checks", () => {
     expect(store.getTask(late.id)!.wait).toBe("Waiting for the check of “Film”");
     done("a", "rendered again");
     await tick();
-    applyReport(store, checker(), { state: "pass", text: "good", leftovers: [] }, now);
+    const evidence = met(checker());
+    applyReport(store, checker(), { state: "pass", text: "good", leftovers: [], evidence }, now);
     await tick();
     expect([status(cut.id), status(late.id)]).toEqual(["working", "working"]);
     expect(sent.find((m) => m.threadId === "c")!.text).toContain("rendered again");
@@ -586,7 +597,12 @@ describe("checks", () => {
       await tick();
       const check = store.listTasks(g.id).find((t) => t.kind === "check");
       if (check)
-        applyReport(store, check.threadId!, { state: "pass", text: "good", leftovers: [] }, now);
+        applyReport(
+          store,
+          check.threadId!,
+          { state: "pass", text: "good", leftovers: [], evidence: met(check.threadId!) },
+          now,
+        );
       await tick();
       void work;
       return store.getGoal(g.id)!;
@@ -616,7 +632,12 @@ describe("loose ends", () => {
     expect(() => applyReport(store, checker, { state: "pass", text: "good" }, now)).toThrow(
       "Add leftovers",
     );
-    applyReport(store, checker, { state: "pass", text: "good", leftovers }, now);
+    applyReport(
+      store,
+      checker,
+      { state: "pass", text: "good", leftovers, evidence: met(checker) },
+      now,
+    );
     end(checker);
     await tick();
     return store.getGoal(g.id)!;
@@ -1016,7 +1037,12 @@ describe("hardware", () => {
             applyReport(
               store,
               id,
-              { state: fail ? "fail" : "pass", text: "checked", leftovers: [] },
+              {
+                state: fail ? "fail" : "pass",
+                text: "checked",
+                leftovers: [],
+                evidence: fail ? [] : met(id),
+              },
               now,
             );
             end(id);
@@ -1391,7 +1417,12 @@ describe("measured rounds", () => {
     await work(0);
     await tick();
     expect(sheets).toEqual([]);
-    sessions.set("a", { ...idle, hasHistory: true, latestRunStatus: "interrupted", latestRunRequestedAt: now });
+    sessions.set("a", {
+      ...idle,
+      hasHistory: true,
+      latestRunStatus: "interrupted",
+      latestRunRequestedAt: now,
+    });
     const g = store.getGoal(store.getTask(id)!.goalId)!;
     store.updateTask(id, { brief: "a new brief" });
     await Effect.runPromise(engine.announcePart(g, store.getTask(id)!));
@@ -1401,10 +1432,11 @@ describe("measured rounds", () => {
     sessions.set("a", { ...idle, idle: false, busy: "Working", latestRunStatus: "running" });
     await tick();
     await tick();
-    expect(told("a").slice(before).map((t) => t.split(".")[0])).toEqual([
-      expect.stringContaining("changed your part"),
-      "[Goals] The goal changed",
-    ]);
+    expect(
+      told("a")
+        .slice(before)
+        .map((t) => t.split(".")[0]),
+    ).toEqual([expect.stringContaining("changed your part"), "[Goals] The goal changed"]);
   });
 
   it("drops a reader's answer about an earlier round of the task", async () => {
@@ -1413,7 +1445,10 @@ describe("measured rounds", () => {
     for (const value of [6, 5, 5]) score(value);
     await tick();
     expect(sheets).toHaveLength(1);
-    store.updateTask(id, { round: store.getTask(id)!.round + 1, progress: { ...store.getTask(id)!.progress, read: 3 } });
+    store.updateTask(id, {
+      round: store.getTask(id)!.round + 1,
+      progress: { ...store.getTask(id)!.progress, read: 3 },
+    });
     await tick();
     await tick();
     expect(told("a").join()).not.toContain("says to change");
@@ -1482,7 +1517,10 @@ describe("looks", () => {
     end("a");
     now += 30 * MINUTE;
     await tick();
-    expect(store.getTask(film.id)).toMatchObject({ status: "working", wait: "Waiting for your look" });
+    expect(store.getTask(film.id)).toMatchObject({
+      status: "working",
+      wait: "Waiting for your look",
+    });
     expect(told("a")).toHaveLength(1);
     done("a");
     await tick();
@@ -1557,7 +1595,12 @@ describe("facts and waits", () => {
     task(g, "ship", { threadId: "b", after: [fix.id] });
     await tick();
     const files = ["/a.png", "/b.md"];
-    applyReport(store, "a", { state: "done", text: "fixed", files, build: "f416bf3 in Blender" }, now);
+    applyReport(
+      store,
+      "a",
+      { state: "done", text: "fixed", files, build: "f416bf3 in Blender" },
+      now,
+    );
     end("a");
     await tick();
     expect(sent.at(-1)!.text).toContain(
@@ -1591,7 +1634,8 @@ describe("facts and waits", () => {
     const send = runtime.send;
     const adding = makeGoalEngine(store, {
       ...runtime,
-      send: (input) => Effect.tap(send(input), () => Effect.sync(() => store.addJobWait("c", ["two"]))),
+      send: (input) =>
+        Effect.tap(send(input), () => Effect.sync(() => store.addJobWait("c", ["two"]))),
     });
     liveJobs = new Set(["two"]);
     await Effect.runPromise(adding.tick);

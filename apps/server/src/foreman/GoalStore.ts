@@ -20,10 +20,37 @@ export type GoalTaskStatus =
 export type GoalTaskContext = "auto" | "keep" | "compact" | "clear";
 export type GoalItemKind = "question" | "look" | "idea" | "extra" | "finding" | "leftover";
 
+/** One requirement of a goal. Its id stays when the list is reordered, added to or reworded. */
 export interface GoalCriterion {
+  readonly id: string;
   readonly text: string;
   readonly met: boolean;
-  readonly evidence: string | null;
+  /** The proof that verdict stands on. Without one it is open. */
+  readonly metBy: string | null;
+}
+export const criterion = (line: string): GoalCriterion => ({
+  id: `r-${randomBytes(3).toString("hex")}`,
+  text: line,
+  met: false,
+  metBy: null,
+});
+
+/** What one report said about one requirement. Rows are only ever added. */
+export interface GoalProof {
+  readonly id: string;
+  readonly goalId: string;
+  /** Null when it is about the task alone, or when nobody can tell which requirement it was for. */
+  readonly criterionId: string | null;
+  /** Null for proof from before tasks kept their own. */
+  readonly taskId: string | null;
+  readonly text: string;
+  /** The build, test or clip that shows it. */
+  readonly proof: string | null;
+  /** The verdict of a check, or of the work itself in a goal without one. */
+  readonly met: boolean | null;
+  /** What the requirement said at the time. */
+  readonly wording: string | null;
+  readonly at: number;
 }
 
 export interface GoalPlace {
@@ -218,6 +245,7 @@ export interface GoalJobWait {
 export interface GoalView extends Goal {
   readonly tasks: readonly GoalTask[];
   readonly items: readonly GoalItem[];
+  readonly proofs: readonly GoalProof[];
 }
 
 const id = (prefix: string) => `${prefix}${randomBytes(4).toString("hex")}`;
@@ -238,7 +266,12 @@ const toGoal = (r: Row): Goal => ({
   managerId: nullable(r.manager_id),
   title: text(r.title),
   result: text(r.result),
-  doneWhen: parse<GoalCriterion[]>(r.done_when, []),
+  doneWhen: parse<GoalCriterion[]>(r.done_when, []).map(({ id, text, metBy }) => ({
+    id,
+    text,
+    met: !!metBy,
+    metBy: metBy ?? null,
+  })),
   boundaries: text(r.boundaries),
   approach: text(r.approach),
   check: r.needs_check === 1,
@@ -311,6 +344,18 @@ const toItem = (r: Row): GoalItem => ({
   status: r.status as GoalItem["status"],
   answer: nullable(r.answer),
   createdAt: Number(r.created_at),
+});
+
+const toProof = (r: Row): GoalProof => ({
+  id: text(r.id),
+  goalId: text(r.goal_id),
+  criterionId: nullable(r.criterion_id),
+  taskId: nullable(r.task_id),
+  text: text(r.text),
+  proof: nullable(r.proof),
+  met: r.met === null ? null : r.met === 1,
+  wording: nullable(r.wording),
+  at: Number(r.at),
 });
 
 export type GoalPatch = Partial<
@@ -425,6 +470,12 @@ export class GoalStore {
         id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, jobs_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS goal_proofs (
+        id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+        criterion_id TEXT, task_id TEXT, text TEXT NOT NULL, proof TEXT, met INTEGER, wording TEXT,
+        at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goal_proofs_goal ON goal_proofs (goal_id, at);
       CREATE TABLE IF NOT EXISTS goal_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
     this.addColumn("goals", "after_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -453,6 +504,42 @@ export class GoalStore {
         this.db
           .exec(`UPDATE goal_tasks SET has_json = json_array(device), told_json = json_array(device)
           WHERE device IS NOT NULL AND status IN ('preparing', 'working')`);
+    this.keepOldProof();
+  }
+
+  /**
+   * Requirements used to be found by their place in the list, with one proof each that the next
+   * report replaced. Whose proof that was, and for what, can't be told from here, so it stays with
+   * the goal as unmatched.
+   */
+  private keepOldProof(): void {
+    type Old = Partial<GoalCriterion> & {
+      readonly text: string;
+      readonly evidence?: string | null;
+    };
+    for (const row of this.db
+      .prepare("SELECT id, done_when, updated_at FROM goals")
+      .all() as Row[]) {
+      const old = parse<Old[]>(row.done_when, []);
+      if (old.every((c) => c.id && !c.evidence)) continue;
+      const goalId = text(row.id);
+      this.db.exec("BEGIN IMMEDIATE");
+      for (const { evidence, text: wording } of old)
+        if (evidence)
+          this.addProof({
+            ...{ goalId, criterionId: null, taskId: null, text: evidence, wording },
+            at: Number(row.updated_at),
+          });
+      this.db
+        .prepare("UPDATE goals SET done_when = ? WHERE id = ?")
+        .run(
+          JSON.stringify(
+            old.map(({ evidence: _, ...c }) => ({ ...criterion(c.text), ...c, met: !!c.metBy })),
+          ),
+          goalId,
+        );
+      this.db.exec("COMMIT");
+    }
   }
 
   private columns(table: string): readonly string[] {
@@ -507,7 +594,12 @@ export class GoalStore {
   }
 
   view(goal: Goal): GoalView {
-    return { ...goal, tasks: this.listTasks(goal.id), items: this.listItems(goal.id) };
+    return {
+      ...goal,
+      tasks: this.listTasks(goal.id),
+      items: this.listItems(goal.id),
+      proofs: this.listProofs(goal.id),
+    };
   }
 
   listTasks(goalId: string): readonly GoalTask[] {
@@ -524,6 +616,39 @@ export class GoalStore {
         .prepare("SELECT * FROM goal_items WHERE goal_id = ? ORDER BY created_at, rowid")
         .all(goalId) as Row[]
     ).map(toItem);
+  }
+
+  /** Oldest first. */
+  listProofs(goalId: string): readonly GoalProof[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM goal_proofs WHERE goal_id = ? ORDER BY at, rowid")
+        .all(goalId) as Row[]
+    ).map(toProof);
+  }
+
+  /** Returns its id. */
+  addProof(
+    proof: Omit<GoalProof, "id" | "proof" | "met"> & Partial<Pick<GoalProof, "proof" | "met">>,
+  ): string {
+    const proofId = id("p-");
+    this.db
+      .prepare(
+        `INSERT INTO goal_proofs (id, goal_id, criterion_id, task_id, text, proof, met, wording, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        proofId,
+        proof.goalId,
+        proof.criterionId,
+        proof.taskId,
+        proof.text,
+        proof.proof ?? null,
+        proof.met == null ? null : Number(proof.met),
+        proof.wording,
+        proof.at,
+      );
+    return proofId;
   }
 
   /** The task a session is working on, or the one it finished last in a goal still open. */

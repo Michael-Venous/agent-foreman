@@ -35,7 +35,15 @@ import {
   type GoalRuntime,
   type SessionState,
 } from "./GoalEngine.ts";
-import { deviceList, deviceName, goalDevices, unknownHardware, wants, type GoalDevice } from "./GoalHardware.ts";
+import {
+  deviceList,
+  deviceName,
+  goalDevices,
+  unknownHardware,
+  wants,
+  type GoalDevice,
+} from "./GoalHardware.ts";
+import { editRequirements, latestProofs, proofLine, unmatched } from "./GoalProof.ts";
 import {
   getGoalStoreForStateDir,
   type Goal,
@@ -125,7 +133,8 @@ export function matchSession(
 ): string | null {
   const wanted = reference.trim().toLowerCase();
   const exact = sessions.filter((s) => s.id === reference || s.title.toLowerCase() === wanted);
-  const found = exact.length > 0 ? exact : sessions.filter((s) => s.title.toLowerCase().includes(wanted));
+  const found =
+    exact.length > 0 ? exact : sessions.filter((s) => s.title.toLowerCase().includes(wanted));
   return found.length === 1 ? found[0]!.id : null;
 }
 
@@ -173,18 +182,16 @@ const makeRuntime = Effect.gen(function* () {
         ),
         Effect.option,
         Effect.map(
-          Option.getOrElse(
-            (): SessionState => ({
-              exists: false,
-              idle: false,
-              busy: null,
-              hasHistory: false,
-              latestRunStatus: null,
-              latestRunRequestedAt: null,
-              latestRunCompletedAt: null,
-              lastOwnerMessageAt: null,
-            }),
-          ),
+          Option.getOrElse((): SessionState => ({
+            exists: false,
+            idle: false,
+            busy: null,
+            hasHistory: false,
+            latestRunStatus: null,
+            latestRunRequestedAt: null,
+            latestRunCompletedAt: null,
+            lastOwnerMessageAt: null,
+          })),
         ),
       ),
     send: (input) =>
@@ -261,8 +268,7 @@ const makeRuntime = Effect.gen(function* () {
           ),
         { discard: true },
       ),
-    hardware: () =>
-      Effect.promise(() => hardwareState().catch(() => unknownHardware)),
+    hardware: () => Effect.promise(() => hardwareState().catch(() => unknownHardware)),
     read: readSheet,
     jobsEnded,
   };
@@ -366,9 +372,7 @@ export const GoalActionInput = Schema.Struct({
     "seen",
   ]),
   ...goalActionFields,
-  place: Schema.optional(
-    Schema.NullOr(Schema.Struct({ dx: Schema.Finite, dy: Schema.Finite })),
-  ),
+  place: Schema.optional(Schema.NullOr(Schema.Struct({ dx: Schema.Finite, dy: Schema.Finite }))),
 });
 export type GoalActionInput = typeof GoalActionInput.Type;
 
@@ -448,7 +452,11 @@ function sharersOf(
     .flatMap((v) => v.tasks)
     .flatMap((other) => {
       const device = devices.find((d) => other.devices?.includes(d));
-      return !other.shared || !device || other.id === task?.id || FINISHED.has(other.status) || inTurn(other)
+      return !other.shared ||
+        !device ||
+        other.id === task?.id ||
+        FINISHED.has(other.status) ||
+        inTurn(other)
         ? []
         : [{ device, other }];
     });
@@ -482,10 +490,10 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     subject: string,
     accepted: boolean,
     said = input.text?.trim() ?? "",
-  ) =>
-    store.addVerdict({ kind, subject, accepted, by: owner ? "owner" : "manager", text: said });
+  ) => store.addVerdict({ kind, subject, accepted, by: owner ? "owner" : "manager", text: said });
   let touched = target;
   let taskId = task?.id ?? null;
+  let note: string | null = null;
   switch (input.action) {
     case "manager": {
       if (!owner || !input.sessionId) return yield* refuse("Choose a session.");
@@ -496,7 +504,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!owner || !target) return yield* refuse("Choose a goal.");
       if (!target.seen) verdict("goal", target.id, true);
       store.updateGoal(target.id, { seen: true });
-      return { goalId: target.id, taskId };
+      return { goalId: target.id, taskId, note };
     }
     case "save_goal": {
       if (!target && (!input.title?.trim() || !input.result?.trim()))
@@ -510,6 +518,18 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       )
         return yield* refuse("These goals would wait for each other.");
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
+      const edited = input.doneWhen
+        ? yield* Effect.try({
+            try: () =>
+              editRequirements(
+                target ?? { doneWhen: [] },
+                target ? store.listProofs(target.id) : [],
+                input.doneWhen!,
+              ),
+            catch: (error) => new Error((error as Error).message),
+          })
+        : null;
+      note = edited?.note ?? null;
       const saved = target ?? store.createGoal({ title: input.title!, result: input.result! });
       if (!target && sessionId)
         store.createTask(saved.id, { title: input.title!.trim(), threadId: sessionId });
@@ -522,17 +542,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         after: input.after,
         place: input.place,
         rank: input.rank,
-        doneWhen: input.doneWhen
-          ?.map((line) => line.trim())
-          .filter(Boolean)
-          .map(
-            (line) =>
-              saved.doneWhen.find((c) => c.text === line) ?? {
-                text: line,
-                met: false,
-                evidence: null,
-              },
-          ),
+        doneWhen: edited?.doneWhen,
       } as Parameters<GoalStore["updateGoal"]>[1]);
       touched = store.getGoal(saved.id);
       const changed = [input.result, input.boundaries, input.doneWhen].some((v) => v !== undefined);
@@ -556,7 +566,10 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (missing) return yield* refuse(`No task or goal ${missing}.`);
       if (input.after?.some((ref) => ref === target.id || ref === task?.id))
         return yield* refuse("A task cannot wait for itself or its own goal.");
-      if (input.after && waitsOn(store, input.after, new Set([target.id, ...(task ? [task.id] : [])])))
+      if (
+        input.after &&
+        waitsOn(store, input.after, new Set([target.id, ...(task ? [task.id] : [])]))
+      )
         return yield* refuse("These tasks would wait for each other.");
       if (input.provider && !input.model) return yield* refuse("Give the model with the provider.");
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
@@ -582,7 +595,13 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
             `“${other.title}” (${other.id}) already shares the ${deviceName(device)}, and a device takes one sharer. Let this wait for it with after, give it another device, or take shared off that one first.`,
           );
       // It would hold its own devices while waiting for more, and so could two tasks for each other.
-      if (task && STARTED.has(task.status) && task.has.length > 0 && plan.allDevices && !plan.shared)
+      if (
+        task &&
+        STARTED.has(task.status) &&
+        task.has.length > 0 &&
+        plan.allDevices &&
+        !plan.shared
+      )
         for (const { device, owner } of takenFrom(store, task, plan.devices!))
           return yield* refuse(
             `It already has the ${deviceList(task.has, "and")}, and the ${deviceName(device)} belongs to “${owner.title}” (${owner.id}). Free that first, or plan the rest as its own task.`,
@@ -623,9 +642,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         shared: input.shared,
         heavy: input.heavy,
         judge: input.judge,
-        model: input.provider
-          ? { instanceId: input.provider, model: input.model! }
-          : undefined,
+        model: input.provider ? { instanceId: input.provider, model: input.model! } : undefined,
       } as Parameters<GoalStore["updateTask"]>[1]);
       taskId = saved.id;
       if (
@@ -641,7 +658,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (input.devices && waitsBehind(store, store.getTask(saved.id)!).length > 0)
         expectPause(store, saved.id);
       if (asked?.kind === "question") store.setFix(asked.id, saved.id);
-      else if (asked) store.closeItem(asked.id, `Taken by “${store.getTask(saved.id)!.title}” (${saved.id})`);
+      else if (asked)
+        store.closeItem(asked.id, `Taken by “${store.getTask(saved.id)!.title}” (${saved.id})`);
       if (target.status === "review") store.updateGoal(target.id, { status: "active" });
       break;
     }
@@ -691,7 +709,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     }
     case "finish": {
       if (!target) return yield* refuse("Choose a goal.");
-      if (target.status !== "review" && !owner) return yield* refuse("It is not ready for review yet.");
+      if (target.status !== "review" && !owner)
+        return yield* refuse("It is not ready for review yet.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
       if (target.status === "review") verdict("goal", target.id, true);
       // Looks on the way here are settled with it.
@@ -730,7 +749,9 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         if (task && FINISHED.has(task.status))
           return yield* refuse("That task is finished, so it can't take this on.");
         if (!task && !reason)
-          return yield* refuse("Give the taskId that has it now, or the reason to drop it in text.");
+          return yield* refuse(
+            "Give the taskId that has it now, or the reason to drop it in text.",
+          );
         store.closeItem(
           item.id,
           task
@@ -774,10 +795,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     }
   }
   yield* kick;
-  return { goalId: touched?.id ?? null, taskId };
+  return { goalId: touched?.id ?? null, taskId, note };
 });
 
-type Change = { readonly goalId: string | null; readonly taskId: string | null };
+type Change = {
+  readonly goalId: string | null;
+  readonly taskId: string | null;
+  /** What the change left behind that whoever made it should know. */
+  readonly note?: string | null;
+};
 const decodeChange = Schema.decodeUnknownEffect(GoalActionInput, { onExcessProperty: "error" });
 
 /** Saves several changes at once. `#1` in a later one stands for what the first one made. */
@@ -850,7 +876,8 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
     ...(task.model ? [`${task.model.instanceId}/${task.model.model}`] : []),
     ...(task.after.length > 0 ? [`after ${task.after.join(", ")}`] : []),
   ];
-  const wait = task.held !== null && !STARTED.has(task.status) ? `On hold: ${task.held}` : task.wait;
+  const wait =
+    task.held !== null && !STARTED.has(task.status) ? `On hold: ${task.held}` : task.wait;
   return `${task.id} [${task.status}] ${task.title} @ ${session}${facts.map((f) => ` · ${f}`).join("")}${
     wait ? ` — ${wait}` : ""
   }`;
@@ -866,19 +893,30 @@ export function describeGoals(
   return views
     .map((view) => {
       const met = view.doneWhen.filter((c) => c.met).length;
+      const proofs = latestProofs(view);
       const head = `${view.id} [${view.status}] ${view.title}`;
       if (!full && view.status === "done") return head;
       const lines = [
         `${head}: ${view.result}`,
         ...(full
           ? [
-              ...view.doneWhen.map((c) => `  ${c.met ? "✓" : "·"} ${c.text}`),
+              ...view.doneWhen.flatMap((c) => [
+                `  ${c.met ? "✓" : "·"} ${c.id}: ${c.text}`,
+                ...proofs
+                  .filter((p) => p.criterionId === c.id)
+                  .map((p) => `      ${p.taskId}: ${proofLine(p, 200)}`),
+              ]),
+              ...(unmatched(view).length > 0
+                ? [`  ${unmatched(view).length} more proofs match no requirement`]
+                : []),
               ...(view.boundaries ? [`  Boundaries: ${view.boundaries}`] : []),
               ...(view.approach ? [`  Approach: ${view.approach}`] : []),
               `  Rank ${view.rank}${view.after.length > 0 ? `, after ${view.after.join(", ")}` : ""}`,
             ]
           : [
-              ...(view.doneWhen.length > 0 ? [`  ${met}/${view.doneWhen.length} done-when met`] : []),
+              ...(view.doneWhen.length > 0
+                ? [`  ${met}/${view.doneWhen.length} done-when met`]
+                : []),
               ...(view.after.length > 0 ? [`  after ${view.after.join(", ")}`] : []),
             ]),
         ...view.tasks
@@ -896,7 +934,9 @@ export function describeGoals(
           ]),
         ...view.items
           .filter((i) => i.status === "open" && i.kind !== "extra")
-          .map((i) => `  ${i.id} ${i.kind === "leftover" ? "loose end" : i.kind}: ${cut(i.text, 400)}`),
+          .map(
+            (i) => `  ${i.id} ${i.kind === "leftover" ? "loose end" : i.kind}: ${cut(i.text, 400)}`,
+          ),
       ];
       return lines.join("\n");
     })
@@ -921,7 +961,9 @@ export function describeChange(store: GoalStore, change: Change, names: Names = 
   if (!goal) return "Done.";
   return `${goal.id} [${goal.status}] ${goal.title} · rank ${goal.rank} · ${goal.doneWhen.length} done-when${
     goal.boundaries ? " · boundaries set" : ""
-  }${goal.after.length > 0 ? ` · after ${goal.after.join(", ")}` : ""}`;
+  }${goal.after.length > 0 ? ` · after ${goal.after.join(", ")}` : ""}${
+    change.note ? `\n  ${change.note}` : ""
+  }`;
 }
 
 /** One line for the manager's turns; the board itself is read only when needed. */
@@ -1010,7 +1052,8 @@ export const layer = Layer.effect(
       Effect.promise(() => limitsProblem()).pipe(
         Effect.map((problem) => {
           const manager = store.getMeta("manager");
-          if ((problem ?? "") === (store.getMeta(LIMITS_KEY) ?? "") || (problem && !manager)) return;
+          if ((problem ?? "") === (store.getMeta(LIMITS_KEY) ?? "") || (problem && !manager))
+            return;
           store.setMeta(LIMITS_KEY, problem ?? "");
           if (problem)
             store.addWake(
@@ -1053,4 +1096,3 @@ export const layer = Layer.effect(
     return goals;
   }),
 );
-

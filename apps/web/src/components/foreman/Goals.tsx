@@ -33,6 +33,7 @@ import {
   type Goal,
   type GoalBoard,
   type GoalItem,
+  type GoalProof,
   type GoalTask,
 } from "./goalsStore";
 import {
@@ -43,8 +44,11 @@ import {
   liveTasks,
   looseEnds,
   ownerNeeds,
+  proofOf,
+  requirementLines,
   taskHardware,
   toCheck,
+  unmatchedProof,
   type GoalTone,
   type OwnerNeed,
 } from "./goalStatus";
@@ -259,29 +263,84 @@ function Judged({ task }: { task: GoalTask }) {
   );
 }
 
-function DoneWhen({ goal }: { goal: Goal }) {
+function Proof({ goal, proof, note }: { goal: Goal; proof: GoalProof; note?: string | null }) {
+  const task = goal.tasks.find((t) => t.id === proof.taskId);
+  const path = proof.proof?.startsWith("/") ? proof.proof : null;
+  const from = [task?.title, note, path ? null : proof.proof && `Proof: ${plain(proof.proof)}`];
   return (
-    <ul className="space-y-1">
-      {goal.doneWhen.map((line) => (
-        <li key={line.text} className="flex items-start gap-2 text-sm">
-          {line.met ? (
-            <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Met" />
-          ) : (
-            <CircleIcon
-              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-              aria-label="Not checked yet"
-            />
-          )}
-          <span className="min-w-0">
-            {line.text}
-            {line.evidence ? (
-              <span className="line-clamp-2 text-xs text-muted-foreground" title={line.evidence}>
-                {plain(line.evidence)}
-              </span>
-            ) : null}
-          </span>
+    <div className="text-xs text-muted-foreground">
+      <p className="line-clamp-2" title={proof.text}>
+        {plain(proof.text)}
+      </p>
+      {from.some(Boolean) ? (
+        <p className="text-[11px] opacity-80">{from.filter(Boolean).join(" · ")}</p>
+      ) : null}
+      {path ? <Files files={[path]} threadId={task?.threadId ?? goal.managerId} /> : null}
+    </div>
+  );
+}
+
+function More({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <details className="text-xs text-muted-foreground">
+      <summary className="cursor-pointer">{label}</summary>
+      <div className="mt-1 space-y-1.5 border-l border-border pl-2">{children}</div>
+    </details>
+  );
+}
+
+function DoneWhen({ goal }: { goal: Goal }) {
+  const finished = goal.status === "review" || goal.status === "done";
+  const loose = unmatchedProof(goal);
+  return (
+    <ul className="space-y-1.5">
+      {goal.doneWhen.map((line) => {
+        const [first, ...more] = proofOf(goal, line).map((proof) => (
+          <Proof
+            key={proof.id}
+            goal={goal}
+            proof={proof}
+            note={proof.wording === line.text ? null : "for an earlier wording"}
+          />
+        ));
+        return (
+          <li key={line.id} className="flex items-start gap-2 text-sm">
+            {line.met ? (
+              <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Met" />
+            ) : (
+              <CircleIcon
+                className={cn(
+                  "mt-0.5 size-3.5 shrink-0",
+                  finished ? "text-amber-500" : "text-muted-foreground",
+                )}
+                aria-label="Open"
+              />
+            )}
+            <div className="min-w-0 space-y-0.5">
+              <p>{line.text}</p>
+              {finished && !line.met ? (
+                <p className="text-xs text-amber-500">Still open: not proven yet</p>
+              ) : null}
+              {first}
+              {more.length > 0 ? <More label={`${more.length} more`}>{more}</More> : null}
+            </div>
+          </li>
+        );
+      })}
+      {loose.length > 0 ? (
+        <li>
+          <More label={`Other proof, not matched to a requirement (${loose.length})`}>
+            {loose.map((proof) => (
+              <Proof
+                key={proof.id}
+                goal={goal}
+                proof={proof}
+                note={proof.wording ? `was under “${proof.wording}”` : null}
+              />
+            ))}
+          </More>
         </li>
-      ))}
+      ) : null}
     </ul>
   );
 }
@@ -558,10 +617,14 @@ export function GoalForm({
   const [draft, setDraft] = useState({
     title: goal?.title ?? "",
     result: goal?.result ?? "",
-    doneWhen: goal?.doneWhen.map((c) => c.text).join("\n") ?? "",
     boundaries: goal?.boundaries ?? "",
     approach: goal?.approach ?? "",
   });
+  // One box per requirement, so that a reworded one keeps its proof. The last box adds more.
+  const [lines, setLines] = useState<ReadonlyArray<{ id: string | null; text: string }>>([
+    ...(goal?.doneWhen.map(({ id, text }) => ({ id, text })) ?? []),
+    { id: null, text: "" },
+  ]);
   const [check, setCheck] = useState(goal?.check ?? true);
   const area = (
     key: Exclude<keyof typeof draft, "title">,
@@ -589,7 +652,7 @@ export function GoalForm({
           action: "save_goal",
           ...(goal ? { goalId: goal.id } : sessionId ? { sessionId } : {}),
           ...draft,
-          doneWhen: draft.doneWhen.split("\n"),
+          doneWhen: requirementLines(lines),
           check,
         });
         if (saved) onDone();
@@ -610,7 +673,23 @@ export function GoalForm({
         />
       </Field>
       {area("result", "Result", "What is true when this is finished?")}
-      {area("doneWhen", "Done when", "One check per line", 3)}
+      <Field label="Done when">
+        <div className="space-y-1">
+          {lines.map((line, index) => (
+            <Textarea
+              key={line.id ?? "new"}
+              size="sm"
+              rows={line.id === null ? 3 : 2}
+              aria-label={line.id === null ? "New requirements" : `Requirement ${index + 1}`}
+              placeholder={line.id === null ? "One check per line" : "Empty: removed when you save"}
+              value={line.text}
+              onChange={(event) =>
+                setLines(lines.with(index, { id: line.id, text: event.target.value }))
+              }
+            />
+          ))}
+        </div>
+      </Field>
       {area("boundaries", "Boundaries", "What must not happen or change")}
       {area("approach", "Suggested approach (optional)", "Ideas the session may use or ignore")}
       <label className="flex items-center gap-2 text-xs">
@@ -667,9 +746,7 @@ function Extras({ goal }: { goal: Goal }) {
                 size="xs"
                 variant="outline"
                 disabled={busy}
-                onClick={() =>
-                  void act({ action: "answer", itemId: item.id, text: "Yes, do it." })
-                }
+                onClick={() => void act({ action: "answer", itemId: item.id, text: "Yes, do it." })}
               >
                 Do it
               </Button>
@@ -765,7 +842,9 @@ export function GoalDetails({
   addFor?: string;
 }) {
   const { busy, error, act } = useAction();
-  const [mode, setMode] = useState<"view" | "edit" | "task" | "remove" | "reopen">(addFor ? "task" : "view");
+  const [mode, setMode] = useState<"view" | "edit" | "task" | "remove" | "reopen">(
+    addFor ? "task" : "view",
+  );
   if (mode === "edit") return <GoalForm goal={goal} onDone={() => setMode("view")} />;
   const open = goal.status !== "done";
   const tasks = liveTasks(goal);
@@ -929,7 +1008,10 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
         className="flex w-full items-start gap-2 rounded-xl p-3 text-left hover:bg-accent/40"
       >
         <ChevronRightIcon
-          className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+          className={cn(
+            "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform",
+            open && "rotate-90",
+          )}
         />
         <span className="min-w-0 flex-1 space-y-1">
           <span className="flex items-start justify-between gap-2">
@@ -940,7 +1022,9 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
             </span>
           </span>
           {open ? null : (
-            <span className="line-clamp-2 text-xs text-muted-foreground">{plain(goalNow(goal))}</span>
+            <span className="line-clamp-2 text-xs text-muted-foreground">
+              {plain(goalNow(goal))}
+            </span>
           )}
           {total > 0 && goal.status !== "done" ? (
             <span className="flex items-center gap-2">
@@ -1014,8 +1098,8 @@ function Cleanup({ board }: { board: GoalBoard }) {
         {running
           ? "Deleting now."
           : last
-          ? `${new Date(last.at).toLocaleDateString()}: ${cleaned(last)}.`
-          : "Subagents finished for 7 days and conversations cleared 14 days ago."}{" "}
+            ? `${new Date(last.at).toLocaleDateString()}: ${cleaned(last)}.`
+            : "Subagents finished for 7 days and conversations cleared 14 days ago."}{" "}
         {approved ? "Runs daily." : "Off until you approve the first list."}
       </p>
       {list ? (

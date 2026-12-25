@@ -22,6 +22,14 @@ import {
   type Plan,
 } from "./GoalHardware.ts";
 import {
+  checkEvidence,
+  latestProofs,
+  proofLine,
+  recordEvidence,
+  requirementLines,
+  type Evidence,
+} from "./GoalProof.ts";
+import {
   bestOf,
   halfway,
   judgeLine,
@@ -35,7 +43,6 @@ import {
 } from "./GoalRounds.ts";
 import type {
   Goal,
-  GoalCriterion,
   GoalItem,
   GoalJudge,
   GoalStore,
@@ -165,11 +172,7 @@ export const holdingLook = (store: GoalStore, task: GoalTask) =>
     .find((i) => i.taskId === task.id && i.status === "open" && i.holdUntil !== null) ?? null;
 
 /** Names what a task still waits for, or null when it can start. */
-export function openDependency(
-  store: GoalStore,
-  task: GoalTask,
-  now = Date.now(),
-): string | null {
+export function openDependency(store: GoalStore, task: GoalTask, now = Date.now()): string | null {
   for (const ref of waitsFor(store, task.id)) {
     const dependency = store.getTask(ref);
     if (dependency) {
@@ -191,10 +194,7 @@ export function openDependency(
   return null;
 }
 
-export function resolveContext(
-  store: GoalStore,
-  task: GoalTask,
-): Exclude<GoalTaskContext, "auto"> {
+export function resolveContext(store: GoalStore, task: GoalTask): Exclude<GoalTaskContext, "auto"> {
   if (task.context !== "auto") return task.context;
   return task.threadId !== null && store.lastGoalOfThread(task.threadId) === task.goalId
     ? "keep"
@@ -209,9 +209,7 @@ const PASSED_ON = `Other goals build on this. The board gives them your result o
 
 const goalText = (goal: Goal) => [
   `Result: ${goal.result}`,
-  ...(goal.doneWhen.length > 0
-    ? [`Done when:\n${goal.doneWhen.map((c, i) => `${i + 1}. ${c.text}`).join("\n")}`]
-    : []),
+  ...(goal.doneWhen.length > 0 ? [`Done when:\n${requirementLines(goal).join("\n")}`] : []),
   ...(goal.boundaries ? [`Boundaries: ${goal.boundaries}`] : []),
 ];
 
@@ -236,6 +234,8 @@ const changedPart = (task: GoalTask) =>
     ...(task.judge ? [judged(task, task.judge)] : []),
   ].join("\n\n");
 
+const PROOF = `In \`evidence\`, item is the id of the requirement a proof is for. Leave item out for a point that only your own part has.`;
+
 export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: boolean): string {
   const background = task.after.flatMap((ref) => {
     const dependency = store.getTask(ref) ?? store.getGoal(ref);
@@ -245,20 +245,21 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
     return [[`${dependency.title}: ${dependency.summary}`, ...facts(made)].join("\n  ")];
   });
   if (task.kind === "check") {
-    const work = store
-      .listTasks(goal.id)
-      .filter((t) => t.kind === "work" && t.status === "done");
+    const work = store.listTasks(goal.id).filter((t) => t.kind === "work" && t.status === "done");
+    const proofs = latestProofs({ ...goal, proofs: store.listProofs(goal.id) });
     return [
       `[Goal check ${task.id}] ${goal.title}`,
       ...goalText(goal),
       `What the sessions report:\n${list(
-        work.map(
-          (t) =>
-            [
-              `${t.title} (session ${t.threadId}): ${t.summary ?? "no summary"}`,
-              ...facts([t]),
-              ...(t.judge ? [`Judged on: ${judgeLine(t.judge)}. Reported: ${standing(t)}`] : []),
-            ].join("\n  "),
+        work.map((t) =>
+          [
+            `${t.title} (session ${t.threadId}): ${t.summary ?? "no summary"}`,
+            ...facts([t]),
+            ...(t.judge ? [`Judged on: ${judgeLine(t.judge)}. Reported: ${standing(t)}`] : []),
+            ...proofs
+              .filter((p) => p.taskId === t.id && p.criterionId !== null)
+              .map((p) => `For ${p.criterionId}: ${proofLine(p)}`),
+          ].join("\n  "),
         ),
       )}`,
       ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
@@ -269,7 +270,7 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
             )}`,
           ]
         : []),
-      `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem. A pass needs \`leftovers\`: whatever the reports or your check show still has to be done outside the list above, such as a submission or a follow-up someone promised, or [] for nothing. The goal stays open until each has an owner or a reason to drop it.`,
+      `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem. Give your verdict on each requirement in \`evidence\`, with its id as item: met: true with the build, test or clip you saw it in as \`proof\`, or met: false and why. In a pass, met: false is only for what nobody can show yet; the owner sees it as open. A pass needs \`leftovers\`: whatever the reports or your check show still has to be done outside the list above, such as a submission or a follow-up someone promised, or [] for nothing. The goal stays open until each has an owner or a reason to drop it.`,
     ].join("\n\n");
   }
   const others = store
@@ -277,7 +278,12 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
     .filter((t) => t.id !== task.id && t.kind === "work" && !FINISHED.has(t.status));
   return [
     `[Goal task ${task.id}] ${task.title}`,
-    ...(full ? [`Goal: ${goal.title}`, ...goalText(goal)] : []),
+    // Without the list, a follow-up numbers its proof by its own brief.
+    ...(full
+      ? [`Goal: ${goal.title}`, ...goalText(goal)]
+      : goal.doneWhen.length > 0
+        ? [`The goal is done when:\n${requirementLines(goal).join("\n")}`]
+        : []),
     ...(changedPart(task) ? [changedPart(task)] : []),
     ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
     ...(full && others.length > 0
@@ -289,10 +295,14 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
     ...(dependents(store, task).length > 0 ? [PASSED_ON] : []),
     ...(full
       ? [
+          PROOF,
           `You own the method. Fix small safe things you notice, as separate changes, and list them as extras. Show bigger ideas with quick proof instead of building them. Publishing, spending, prices and contacting people need the owner's OK in this goal.`,
           `Use goal_report: "look" for stills on a big visual direction (keep working), "question" when only someone else can decide, "done" when your part is finished and tested, with anything still to be done by someone as \`leftovers\`. Before "done", save decisions and owner feedback in the project notes; this chat may be cleared after it.`,
         ]
-      : [`Report with goal_report when done.`]),
+      : [PROOF, `Report with goal_report when done.`]),
+    ...(goal.check || goal.doneWhen.length === 0
+      ? []
+      : [`Nobody checks this goal after you, so say \`met\` for each requirement too.`]),
   ].join("\n\n");
 }
 
@@ -310,27 +320,11 @@ export interface GoalReport {
   readonly minutes?: number | undefined;
   readonly text: string;
   readonly files?: readonly string[] | undefined;
-  readonly evidence?:
-    | ReadonlyArray<{ readonly item: number; readonly text: string }>
-    | undefined;
+  readonly evidence?: readonly Evidence[] | undefined;
   readonly extras?: readonly string[] | undefined;
   readonly leftovers?: readonly string[] | undefined;
   readonly ask?: "owner" | "manager" | undefined;
 }
-
-const withEvidence = (
-  criteria: readonly GoalCriterion[],
-  evidence: GoalReport["evidence"],
-  met: boolean | null,
-): readonly GoalCriterion[] =>
-  criteria.map((criterion, index) => {
-    const found = evidence?.find((e) => e.item === index + 1);
-    return {
-      ...criterion,
-      evidence: found?.text ?? criterion.evidence,
-      met: met ?? criterion.met,
-    };
-  });
 
 export const lastWorkTask = (store: GoalStore, goalId: string) =>
   store
@@ -388,7 +382,9 @@ export function applyReport(
   const checking = task.kind === "check";
   if (checking !== ["failing", "pass", "fail"].includes(report.state))
     if (report.state !== "question" && report.state !== "waiting")
-      throw new Error(checking ? 'Report "failing", "pass" or "fail".' : `"${report.state}" is for checkers.`);
+      throw new Error(
+        checking ? 'Report "failing", "pass" or "fail".' : `"${report.state}" is for checkers.`,
+      );
 
   if ((report.state === "done" || report.state === "pass") && task.status === "done")
     return "Already recorded.";
@@ -399,15 +395,19 @@ export function applyReport(
     );
   if (report.state === "done" && judge && files.length === 0 && report.value === undefined)
     throw new Error(`Give the final value or files that show it. Judged on: ${judgeLine(judge)}`);
+  const final = ["done", "pass", "fail"].includes(report.state);
+  if (final) checkEvidence(goal, report.state, report.evidence);
   if (report.state === "done" || report.state === "pass")
     for (const text of report.leftovers ?? [])
       if (text.trim())
         store.addItem({ goalId: goal.id, taskId: task.id, kind: "leftover", text: text.trim() });
 
-  if (report.state === "done" || report.state === "pass" || report.state === "fail")
+  if (final) {
+    recordEvidence(store, goal, task, report.evidence, now);
     for (const item of store.listItems(goal.id))
       if (item.taskId === task.id && item.kind === "question" && item.status === "open")
         store.closeItem(item.id, null);
+  }
 
   switch (report.state) {
     case "waiting": {
@@ -415,9 +415,7 @@ export function applyReport(
       const lacks = waitsForDevice(task);
       const timed = !lacks || report.minutes !== undefined;
       store.updateTask(task.id, {
-        holdUntil: timed
-          ? now + Math.min(Math.max(report.minutes ?? 30, 1), 1440) * 60_000
-          : null,
+        holdUntil: timed ? now + Math.min(Math.max(report.minutes ?? 30, 1), 1440) * 60_000 : null,
         announced,
         wait: announced,
         nudges: 0,
@@ -480,7 +478,10 @@ export function applyReport(
     }
     case "plan":
       store.setProgress(task.id, {
-        rounds: [...progress.rounds, { at: now, value: null, text: report.text, files, plan: true }],
+        rounds: [
+          ...progress.rounds,
+          { at: now, value: null, text: report.text, files, plan: true },
+        ],
         read: bestOf(task)?.rounds ?? 0,
         due: false,
       });
@@ -515,16 +516,15 @@ export function applyReport(
       store.setMeta(`saved:${threadId}`, String(now));
       for (const extra of report.extras ?? [])
         store.addItem({ goalId: goal.id, taskId: task.id, kind: "extra", text: extra });
-      store.updateGoal(goal.id, {
-        summary: report.text,
-        doneWhen: withEvidence(goal.doneWhen, report.evidence, null),
-      });
+      store.updateGoal(goal.id, { summary: report.text });
       return [
         task.ownerGate ? "Recorded. The owner reviews it next." : "Recorded.",
         ...(judge?.fallback &&
         report.value !== undefined &&
         reaches(judge, report.value, judge.minimum) === false
-          ? [`${report.value} is below the minimum, so this ships instead: ${judge.fallback}. If that isn't what you left in place, do it now.`]
+          ? [
+              `${report.value} is below the minimum, so this ships instead: ${judge.fallback}. If that isn't what you left in place, do it now.`,
+            ]
           : []),
         ...(goal.check && dependents(store, task).length > 0 ? [PASSED_ON] : []),
       ].join(" ");
@@ -540,15 +540,22 @@ export function applyReport(
         files,
       });
       return "Its session is told now. Keep checking, then report the full verdict.";
-    case "pass":
+    case "pass": {
       store.updateTask(task.id, { status: "done", summary: report.text, files, wait: null });
       store.updateGoal(goal.id, {
         status: "review",
         summary: report.text,
         checkFailures: 0,
-        doneWhen: withEvidence(goal.doneWhen, report.evidence, true),
       });
+      const open = store.getGoal(goal.id)!.doneWhen.filter((c) => !c.met);
+      if (open.length > 0)
+        wakeManager(
+          store,
+          goal,
+          `passed its check, but these requirements have no proof yet, so the owner sees them as open: ${open.map((c) => `${c.id} “${c.text}”`).join("; ")}. Add a task for what can still be shown, or leave it to the owner.`,
+        );
       return "Recorded.";
+    }
     case "fail": {
       store.updateTask(task.id, { status: "done", summary: report.text, files, wait: null });
       store.addItem({
@@ -591,15 +598,19 @@ export function approveGoal(
 const PUBLISHES = /\b(publish|upload|releas|launch|go(es)? live)/i;
 
 /** Whether a goal that passed its check still needs the owner. */
-export const needsOwner = (view: GoalView) =>
-  !view.accepted && asksOwner(view);
+export const needsOwner = (view: GoalView) => !view.accepted && asksOwner(view);
 
 const asksOwner = (view: GoalView) =>
   !view.check ||
+  view.doneWhen.some((c) => !c.met) ||
   view.tasks.some((t) => t.ownerGate && t.status !== "cancelled") ||
   view.items.some((i) => i.kind === "question" && i.status === "open") ||
-  [view.title, view.result, ...view.doneWhen.map((c) => c.text), ...view.tasks.map((t) => t.title)]
-    .some((line) => PUBLISHES.test(line));
+  [
+    view.title,
+    view.result,
+    ...view.doneWhen.map((c) => c.text),
+    ...view.tasks.map((t) => t.title),
+  ].some((line) => PUBLISHES.test(line));
 
 /** Work a goal left behind that nobody has yet, and nobody decided to drop. */
 export const looseEnds = (view: GoalView) =>
@@ -690,8 +701,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       return yield* begin(goal, store.getTask(task.id)!, false);
     }
 
-    if (manager && manager !== task.threadId)
-      yield* runtime.place(task.threadId, manager, false);
+    if (manager && manager !== task.threadId) yield* runtime.place(task.threadId, manager, false);
 
     const context = resolveContext(store, task);
     if (context === "keep" || !session.hasHistory) return yield* begin(goal, task, false);
@@ -839,7 +849,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
    * its last one done, that work is a wait for something outside, such as a deploy. Otherwise only
    * the session knows, so it is asked once.
    */
-  const onlyWaits = Effect.fnUntraced(function* (goal: Goal, task: GoalTask, session: SessionState) {
+  const onlyWaits = Effect.fnUntraced(function* (
+    goal: Goal,
+    task: GoalTask,
+    session: SessionState,
+  ) {
     if (!session.background) return false;
     const reported = Number(store.getMeta(`saved:${task.threadId}`) ?? 0);
     if (
@@ -888,10 +902,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       });
       return;
     }
-    store.updateGoal(view.id, {
-      status: "review",
-      doneWhen: view.doneWhen.map((c) => ({ ...c, met: true })),
-    });
+    store.updateGoal(view.id, { status: "review" });
   };
 
   /** Sends an answer to the session that asked. */
@@ -1185,7 +1196,16 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       plan.borrowers.has(t.id) ? 0 : settled.has(t.id) ? 1 : t.kind === "check" ? 2 : 3;
     ready.sort((a, b) => urgency(a.task) - urgency(b.task));
 
-    for (const [index, { view, task: { id }, session, runs, turn }] of ready.entries()) {
+    for (const [
+      index,
+      {
+        view,
+        task: { id },
+        session,
+        runs,
+        turn,
+      },
+    ] of ready.entries()) {
       let task = store.getTask(id)!;
       const later = ready.slice(index + 1).map((r) => r.task);
       if (runs) {
@@ -1321,14 +1341,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     // Unused devices are a reason of their own, which the manager heard about already.
     const told = (id: string) => [...known, ...idle].some((key) => key.startsWith(`idle:${id}:`));
     return {
-      notices: long.filter(({ holder }) => !told(holder.id)).map(({ holder, tasks }) => ({
-        key: `queue:${holder.id}`,
-        text: `${tasks.size} tasks have waited over ${QUEUE_MS / 60_000} minutes for the ${deviceList(holder.has, "and")} of “${holder.title}” (${holder.id}): ${[
-          ...tasks,
-        ]
-          .map((t) => `“${t.title}” (${t.id})`)
-          .join(", ")}. Give one another device, let it share, or leave the order as it is; you won't be asked again.`,
-      })),
+      notices: long
+        .filter(({ holder }) => !told(holder.id))
+        .map(({ holder, tasks }) => ({
+          key: `queue:${holder.id}`,
+          text: `${tasks.size} tasks have waited over ${QUEUE_MS / 60_000} minutes for the ${deviceList(holder.has, "and")} of “${holder.title}” (${holder.id}): ${[
+            ...tasks,
+          ]
+            .map((t) => `“${t.title}” (${t.id})`)
+            .join(
+              ", ",
+            )}. Give one another device, let it share, or leave the order as it is; you won't be asked again.`,
+        })),
       // After a restart nobody has waited long yet, which doesn't mean that the queue is gone.
       clear: known.filter(
         (key) =>

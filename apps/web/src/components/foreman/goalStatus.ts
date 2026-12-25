@@ -1,4 +1,4 @@
-import type { Goal, GoalItem, GoalTask } from "./goalsStore";
+import type { Goal, GoalItem, GoalProof, GoalTask } from "./goalsStore";
 
 export type GoalTone = "attention" | "working" | "waiting" | "draft" | "done" | "problem";
 
@@ -48,6 +48,28 @@ export function taskHardware(task: GoalTask): string | null {
 /** Work a goal left behind that the manager still has to give to someone or drop. */
 export const looseEnds = (goal: Goal) =>
   goal.items.filter((i) => i.kind === "leftover" && i.status === "open");
+
+/** One requirement's proof: what its verdict stands on first, then the newest. */
+export const proofOf = (goal: Goal, line: Goal["doneWhen"][number]): readonly GoalProof[] =>
+  goal.proofs
+    .filter((p) => p.criterionId === line.id)
+    .toSorted((a, b) => Number(b.id === line.metBy) - Number(a.id === line.metBy) || b.at - a.at);
+
+/** Proof that belongs to no requirement in the list. It is shown apart instead of guessed at. */
+export const unmatchedProof = (goal: Goal) =>
+  goal.proofs.filter((p) => !goal.doneWhen.some((c) => c.id === p.criterionId));
+
+/** The list as the server reads it: an id in front keeps that requirement when it is reworded. */
+export const requirementLines = (
+  rows: ReadonlyArray<{ readonly id: string | null; readonly text: string }>,
+): readonly string[] =>
+  rows.flatMap(({ id, text }) =>
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line, index) => (id !== null && index === 0 ? `${id}: ${line}` : line)),
+  );
 
 export interface OwnerNeed {
   readonly key: string;
@@ -188,7 +210,8 @@ export function goalOfSession(goals: readonly Goal[], threadId: string): Goal | 
   return (
     goals.find((g) =>
       g.tasks.some(
-        (t) => t.threadId === threadId && (running(t) || t.status === "stuck" || t.status === "gate"),
+        (t) =>
+          t.threadId === threadId && (running(t) || t.status === "stuck" || t.status === "gate"),
       ),
     ) ?? null
   );

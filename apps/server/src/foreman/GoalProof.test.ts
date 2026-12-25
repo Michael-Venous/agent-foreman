@@ -1,0 +1,256 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { applyReport, needsOwner, taskPrompt } from "./GoalEngine.ts";
+import { editRequirements, latestProofs, unmatched } from "./GoalProof.ts";
+import { GoalStore, criterion } from "./GoalStore.ts";
+
+let dir: string;
+let store: GoalStore;
+let at: number;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "proof-"));
+  store = new GoalStore(join(dir, "goals.sqlite"));
+  at = 1000;
+});
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const goal = (lines: readonly string[], check = true) =>
+  store.createGoal({
+    ...{ title: "Hero shot", result: "A new shot", status: "active", check },
+    doneWhen: lines.map(criterion),
+  });
+const start = (goalId: string, threadId: string, kind: "work" | "check" = "work") =>
+  store.createTask(goalId, {
+    ...{ title: `Task of ${threadId}`, kind, threadId, status: "working", startedAt: at++ },
+  });
+const report = (threadId: string, rest: Omit<Parameters<typeof applyReport>[2], "text">) =>
+  applyReport(store, threadId, { text: "Result", leftovers: [], ...rest }, at++);
+const view = (goalId: string) => store.view(store.getGoal(goalId)!);
+
+describe("proof on the board", () => {
+  it("keeps the memory figure when the water shader is reported (Aquaris, 24 December)", () => {
+    const g = goal(["The simulation uses more than 16 GB of GPU memory", "Rated 9/10"]);
+    const [memory] = g.doneWhen;
+    start(g.id, "design");
+    report("design", { state: "done", evidence: [{ item: memory!.id, text: "Peak 20.1 GiB" }] });
+    const water = start(g.id, "water");
+
+    // What it sent that day: points of its own brief, by number.
+    const byNumber = [{ item: 1, text: "Cause: the material was opaque" }];
+    expect(() => report("water", { state: "done", evidence: byNumber })).toThrow(memory!.id);
+    expect(store.getTask(water.id)!.status).toBe("working");
+
+    report("water", { state: "done", evidence: [{ text: "Cause: the material was opaque" }] });
+    const now = view(g.id);
+    expect(now.proofs.filter((p) => p.criterionId === memory!.id).map((p) => p.text)).toEqual([
+      "Peak 20.1 GiB",
+    ]);
+    expect(unmatched(now)).toMatchObject([
+      { taskId: water.id, text: "Cause: the material was opaque" },
+    ]);
+  });
+
+  it("does not show cleanup notes under accuracy (Fumaris, 24 December)", () => {
+    const g = goal(["At least 30% faster", "Within 10% of the burner tests", "No growing errors"]);
+    const task = start(g.id, "stop");
+    // A follow-up in the same session is told the ids too, so it has something to name.
+    const prompt = taskPrompt(store, g, task, false);
+    for (const line of g.doneWhen) expect(prompt).toContain(`${line.id}: ${line.text}`);
+
+    report("stop", {
+      state: "done",
+      evidence: [
+        { text: "Handoff in physical-handoff.md" },
+        { item: g.doneWhen[0]!.id, text: "1 to 11% less GPU time" },
+        { text: "No jobs running, scratch deleted" },
+      ],
+    });
+    const { proofs } = view(g.id);
+    expect(proofs.filter((p) => p.criterionId === g.doneWhen[1]!.id)).toEqual([]);
+    expect(proofs.find((p) => p.criterionId === g.doneWhen[0]!.id)!.text).toContain("less GPU");
+  });
+
+  it("adds a later task's proof and shows only the last word of each task", () => {
+    const g = goal(["Fast"]);
+    const item = g.doneWhen[0]!.id;
+    const first = start(g.id, "a");
+    report("a", { state: "done", evidence: [{ item, text: "10 ms" }] });
+    start(g.id, "b");
+    report("b", { state: "done", evidence: [{ item, text: "8 ms" }] });
+    store.updateTask(first.id, { status: "working" });
+    report("a", { state: "done", evidence: [{ item, text: "9 ms" }] });
+    const now = view(g.id);
+    expect(now.proofs.map((p) => p.text)).toEqual(["10 ms", "8 ms", "9 ms"]);
+    expect(latestProofs(now).map((p) => p.text)).toEqual(["8 ms", "9 ms"]);
+  });
+});
+
+describe("verdicts", () => {
+  it("points each verdict to its own proof and leaves the rest open after a pass", () => {
+    const g = goal(["Works", "Step-ins fall over weeks"]);
+    const [works, weeks] = g.doneWhen;
+    start(g.id, "check", "check");
+    const met = { item: works!.id, text: "Ran it", proof: "tests.log", met: true };
+
+    expect(() => report("check", { state: "pass", evidence: [met] })).toThrow(weeks!.id);
+    expect(() => report("check", { state: "pass", evidence: [{ ...met, proof: " " }] })).toThrow(
+      "proof",
+    );
+    expect(store.listProofs(g.id)).toEqual([]);
+
+    report("check", {
+      state: "pass",
+      evidence: [met, { item: weeks!.id, text: "Needs weeks", met: false }],
+    });
+    const now = view(g.id);
+    expect(now.status).toBe("review");
+    expect(now.doneWhen.map((c) => c.met)).toEqual([true, false]);
+    expect(now.proofs.find((p) => p.id === now.doneWhen[0]!.metBy)).toMatchObject({
+      proof: "tests.log",
+    });
+    // It doesn't close by itself with something open.
+    expect(needsOwner(now)).toBe(true);
+  });
+
+  it("keeps what a failed check did confirm, and one 'not met' outweighs a 'met'", () => {
+    const g = goal(["Legal", "Tests"]);
+    const [legal, tests] = g.doneWhen.map((c) => c.id);
+    start(g.id, "check", "check");
+    report("check", {
+      state: "fail",
+      evidence: [
+        { item: legal, text: "Nothing high", proof: "screen.md", met: true },
+        { item: tests, text: "3 of 107 fail", met: false },
+        { item: tests, text: "104 pass", proof: "run.log", met: true },
+      ],
+    });
+    expect(view(g.id).doneWhen.map((c) => c.met)).toEqual([true, false]);
+  });
+
+  it("takes the work's own verdict only when nobody checks the goal", () => {
+    for (const check of [true, false]) {
+      const g = goal(["Live"], check);
+      start(g.id, `w-${check}`);
+      const evidence = [{ item: g.doneWhen[0]!.id, text: "Seen", proof: "f4c9eec", met: true }];
+      report(`w-${check}`, { state: "done", evidence });
+      expect(view(g.id).doneWhen[0]!.met).toBe(!check);
+    }
+  });
+
+  it("keeps showing the proof a verdict stands on when its task reports again without one", () => {
+    const g = goal(["Live"], false);
+    const item = g.doneWhen[0]!.id;
+    const task = start(g.id, "a");
+    report("a", {
+      state: "done",
+      evidence: [{ item, text: "Seen", proof: "f4c9eec", met: true }, { text: "Own point" }],
+    });
+    store.updateTask(task.id, { status: "working" });
+    report("a", { state: "done", evidence: [{ item, text: "Tidied" }, { text: "Another" }] });
+    const now = view(g.id);
+    expect(now.doneWhen[0]!.met).toBe(true);
+    expect(latestProofs(now).map((p) => p.text)).toEqual([
+      ...["Seen", "Own point", "Tidied", "Another"],
+    ]);
+  });
+});
+
+describe("editing the list", () => {
+  it("keeps a requirement through reordering, rewording and adding", () => {
+    const g = goal(["Both loops run", "Tests pass."]);
+    const [loops, tests] = g.doneWhen;
+    start(g.id, "check", "check");
+    report("check", {
+      state: "fail",
+      evidence: [loops, tests].map((c) => ({ item: c!.id, text: "ok", proof: "log", met: true })),
+    });
+    const { doneWhen, note } = editRequirements(store.getGoal(g.id)!, store.listProofs(g.id), [
+      "New one",
+      `${tests!.id}: tests pass`,
+      `${loops!.id}: The reviewer runs`,
+    ]);
+    expect(doneWhen.map((c) => [c.id, c.text, c.met])).toEqual([
+      [doneWhen[0]!.id, "New one", false],
+      // Only the punctuation changed.
+      [tests!.id, "tests pass", true],
+      // The verdict was for other words.
+      [loops!.id, "The reviewer runs", false],
+    ]);
+    expect(note).toBeNull();
+  });
+  it("takes a changed sign or number for a new demand", () => {
+    const g = goal(["Under 1.5 ms (< 5% noise)", "Works on A, B"]);
+    const [speed, cards] = g.doneWhen;
+    start(g.id, "check", "check");
+    const evidence = [speed, cards].map((c) => ({
+      ...{ item: c!.id, text: "ok", proof: "log", met: true },
+    }));
+    report("check", { state: "fail", evidence });
+    const met = (a: string, b: string) =>
+      editRequirements(
+        store.getGoal(g.id)!,
+        [],
+        [`${speed!.id}: ${a}`, `${cards!.id}: ${b}`],
+      ).doneWhen.map((c) => c.met);
+    expect(met("under 1.5 ms (< 5% noise).", "Works on A B")).toEqual([true, true]);
+    expect(met("Under 15 ms (< 5% noise)", "Works on A")).toEqual([false, false]);
+    expect(met("Under 1.5 ms (> 5% noise)", "Works on A, B")).toEqual([false, true]);
+  });
+
+  it("never guesses that a line is a reworded one, and can bring it back", () => {
+    const g = goal(["Fast on all cards"]);
+    const [fast] = g.doneWhen;
+    start(g.id, "a");
+    report("a", { state: "done", evidence: [{ item: fast!.id, text: "8 ms" }] });
+    const proofs = store.listProofs(g.id);
+    const edited = editRequirements(g, proofs, ["Fast on every card"]);
+    expect(edited.doneWhen[0]!.id).not.toBe(fast!.id);
+    expect(edited.note).toContain(`"${fast!.id}: new words"`);
+    expect(unmatched({ ...edited, proofs })).toHaveLength(1);
+    const back = editRequirements(edited, proofs, [`${fast!.id}: Fast on every card`]);
+    expect(unmatched({ ...back, proofs })).toEqual([]);
+    expect(() => editRequirements(g, proofs, ["r-000000: x"])).toThrow("r-000000");
+    expect(() => editRequirements(g, proofs, [`${fast!.id}: x`, `${fast!.id}: y`])).toThrow(
+      "twice",
+    );
+  });
+});
+
+it("carries old goals over once, with their proof unmatched and nothing met without proof", () => {
+  const path = join(dir, "old.sqlite");
+  new GoalStore(path).close();
+  const db = new DatabaseSync(path);
+  db.prepare(
+    "INSERT INTO goals (id, title, result, rank, created_at, updated_at, done_when) VALUES ('g-1', 'x', 'y', 1, 5, 7, ?)",
+  ).run(
+    JSON.stringify([
+      { text: "Fast", met: true, evidence: "8 ms" },
+      { text: "Legal", met: false, evidence: null },
+    ]),
+  );
+  db.close();
+  const read = () => {
+    const old = new GoalStore(path);
+    const seen = old.view(old.getGoal("g-1")!);
+    old.close();
+    return seen;
+  };
+  const once = read();
+  expect(once.doneWhen).toMatchObject([
+    { text: "Fast", met: false, metBy: null },
+    { text: "Legal", met: false, metBy: null },
+  ]);
+  expect(once.proofs).toMatchObject([
+    { criterionId: null, taskId: null, text: "8 ms", wording: "Fast", at: 7 },
+  ]);
+  expect(once.updatedAt).toBe(7);
+  expect(read()).toEqual(once);
+});

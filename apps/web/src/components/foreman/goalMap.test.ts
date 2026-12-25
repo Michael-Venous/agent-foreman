@@ -38,6 +38,7 @@ const goal = (id: string, tasks: readonly GoalTask[], patch: Partial<Goal> = {})
   finishedAt: null,
   tasks,
   items: [],
+  proofs: [],
   ...patch,
 });
 const question = (taskId: string, patch: Partial<GoalItem> = {}): GoalItem => ({
@@ -54,7 +55,18 @@ const question = (taskId: string, patch: Partial<GoalItem> = {}): GoalItem => ({
   ...patch,
 });
 const frame = (patch: Partial<NodeAnnotation>): NodeAnnotation =>
-  ({ id: "f", kind: "frame", text: "Dev", color: "blue", x: -12, y: 172, width: 624, height: 280, members: ["a", "b", "c", "d"], ...patch }) as NodeAnnotation;
+  ({
+    id: "f",
+    kind: "frame",
+    text: "Dev",
+    color: "blue",
+    x: -12,
+    y: 172,
+    width: 624,
+    height: 280,
+    members: ["a", "b", "c", "d"],
+    ...patch,
+  }) as NodeAnnotation;
 
 // Two columns packed edge to edge in a frame, with the manager above.
 const positions = {
@@ -114,7 +126,15 @@ describe("goal map", () => {
   it("keeps dots above the frame, or in its title bar when something is there", () => {
     const one = [goal("one", [task("a")]), goal("two", [task("c")])];
     expect(layout(one).map((d) => d.y)).toEqual([150, 150]);
-    const note = frame({ id: "n", kind: "text", x: 0, y: 100, width: 300, height: 60, members: [] });
+    const note = frame({
+      id: "n",
+      kind: "text",
+      x: 0,
+      y: 100,
+      width: 300,
+      height: 60,
+      members: [],
+    });
     const moved = layout(one, { annotations: [frame({}), note] });
     expect(moved.map((d) => d.y)).toEqual([186, 186]);
   });
@@ -134,16 +154,19 @@ describe("goal map", () => {
 
   it("shows why a session is not moving", () => {
     const tone = (g: Goal) => goalSessions(g)[0]!.tone;
-    const blocked = (item: Partial<GoalItem>) => goal("g", [task("a")], { items: [question("t-a", item)] });
+    const blocked = (item: Partial<GoalItem>) =>
+      goal("g", [task("a")], { items: [question("t-a", item)] });
     expect(tone(blocked({}))).toBe("problem");
     expect(tone(blocked({ fixId: "t9" }))).toBe("waiting");
     expect(tone(blocked({ forManager: false }))).toBe("attention");
-    expect(tone(goal("g", [task("a", { wait: "Usage limit, continues after the reset" })]))).toBe("waiting");
+    expect(tone(goal("g", [task("a", { wait: "Usage limit, continues after the reset" })]))).toBe(
+      "waiting",
+    );
     expect(tone(goal("g", [task("a", { wait: "Background work" })]))).toBe("working");
     expect(tone(goal("g", [task("a")], { status: "draft" }))).toBe("draft");
-    expect(
-      goalSessions(goal("g", [task("a", { status: "done" })], { status: "review" })),
-    ).toEqual([{ id: "a", tone: "attention" }]);
+    expect(goalSessions(goal("g", [task("a", { status: "done" })], { status: "review" }))).toEqual([
+      { id: "a", tone: "attention" },
+    ]);
   });
 
   it("knows which goals come first, by goal or by task", () => {
