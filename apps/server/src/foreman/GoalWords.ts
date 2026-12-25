@@ -32,6 +32,8 @@ const LEAD =
 /** "When you finish, …" and "if possible …" come before the order itself. */
 const CLAUSE =
   /^(?:if possible,?|(?:if|when|once|after|before|in|for|during|on|at|then)\b[^,]{0,80},)\s+/i;
+/** "If it takes long, stop" and "once I've checked them, publish" order nothing yet. */
+const CONDITION = /^(?:if(?! possible\b)|when|once|after|before|until|till|unless)\b/i;
 const bare = (line: string) => line.replace(LEAD, "").replace(CLAUSE, "").replace(LEAD, "");
 
 /** Asks for something to read, and decides nothing. */
@@ -46,8 +48,11 @@ const OWNER =
 /** Nothing in particular, so everything. */
 const ALL =
   "(?:this|that|it|here|there|now|everything|all|(?:all |the |your |any )*(?:work|working|tasks?|jobs?|session)|(?:for )?(?:now|a (?:bit|sec|second|minute|min|moment|while))|right (?:here|there|now)|the (?:whole|entire) (?:thing|task))";
+/** "Until the render is done" ends by itself, so it isn't the owner's pause. */
+const SOMEDAY =
+  "(?:i\\b|i['’]|me\\b|my\\b|we\\b|later\\b|to(?:morrow|night)\\b|further\\b|(?:the |next |this )?(?:morning|evening|afternoon|week|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\\b)";
 const STOPS = new RegExp(
-  `^(?:pause|stop|halt|freeze|hold(?: (?:off|on|up|it|still))?|stand by|standby)(?:\\s+${ALL})*(?:\\s*[,.!;:]*$|\\s*[,;:(-]+\\s|\\s+(?:please|pls)\\b|\\s+(?:and|then)\\s+(?!start|continue|run|do\\b)|\\s+(?:until|till|til|while|as|so|because|since|before)\\s)`,
+  `^(?:pause|stop|halt|freeze|hold(?: (?:off|on|up|it|still))?|stand by|standby)(?:\\s+${ALL})*(?:\\s*[,.!;:]*$|\\s*[,;:(-]+\\s|\\s+(?:please|pls)\\b|\\s+(?:and|then)\\s+(?!start|continue|run|do\\b)|\\s+(?:so|because|since)\\s|\\s+(?:until|till|til|while|as|before)\\s+${SOMEDAY})`,
   "i",
 );
 const WAITS = new RegExp(
@@ -84,9 +89,6 @@ const GOES_LATER =
   /(?:[,;:]|\b(?:then|and|so))\s*(?:(?:please|just|you can|now)\s+)*(?:continue|proceed|resume|carry on|go ahead|go for it)(?:\s+(?:now|please|then|with it))?\s*[.!]*$/i;
 const PERMITS =
   /\b(?:you (?:may|can|have(?: my| full)* (?:permission|approval|judge?ment|ownership|go[- ]ahead)[^.!?]*\bto|(?:['’]re|are) (?:good|clear|free) to)|(?:full |my )?permission to|i (?:give|gave) you (?:the )?(?:go|ok|permission)|we(?:['’]re| are) good to|feel free to)\s+(?:\w+\s+)?(?:continue|proceed|carry on|go|resume|start|publish|rent|release|send|upload|ship|spend)\b/i;
-const YES =
-  /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?(?![\s,]*(?:so|but|and)\b)|approved|absolutely|sounds good|do it)\b/i;
-
 const DECIDES = new RegExp(
   [
     "\\b(?:i|we)(?:['’]ve| have)? (?:decided|approved?|authori[sz]ed?|agree|chose|choose|pick|confirm|accept|prefer|changed my mind|hate|love|want|need|like|don['’]?t (?:want|like|need)|dont (?:want|like|need)|rather)\\b",
@@ -111,8 +113,42 @@ const NEWS =
   /^(?:pc|the pc|we|it|this|that|they|power|fyi|just fyi|i(?:['’]m| am| was| have| had| just| got| did))\b/i;
 
 /** "Pause the drift film as I check it" is a pause of the task only where that is the task. */
-const STOPS_NAMED =
-  /^(?:pause|stop|halt|hold(?: off)?(?: on)?)\s+(?:work(?:ing)? on\s+)?(?!on\b|using\b|doing\b)([^,.;:!]+?)(?:\s+(?:until|till|til|while|as|so|because|since|for now|for a|please)\b.*|[,.;:!].*)?$/i;
+const STOPS_NAMED = new RegExp(
+  `^(?:pause|stop|halt|hold(?: off)?(?: on)?)\\s+(?:work(?:ing)? on\\s+)?(?!on\\b|using\\b|doing\\b)([^,.;:!]+?)(?:\\s+(?:so|because|since|for now|for a|please)\\b.*|\\s+(?:until|till|til|while|as)\\s+${SOMEDAY}.*|[,.;:!].*)?$`,
+  "i",
+);
+/** "Hold on, use the red palette instead" corrects the work and goes on. */
+const orders = (said: string) =>
+  said
+    .split(/[,;:]\s+|\s+(?:and|then|but)\s+/)
+    .slice(1)
+    .map(bare)
+    .some(
+      (part) =>
+        ORDERS.test(part) &&
+        !LEAVES.test(part) &&
+        !TELLS.test(part) &&
+        !/^(?:let me|wait|hold|pause|stop|check with|ask|show me)\b/i.test(part),
+    );
+
+const REFUSES = /(?:\b(?:no|not|never|dont|cant|cannot)|n['’]t)\b/i;
+/** "You can publish it" is a go, "you can not publish it" is none. */
+const permits = (line: string, rule: RegExp) => {
+  const found = rule.exec(line);
+  return found !== null && !REFUSES.test(line.slice(0, found.index + found[0].length));
+};
+
+const AGREES =
+  /^(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|approved|absolutely|perfect|great|good|cool|nice|fine|agreed|please|now|then|(?:that|it|this)(?:['’]?s| is)? (?:good|great|fine|ok(?:ay)?|works)|(?:sounds|looks) (?:good|great|fine)|works|you (?:can|may)|i (?:agree|approve)(?: (?:it|that|this))?|go(?: ahead| for it)?|do (?:it|that)|with (?:it|that)|for me)(?:[\s,.!:;-]+|$))+$/i;
+/** Only a yes, or a yes and a go, with nothing else in it. */
+export const bareYes = (text: string) =>
+  AGREES.test(text.trim()) &&
+  /\b(?:yes|yeah|yep|yup|sure|ok(?:ay)?|approved?|absolutely|go|do (?:it|that)|sounds good|works|agreed?|fine|you (?:can|may))\b/i.test(
+    text,
+  );
+/** "Ok" is a yes to a question, but it doesn't end a pause. */
+export const onlyAgrees = (text: string) =>
+  bareYes(text) && !/\b(?:go|do (?:it|that)|approved?)\b/i.test(text);
 
 /** What one message of the owner says, in the order they said it. `isTask` knows its task by name. */
 export function hear(
@@ -126,29 +162,39 @@ export function hear(
     // "Could you keep it darker?" asks for it. "Do it, ok?" and "is it done?" are questions.
     if (ASKS.test(line) || (!/^\W*(?:can|could|would|will) you\b/i.test(line) && ASKS.test(said)))
       continue;
+    const later = CONDITION.test(line.replace(LEAD, ""));
     const add = (kind: WordKind) => found.push({ kind, words: line });
     const named = STOPS_NAMED.exec(said)?.[1];
-    if (NOTHING.test(said) || (named && isTask(named))) {
-      add("pause");
+    const stops =
+      NOTHING.test(said) ||
+      (named && isTask(named)) ||
+      STOPS.test(said) ||
+      WAITS.test(said) ||
+      PAUSING.test(said);
+    const waits = BEFORE.some((rule) => rule.test(said) || rule.test(line));
+    if (stops && (NOTHING.test(said) || !waits)) {
+      // Later, or together with other work, it is something for the session to follow.
+      add(later || orders(said) ? "decision" : "pause");
       continue;
     }
-    if (BEFORE.some((rule) => rule.test(said) || rule.test(line))) {
-      if (GOES.test(said) || PERMITS.test(line)) add("go");
+    if (waits) {
+      // "Continue once I approve" waits too.
+      const own = /\b(?:after|once|when|until|till?)\s+i\b/i.test(line);
+      if (!later && !own && (GOES.test(said) || permits(line, PERMITS))) add("go");
       add("before");
       continue;
     }
-    if (STOPS.test(said) || WAITS.test(said) || PAUSING.test(said)) {
-      add("pause");
-      continue;
-    }
     const goes =
-      GOES.test(said) ||
-      HANDS_OUT.test(said) ||
-      /^have \p{L}+ (?:continue|proceed|resume)\b/iu.test(said) ||
-      /\bgive\b[^.!?]*\bthe (?:go[- ]?ahead|go|ok|green light)\b/i.test(line) ||
-      GOES_LATER.test(line) ||
-      PERMITS.test(line) ||
-      (!answered && YES.test(line));
+      !later &&
+      (GOES.test(said) ||
+        HANDS_OUT.test(said) ||
+        /^(?:have|let) (?:\S+ ){1,6}?(?:continue|proceed|resume|carry on|go (?:on|ahead))\b/i.test(
+          line.replace(/^(?:ok(?:ay)?|yes|now|please)[\s,]+/i, ""),
+        ) ||
+        permits(line, /\bgive\b[^.!?]*\bthe (?:go[- ]?ahead|go|ok|green light)\b/i) ||
+        permits(line, GOES_LATER) ||
+        permits(line, PERMITS) ||
+        (!answered && bareYes(line)));
     answered = true;
     if (goes) add("go");
     if (TELLS.test(said)) continue;

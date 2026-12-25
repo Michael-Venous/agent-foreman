@@ -478,7 +478,14 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
   told: ["told_json", (v) => JSON.stringify(v)],
   held: ["held", (v) => v],
   pause: ["pause_json", (v) => (v === null ? null : JSON.stringify(v))],
-  words: ["words_json", (v: readonly OwnerWord[]) => JSON.stringify(v.slice(-WORDS_KEPT))],
+  words: [
+    "words_json",
+    // A step that waits for the owner is never forgotten.
+    (v: readonly OwnerWord[]) => {
+      const recent = new Set(v.filter((w) => w.kind !== "before").slice(-WORDS_KEPT));
+      return JSON.stringify(v.filter((w) => w.kind === "before" || recent.has(w)));
+    },
+  ],
   status: ["status", (v) => v],
   wait: ["wait", (v) => v],
   note: ["note", (v) => v],

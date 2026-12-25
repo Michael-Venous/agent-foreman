@@ -77,7 +77,8 @@ import {
   partsText,
   quotedFrom,
 } from "./GoalAgreed.ts";
-import { ownerMark, ownerQuotes, wordText } from "./GoalOwner.ts";
+import { ownerMark, ownerQuotes, wholeWords, wordText } from "./GoalOwner.ts";
+import { hear } from "./GoalWords.ts";
 import {
   folderFor,
   logChanged,
@@ -868,17 +869,22 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           return yield* refuse(pause ? "It is already paused." : "It isn't paused.");
         const words = input.text?.trim() ?? "";
         const quoted = owner ? null : yield* quotes(task.goalId);
+        // Only words that say so: "keep it paused until tomorrow" is no go.
         const last = quoted?.found
+          .map((q) => ({ ...q, words: wholeWords(q) }))
+          .filter(({ words }) =>
+            hear(words, () => true).some((h) => h.kind === (pause ? "pause" : "go")),
+          )
           .toSorted((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at))
           .at(-1);
         const at = last ? Date.parse(last.message.at) : 0;
         if (!owner && !pause && task.pause!.by === "owner" && at <= task.pause!.at)
           return yield* refuse(
-            `The owner paused it: ${wordText(task.pause!)}. Only newer words of theirs lift that. Quote them in text.`,
+            `The owner paused it: ${wordText(task.pause!)}. Only a newer go of theirs lifts that. Quote it in text.`,
           );
         const word: OwnerWord = last
           ? {
-              ...{ kind: pause ? "pause" : "go", words: last.quotes.join(" "), at, by: "owner" },
+              ...{ kind: pause ? "pause" : "go", words: cut(last.words, 300), at, by: "owner" },
               ...{ thread: last.message.thread ?? null, link: last.message.link ?? null },
             }
           : {
@@ -932,8 +938,14 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       yield* undecided(task.goalId, task.id);
       // With the last work approved, so is the goal.
       if (lastAccepted(store, target!, task)) yield* undecided(target!.id);
+      const quoted = owner ? null : yield* quotes(task.goalId);
       yield* goals.together(
-        engine.accept(task, input.text?.trim() ?? "", owner ? "owner" : "manager"),
+        engine.accept(
+          task,
+          input.text?.trim() ?? "",
+          owner ? "owner" : "manager",
+          owner || !!quoted?.found.length,
+        ),
       );
       break;
     }
@@ -944,7 +956,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
       yield* undecided(target.id);
       if (target.status === "review") verdict("goal", target.id, true);
-      yield* goals.together(engine.approve(target));
+      const quoted = owner ? null : yield* quotes(target.id);
+      yield* goals.together(engine.approve(target, owner || !!quoted?.found.length));
       break;
     }
     case "redo": {

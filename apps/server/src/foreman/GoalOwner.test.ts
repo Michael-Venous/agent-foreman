@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { applyReport, approveGoal, makeGoalEngine, type SessionState } from "./GoalEngine.ts";
 import { unknownHardware } from "./GoalHardware.ts";
@@ -99,7 +99,9 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "goal-owner-"));
   store = new GoalStore(join(dir, "goals.sqlite"));
   store.setMeta("manager", "manager");
+  vi.restoreAllMocks();
   now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
   sessions = new Map(["manager", "a", "b"].map((id) => [id, idle]));
   [sent, stopped, said] = [[], [], []];
   const heardIn = (threads: readonly string[], since = 0) =>
@@ -253,7 +255,9 @@ describe("words passed on by the manager", () => {
     expect(text).toMatch(
       /The owner's own words, found by code: “no vectors needed” \(.*t3:\/\/manager\)\. They cover only what they say/,
     );
-    expect(get(cars.id).words).toMatchObject([{ kind: "decision", words: "no vectors needed" }]);
+    expect(get(cars.id).words).toMatchObject([
+      { kind: "decision", words: "decided no vectors needed" },
+    ]);
     const made = await pass('The owner said "rent whatever box you like", so go on.');
     expect(made).toBe('The owner said "rent whatever box you like", so go on.');
     expect(get(cars.id).words).toHaveLength(1);
@@ -446,10 +450,14 @@ it("finds a quote only in the owner's own message", () => {
 it("takes a go only for what it names", () => {
   const post = "May I publish the car videos?";
   const rent = "May I rent the box for the car videos?";
-  const yes = (text: string, question: string, first = true, alone = true) =>
-    settles({ text: question }, hear(text), text, first, alone);
+  const yes = (text: string, question: string, first = true, alone = true, only = alone) =>
+    settles({ text: question }, hear(text), text, first, alone, only);
   expect(yes("yes", post)).toBe(true);
-  expect(yes("go ahead and publish the videos", post, false, false)).toBe(true);
+  expect(yes("go ahead and publish the videos", post, false, false, true)).toBe(true);
+  // With a second one to publish something, it doesn't say which.
+  expect(yes("go ahead and publish the videos", post, false, false)).toBe(false);
+  expect(yes("once I've checked the car videos, publish them", post)).toBe(false);
+  expect(yes("upload the preview stills to Drive", post)).toBe(false);
   // A no settles it as well.
   expect(yes("no, don't publish them", post)).toBe(true);
   expect(yes("yes", post, false)).toBe(false);
@@ -462,6 +470,155 @@ it("takes a go only for what it names", () => {
     "should we publish the car videos?",
   ])
     expect([text, yes(text, post)]).toEqual([text, false]);
-  expect(yes("the box is fine, continue", rent)).toBe(true);
+  for (const text of [
+    "ok show me the plan first",
+    "ok use the old palette",
+    "continue with the box model in shot 3",
+    "wait, which box and what does it cost?",
+  ])
+    expect([text, yes(text, rent)]).toEqual([text, false]);
+  for (const text of ["yes", "ok go ahead", "yes rent it", "rent the box", FULL])
+    expect([text, yes(text, rent)]).toEqual([text, true]);
+  expect(yes("ok show me the stills", "May I make the repo public?")).toBe(false);
+  expect(yes("ok show me the stills", "May I message the client?")).toBe(false);
   expect(yes("publish the car videos once done", rent)).toBe(false);
+});
+
+describe("words that don't fit", () => {
+  const steps = (id: string) => get(id).words.filter((w) => w.kind === "before");
+  const cars = async (say?: string) => {
+    const g = goal("Cars");
+    const made = task(g, "Make ten car videos", { threadId: "a" });
+    await tick();
+    if (say) await owner("a", say);
+    return made.id;
+  };
+
+  it("lift no step: a refusal, another thing or a question", async () => {
+    const id = await cars("don't publish the car videos until I approve");
+    const post = ask("a", "May I publish the car videos?");
+    await owner("a", "upload the preview stills to Drive");
+    expect(item(post).status).toBe("open");
+    expect(steps(id)).toHaveLength(1);
+    await owner("a", "you can not publish the car videos");
+    expect(steps(id)).toHaveLength(1);
+    const rent = ask("a", "May I also publish the car videos on Vimeo?");
+    await act({
+      action: "answer",
+      itemId: rent,
+      text: "wait, which videos and what does it cost?",
+    });
+    expect(steps(id)).toHaveLength(1);
+    const again = ask("a", "May I publish the ten car videos now?");
+    await act({ action: "answer", itemId: again, text: "yes" });
+    expect(steps(id)).toEqual([]);
+  });
+
+  it("end no pause: an ok to something else, or a go in another chat", async () => {
+    const id = await cars("pause");
+    await owner("a", "ok show me the stills");
+    await owner("a", "sure, keep it paused");
+    await owner("a", "ok");
+    expect(get(id).pause).not.toBeNull();
+    await owner("b", "continue");
+    const passed = await Effect.runPromise(
+      passOwnerWords(goals, "b", "a", "The owner told me “continue”, so go on."),
+    );
+    await Effect.runPromise(passed.after);
+    expect(get(id).pause).not.toBeNull();
+    await owner("manager", "keep the car videos paused until tomorrow");
+    await expect(
+      act(
+        { action: "resume", taskId: id, text: "“the car videos paused until tomorrow”" },
+        "manager",
+      ),
+    ).rejects.toThrow(/newer go/);
+    await owner("a", "ok go on");
+    expect(get(id).pause).toBeNull();
+  });
+
+  it("keep their “don't” when only a part of them is quoted", async () => {
+    const id = await cars("ask me before you publish anything");
+    const post = ask("a", "May I publish the car videos?");
+    await owner("manager", "please don't publish the car videos, the sound is off");
+    const passed = await Effect.runPromise(
+      passOwnerWords(goals, "manager", "a", "The owner is not ready to “publish the car videos”."),
+    );
+    await Effect.runPromise(passed.after);
+    expect(item(post).answer ?? "").not.toMatch(/^“publish/);
+    expect(steps(id)).toHaveLength(1);
+  });
+});
+
+it("never forgets a step that waits for the owner", async () => {
+  const g = goal("Cars");
+  const cars = task(g, "Make ten car videos", { threadId: "a" });
+  await tick();
+  await owner("a", "ask me before you rent the box");
+  for (let i = 1; i < 13; i++) await owner("a", `use the red car in shot ${i}`);
+  expect(get(cars.id).words[0]).toMatchObject({ kind: "before" });
+  expect(get(cars.id).words).toHaveLength(11);
+});
+
+it("tells a session of an approval only when it was the owner's, until the work is redone", async () => {
+  const g = goal("Drift film");
+  const film = task(g, "Render the drift film", { threadId: "a", ownerGate: true });
+  task(g, "Cut the trailer", { threadId: "b" });
+  await tick();
+  report("a", "ready");
+  await tick();
+  await act({ action: "accept", taskId: film.id, text: "Looks fine to me" }, "manager");
+  expect(boardReminder(store, "a", now)).toBe("");
+  store.updateTask(film.id, { status: "gate" });
+  await act({ action: "accept", taskId: film.id });
+  expect(boardReminder(store, "a", now)).toContain("approved “Render the drift film”");
+  await act({ action: "redo", goalId: g.id, taskId: film.id, text: "darker" });
+  expect(boardReminder(store, "a", now)).not.toContain("approved");
+});
+
+it("lets “continue” reach the paused task, whatever its goal's rank", async () => {
+  const [low, high] = [goal("Films"), goal("Site")];
+  store.updateGoal(low.id, { rank: 9 });
+  store.updateGoal(high.id, { rank: 1 });
+  const now1 = task(high, "Write the page", { threadId: "a" });
+  const film = task(low, "Cut the film", { threadId: "a" });
+  await tick();
+  expect(get(now1.id).status).toBe("working");
+  const page = task(high, "Check the page", { threadId: "a" });
+  await owner("a", "pause");
+  report("a", "written");
+  await tick();
+  expect([get(film.id).pause, get(page.id).pause?.words]).toEqual([null, "pause"]);
+  await owner("a", "continue");
+  expect(get(page.id).pause).toBeNull();
+  await minutes(12);
+  expect([get(page.id).status, get(film.id).status]).toContain("working");
+});
+
+it("keeps a pause by the button with its own task", async () => {
+  const g = goal("Cars");
+  const cars = task(g, "Make ten car videos", { threadId: "a" });
+  const next = task(g, "Cut the trailer", { threadId: "a", after: [cars.id] });
+  await tick();
+  await act({ action: "pause", taskId: cars.id, letFinish: true });
+  report("a", "all done");
+  await tick();
+  expect(get(next.id).pause).toBeNull();
+});
+
+it("leaves out what was said in a session between two goals", async () => {
+  await tick();
+  const first = goal("Films");
+  task(first, "Cut the film", { threadId: "a" });
+  await tick();
+  report("a", "cut");
+  await tick();
+  await act({ action: "finish", goalId: first.id });
+  await owner("a", "ask me before you render anything");
+  await owner("a", "never use the 3090 for this");
+  now += 3 * 24 * 60 * MINUTE;
+  const site = task(goal("Site"), "Write the site", { threadId: "a" });
+  await tick();
+  await owner("a", "use the blue logo");
+  expect(get(site.id).words.map((w) => w.words)).toEqual(["use the blue logo"]);
 });

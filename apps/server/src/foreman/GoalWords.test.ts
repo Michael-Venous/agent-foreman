@@ -26,6 +26,12 @@ it("hears a pause only where the whole work should rest", () => {
     "stop it. render the short one instead",
     "how long would a pause cost",
     "wait before the bake ends, is the box still on?",
+    "if it takes longer than 2 hours, stop",
+    "hold on, use the red palette instead",
+    "stop now and render it at 4k instead",
+    "hold until the render is done",
+    "pause until the 4090 is free",
+    "sure, keep it paused",
   ])
     expect([text, kinds(text).includes("pause")]).toEqual([text, false]);
 });
@@ -41,6 +47,22 @@ it("hears a step that waits, a go and a decision", () => {
   expect(kinds("continue")).toEqual(["go"]);
   expect(kinds("decided no vectors needed")).toEqual(["decision"]);
   expect(kinds("use the short intro")).toEqual(["decision"]);
+});
+
+it("hears no go in a condition, a refusal or an ok to something else", () => {
+  for (const text of [
+    "ok show me the plan first",
+    "ok use the old palette",
+    "sure, keep it paused",
+    "you can not publish the videos",
+    "you have no permission to publish it",
+    "once I've checked the videos, publish them",
+    "continue once I approve",
+    "ok thanks",
+  ])
+    expect([text, kinds(text).includes("go")]).toEqual([text, false]);
+  for (const text of ["yes", "ok", "yes please", "ok go ahead", "yes, that's fine", "yes rent it"])
+    expect([text, kinds(text)[0]]).toEqual([text, "go"]);
 });
 
 it("hears nothing in a question or in a request for something to read", () => {

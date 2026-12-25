@@ -12,7 +12,7 @@ import {
 } from "./GoalAgreed.ts";
 import { stamp, type Said } from "./GoalReview.ts";
 import type { GoalItem, GoalStore, GoalTask, OwnerWord } from "./GoalStore.ts";
-import type { Heard } from "./GoalWords.ts";
+import { bareYes, hear, type Heard } from "./GoalWords.ts";
 
 /**
  * The owner's latest word counts, wherever they say it. `GoalWords` reads what kind of word it is;
@@ -24,21 +24,34 @@ export const APPROVED_ON_BOARD = "Approved on the board";
 const FINISHED = new Set<GoalTask["status"]>(["done", "cancelled"]);
 
 /** What needs a yes that names it: publishing, contacting someone and spending. */
-const PUBLISHES = /\b(publish|upload|releas|launch|go(es)? live|ship|post)/i;
-const CONTACTS = /\b(e-?mail|contact)/i;
-const SPENDS = /\b(buy|purchas|pay|spend|rent|subscri|licen[cs])/i;
+const PUBLISHES =
+  /\b(publish|upload|releas|launch|go(?:es)? live|ship|post(?!er|pone|-?process)|public|deploy|announc|tweet|push (?:it )?live)\w*/i;
+const CONTACTS =
+  /\b(?:(?:e-?mail|contact|reply|invit)\w*|(?:messag|text|send|writ|shar)(?:e|es|ing)?(?: \w+)? (?:to )?(?!me\b|us\b)(?:the|a|an|it|them|him|her|his|our|my|this|that)\b)/i;
+const SPENDS =
+  /\b(?:buy|purchas|pay(?!load)|spend|rent|subscri|licen[cs]|hir(?:e|ing)|top(?:ping)? up|(?<!in )order(?!ed| of))\w*/i;
 const STRICT = [PUBLISHES, CONTACTS, SPENDS];
-const strict = (text: string) => STRICT.some((action) => action.test(text));
-const bothName = (a: string, b: string) =>
+export const strict = (text: string) => STRICT.some((action) => action.test(text));
+export const bothName = (a: string, b: string) =>
   STRICT.some((action) => action.test(a) && action.test(b));
 /** "Continue while I think about the box" is no yes to the box. */
-const UNSURE = /\b(while|until|till|unless|before|later|think|thinking|maybe|depends)\b/i;
-const DIRECT =
-  /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|approved?|go ahead|go for it|do it|fine|sounds good|absolutely)\b/i;
+const UNSURE =
+  /\b(while|until|till|unless|before|after|once|when|if|later|think|thinking|maybe|depends)\b/i;
+/** "Full judgment" also covers what the work has to buy, where it is about that. */
+const TRUSTS = /\bfull (?:judge?ment|ownership|permission)\b/i;
 const CLEAR = /^\W*(?:no|nope|don['’]?t|do not|never|not)\b|\b(?:approved?|accept(?:ed)?)\b/i;
 /** Closes the question too, but lets nothing go on. */
 export const refuses = (heard: readonly Heard[]) =>
-  heard.some((h) => /^\W*(?:no|nope|don['’]?t|do not|never|not)\b/i.test(h.words));
+  heard.some((h) => /(?:\b(?:no|nope|not|never|dont|cant|cannot)|n['’]t)\b/i.test(h.words));
+/** A clear yes to what was asked, so the step it was about may go on. */
+export const saysYes = (text: string) => {
+  const heard = hear(text);
+  return (
+    !refuses(heard) &&
+    !sentences(text).some((line) => ASKS.test(line)) &&
+    (bareYes(text) || heard.some((h) => h.kind === "go" && !UNSURE.test(h.words)))
+  );
+};
 /** A bare yes or go doesn't say which. */
 const OPEN = /\b(?:which|what|how|who|where|when|or)\b/i;
 
@@ -47,12 +60,28 @@ const topic = (value: string) => {
   const words = new Set([...wordsIn(value), ...numbersIn(value)]);
   for (const word of [
     ...["pause", "wait", "stop", "hold", "ask", "tell", "approve", "approval", "approved"],
-    ...["accept", "continue", "proceed", "confirm", "permission", "judgment", "sign", "yet"],
+    ...[
+      "accept",
+      "ahead",
+      "continue",
+      "proceed",
+      "confirm",
+      "permission",
+      "judgment",
+      "sign",
+      "yet",
+    ],
   ])
     words.delete(word);
   return words;
 };
+/** The thing itself, without "publish" or "rent". */
+const objects = (value: string) =>
+  topic(STRICT.reduce((text, action) => text.replace(new RegExp(action, "gi"), " "), value));
 export const sameThing = (a: string, b: string) => shared(topic(a), topic(b)).length;
+
+/** "Rent it" names the same action and nothing else. */
+const namesOnly = (a: string, words: string) => bothName(a, words) && objects(words).size === 0;
 
 /** Whether what the owner just said answers this question. When unsure it stays open. */
 export function settles(
@@ -63,6 +92,8 @@ export function settles(
   first: boolean,
   /** It is the only one open. */
   alone: boolean,
+  /** No other open one asks to publish, contact or spend too. */
+  only = alone,
 ): boolean {
   const told = heard.filter((h) => h.kind === "go" || h.kind === "decision");
   if (told.length === 0) return false;
@@ -76,15 +107,16 @@ export function settles(
     !lines.some((line) => ASKS.test(line));
   if (strict(item.text))
     return (
-      (yes &&
-        DIRECT.test(text.trim()) &&
-        text.trim().split(/\s+/).length <= 12 &&
-        (!strict(text) || bothName(item.text, text))) ||
+      // "Ok, show me the plan first" is no yes, and "go on with the videos" publishes none.
+      (yes && lines.every(bareYes)) ||
+      (first && alone && told.some((h) => refuses([h]) && bothName(item.text, h.words))) ||
+      (only && told.some((h) => h.kind === "go" && namesOnly(item.text, h.words))) ||
       near.some(
         (h) =>
           (h.kind === "go" || CLEAR.test(h.words)) &&
-          // "Any box is fine, go" is a yes to renting it. "Go on with the videos" publishes none.
-          (bothName(item.text, h.words) || (SPENDS.test(item.text) && !strict(h.words))),
+          ((bothName(item.text, h.words) &&
+            shared(objects(item.text), objects(h.words)).length > 0) ||
+            (SPENDS.test(item.text) && TRUSTS.test(h.words) && !strict(h.words))),
       )
     );
   return (
@@ -160,6 +192,25 @@ export function ownerQuotes(
   };
 }
 
+/** The whole sentences that a quote is from, so that "publish it" can't lose its "don't". */
+export function wholeWords({ message, quotes }: Quoted): string {
+  const lines = sentences(message.text);
+  const parts = lines.map(plain);
+  const all = ` ${parts.join(" ")} `;
+  const kept = new Set<number>();
+  for (const quote of quotes) {
+    const from = all.indexOf(` ${plain(quote)} `);
+    if (from < 0) return message.text;
+    const to = from + plain(quote).length;
+    let at = 0;
+    parts.forEach((part, i) => {
+      if (part && at <= to - 1 && at + part.length > from) kept.add(i);
+      at += part.length + 1;
+    });
+  }
+  return lines.filter((_, i) => kept.has(i)).join("\n");
+}
+
 const placeOf = (at: number, link: string | null | undefined) =>
   `${stamp(at)}${link ? `, ${link}` : ""}`;
 
@@ -184,15 +235,27 @@ export const wordText = (word: OwnerWord) =>
 const stepsOf = (task: GoalTask) => task.words.filter((w) => w.kind === "before");
 
 /** Steps that this go lifts, because it is newer and about the same thing. */
-export function liftSteps(store: GoalStore, taskId: string, about: string, at: number): boolean {
+export function liftSteps(
+  store: GoalStore,
+  taskId: string,
+  about: string,
+  at: number,
+  /** The question that was answered yes. */
+  asked = false,
+): boolean {
   const task = store.getTask(taskId);
-  if (!task || UNSURE.test(about)) return false;
+  if (!task || (!asked && UNSURE.test(about))) return false;
   const left = task.words.filter(
     (w) =>
       w.kind !== "before" ||
       w.at >= at ||
       // "Rent the box for the videos" is no yes to publishing them.
-      (strict(w.words) ? !bothName(w.words, about) : sameThing(w.words, about) === 0),
+      !(strict(w.words)
+        ? bothName(w.words, about) &&
+          (shared(objects(w.words), objects(about)).length > 0 ||
+            objects(about).size === 0 ||
+            (asked && objects(w.words).size === 0))
+        : sameThing(w.words, about) > 0),
   );
   if (left.length === task.words.length) return false;
   store.updateTask(taskId, { words: left });
