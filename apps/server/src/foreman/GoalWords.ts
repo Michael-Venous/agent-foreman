@@ -1,0 +1,144 @@
+/**
+ * What the owner's own messages do to the board: a pause, a step that waits for them, a go or a
+ * decision. A task that stops by mistake costs hours, so anything unclear changes nothing.
+ */
+
+export type WordKind = "pause" | "before" | "go" | "decision";
+export interface Heard {
+  readonly kind: WordKind;
+  /** The owner's own sentence. */
+  readonly words: string;
+}
+
+/** Their own typing, without pictures, links, quoted text and pasted code. */
+export const typed = (text: string) =>
+  text
+    .replace(/```[\s\S]*?(```|$)/g, "\n")
+    .replace(/^\s*>.*$/gm, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, " ");
+
+/** One line per sentence or list point, "1. yes 2. use the old one" included. */
+const lines = (text: string) =>
+  typed(text)
+    .split(/(?<=[.!?]["”’)]*)\s+|\n+|\s+(?=\d{1,2}[.)]\s)/)
+    .map((line) => line.replace(/^\s*(\d{1,2}[.)]|[-*•])\s+/, "").trim())
+    .filter((line) => /\p{L}/u.test(line));
+
+/** "Ok so please …" and "I want you to …" say nothing by themselves. */
+const LEAD =
+  /^(?:(?:ok(?:ay)?|yes|yeah|yep|yup|sure|no|nah|and|but|so|then|also|actually|just|now|please|pls|plz|perfect|great|good|cool|nice|alright|right|fine|hey|well|honestly|first(?:ly)?|for now|lets|let['’]?s|you (?:can|may|should|could)(?: now)?|(?:can|could|would) you|i(?:['’]d| would)? (?:want|need|like) (?:you|u) to|go ahead and|i (?:say|think) (?:we|you) should|we should|we can)[\s,.:;!-]+)+/i;
+/** "When you finish, …" and "if possible …" come before the order itself. */
+const CLAUSE = /^(?:if possible,?|(?:if|when|once|after|before|in|for|during|on|at|then)\b[^,]{0,80},)\s+/i;
+const bare = (line: string) => line.replace(LEAD, "").replace(CLAUSE, "").replace(LEAD, "");
+
+/** Asks for something to read, and decides nothing. */
+const ASKS =
+  /^(?!\W*(?:can|could|would|will) you\b)(?:.*\?["”’)]*$|(?:what|how|why|who|which|when|where|is|are|was|were|does|did|has|wdym|any|(?:do|have|can|could|will|would|should) (?:i|we|you|they))\b)/i;
+const TELLS =
+  /^(?:(?:concisely|briefly|quickly|also|just)\s+)*(?:list|tell|(?:give|send|show|get|find|return|bring) (?:me|us|back)|give (?:command|status)|explain|summari[sz]e|describe|recap|repeat|catch me|remind|report|walk me|elaborate|clarify|confirm|estimate|compare|rate|check (?:if|whether|what|how|on|the status|my)|let me know|lmk|return with|figure out (?:what|why|how|where|if)|find out|look (?:up|into)|search|wdyt|thoughts|status|eta)\b/i;
+
+/** What only the owner can end: "until I say", "for my approval", "while I test". */
+const OWNER =
+  "(?:(?:until|till|til|while|as|before|unless|for|on)\\s+)?(?:i(?:['’](?:m|ve|ll))?\\b|me\\b|my\\b)";
+/** Nothing in particular, so everything. */
+const ALL =
+  "(?:this|that|it|here|there|now|everything|all|(?:all |the |your |any )*(?:work|working|tasks?|jobs?|session)|(?:for )?(?:now|a (?:bit|sec|second|minute|min|moment|while))|right (?:here|there|now)|the (?:whole|entire) (?:thing|task))";
+const STOPS = new RegExp(
+  `^(?:pause|stop|halt|freeze|hold(?: (?:off|on|up|it|still))?|stand by|standby)(?:\\s+${ALL})*(?:\\s*[,.!;:]*$|\\s*[,;:(-]+\\s|\\s+(?:please|pls)\\b|\\s+(?:and|then)\\s+(?!start|continue|run|do\\b)|\\s+(?:until|till|til|while|as|so|because|since|before)\\s)`,
+  "i",
+);
+const WAITS = new RegExp(
+  `^(?:wait|hold(?: (?:off|on))?|pause)(?:\\s+${ALL})*\\s+(?:until|till|til|for|while|on)\\s+(?:i\\b|i['’]|me\\b|my\\b|(?:the |an? )?(?:go|ok|okay|approval|word) from me)`,
+  "i",
+);
+const NOTHING = new RegExp(
+  `^(?:don['’]?t|do not|dont)\\s+(?:continue|proceed|start|go on|do (?:anything|any work)|work)(?:\\s+${ALL})*\\s*(?:[.!,;]|$|yet\\b|(?:until|till|til|before|unless|without)\\s+${OWNER})`,
+  "i",
+);
+const PAUSING =
+  /^i(?:['’]m| am| will be|['’]ll be) (?:pausing|stopping|holding|putting) (?:you\b(?! on)|(?:this|your|the) (?:work|task|session|job)\b)/i;
+/** Only the owner's own step ends a wait with "before". "Wait before the bake ends" names no owner. */
+const STEP = "(?:before|prior to)\\s+(?:you\\s+|we\\s+)?(?!i\\b|that\\b|this\\b|then\\b)[\\p{L}\\d]";
+const BEFORE = [
+  new RegExp(
+    `^(?:make sure (?:you|to) )?(?:pause|stop|wait|hold(?: (?:off|on))?|check(?: in)?(?: with me)?|ask(?: me)?|confirm(?: with me)?|run it by me|talk to me|(?:show|tell|send|get|wait for) (?:me|my)|let me (?:see|check|know|look|confirm|approve|decide|verify|test))\\b[^,;:]*\\b${STEP}`,
+    "iu",
+  ),
+  /(?:^|[,;]\s*|\b(?:but|and|so|please)\s+)(?:don['’]?t|dont|do not|no|never)\b(?!\s+(?:need|have|worry|want))[^.!?]*\b(?:until|till|til|unless|before|without)\s+(?:a\s+|you\s+(?:have|get|ask)\s+)?(?:i\b|i['’]|me\b|my\b|asking|approve|approval|(?:the )?(?:ok|okay|go)\b)/i,
+  /^(?:(?:don['’]?t|dont|do not)\s+(?!need|have|want|worry)\p{L}+|no\s+(?!need|idea|worries)\p{L}+)(?:\s+(?!until|if)\S+){0,5}\s+yet\b/iu,
+  /^before you\b.*\b(?:ask|show|check with|wait for|tell|confirm with)\s+(?:me|my)\b/i,
+  /^i(?:['’]ll| will| want to| need to| have to| must)?\s+(?:sign off|approve|decide|confirm|review)\b[^,;:]*\b(?:before|first)\b/i,
+];
+
+const GOES =
+  /^(?:continue|proceed|prcoeed|carry on|resume|go(?: ahead| for it| on)?$|go ahead|go for it|keep (?:going|working|at it)|get (?:going|started|this done|it done)|start(?: now| it| on (?:it|this))?$|approved|do (?:it|that|both|all)|unpause|good to go|(?:you have |u have )?(?:my |full )?(?:permission|go[- ]ahead|approval|ok) to)\b/i;
+const PERMITS =
+  /\b(?:you (?:may|can|have(?: my| full)* (?:permission|approval|judge?ment|ownership|go[- ]ahead)[^.!?]*\bto|(?:['’]re|are) (?:good|clear|free) to)|(?:full |my )?permission to|i (?:give|gave) you (?:the )?(?:go|ok|permission)|we(?:['’]re| are) good to|feel free to)\s+(?:\w+\s+)?(?:continue|proceed|carry on|go|resume|start|publish|rent|release|send|upload|ship|spend)\b/i;
+const YES = /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?(?![\s,]*(?:so|but|and)\b)|approved|absolutely|sounds good|do it)\b/i;
+
+const DECIDES = new RegExp(
+  [
+    "\\b(?:i|we)(?:['’]ve| have)? (?:decided|approved?|authori[sz]ed?|agree|chose|choose|pick|confirm|accept|prefer|changed my mind|hate|love|want|need|like|don['’]?t (?:want|like|need)|dont (?:want|like|need)|rather)\\b",
+    "\\bi(?:['’]d| would)(?: much)? (?:like|prefer|rather|love)\\b",
+    "\\b(?:approved|decided|instead|rather than|from now on|no longer|no need|not needed|unneeded|needed|required|disregard|ignore|only|never|always|must|should(?:n['’]?t)?|has to|have to|needs? to|priority|prioriti[sz]e|deadline|budget|final|good enough|full (?:judge?ment|ownership|permission))\\b",
+    "^(?:no|not|don['’]?t|dont|do not)\\b",
+    "\\b(?:looks?|sounds?|is|are|its|it['’]s) (?:good|great|perfect|fine|amazing|better|worse|bad|off|wrong|too|not)\\b",
+    "\\btoo \\p{L}+\\b",
+  ].join("|"),
+  "iu",
+);
+/** A plain order: it starts with a verb, as nearly every wish of the owner does. */
+const ORDERS =
+  /^(?:(?:quickly|fully|cleanly|carefully|efficiently|once \w+ \w+,?|when \w+ \w+,?|if \w+ \w+,?)\s+)?(?:make|use|change|replace|swap|switch|drop|remove|delete|add|keep|leave|set|put|move|take|turn|try|get|fix|improve|increase|decrease|reduce|raise|lower|render|bake|build|create|write|rewrite|redo|revise|redesign|revamp|update|upgrade|upload|publish|post|release|ship|send|rent|buy|run|test|verify|implement|integrate|install|uninstall|clean|cleanup|clear|organi[sz]e|optimi[sz]e|refactor|review|finish|complete|start|begin|have|spawn|give|work|note|save|store|rename|merge|split|combine|include|exclude|skip|avoid|allow|stop|cancel|kill|limit|cap|pin|target|focus|aim|match|follow|copy|convert|export|import|design|draft|prepare|polish|refine|adjust|tweak|tone|speed|slow|extend|shorten|crop|show|hide|disable|enable|restore|revert|undo|pull|push|deploy|animate|simulate|model|generate|record|cut|mix|sync|do|ensure|coordinate|delegate|let|treat|stick|go with|apply|choose|pick|animated|apologize|wait|pause|check|look|find|search|research|investigate|profile|compare|download|log|sign|transfer|migrate|port|scale|bring|double|half|hold|perform|submit|remember|be|see|play|playtest|free|reply|answer|consider|continue|proceed|pause|attach|link|mention|say|state|cite|open|close|connect|retry|repeat|recreate|rework|rethink|rebuild|reset|restart)\b/i;
+/** What happened, not what is wanted. */
+const NEWS = /^(?:pc|the pc|we|it|this|that|they|power|fyi|just fyi|i(?:['’]m| am| was| have| had| just| got| did))\b/i;
+
+/** "Pause the drift film as I check it" is a pause of the task only where that is the task. */
+const STOPS_NAMED =
+  /^(?:pause|stop|halt|hold(?: off)?(?: on)?)\s+(?:work(?:ing)? on\s+)?(?!on\b|using\b|doing\b)([^,.;:!]+?)(?:\s+(?:until|till|til|while|as|so|because|since|for now|for a|please)\b.*|[,.;:!].*)?$/i;
+
+/** What one message of the owner says, in the order they said it. `isTask` knows its task by name. */
+export function hear(
+  text: string,
+  isTask: (name: string) => boolean = () => false,
+): readonly Heard[] {
+  const found: Heard[] = [];
+  let answered = false;
+  for (const line of lines(text)) {
+    if (ASKS.test(line) || ASKS.test(bare(line))) continue;
+    const said = bare(line);
+    const add = (kind: WordKind) => found.push({ kind, words: line });
+    const named = STOPS_NAMED.exec(said)?.[1];
+    if (NOTHING.test(said) || (named && isTask(named))) {
+      add("pause");
+      continue;
+    }
+    if (BEFORE.some((rule) => rule.test(said) || rule.test(line))) {
+      if (GOES.test(said) || PERMITS.test(line)) add("go");
+      add("before");
+      continue;
+    }
+    if (STOPS.test(said) || WAITS.test(said) || PAUSING.test(said)) {
+      add("pause");
+      continue;
+    }
+    const goes = GOES.test(said) || PERMITS.test(line) || (!answered && YES.test(line));
+    answered = true;
+    if (goes) add("go");
+    if (TELLS.test(said)) continue;
+    // "Continue" alone decides nothing; "continue without vectors" does.
+    if (goes && said.split(/\s+/).length < 4) continue;
+    if (DECIDES.test(line) || ORDERS.test(said) || (goes && !NEWS.test(said))) add("decision");
+  }
+  // "Stop it. Do 4k instead" stops one thing. Only a message that leaves nothing else to do now is
+  // a pause of the task.
+  const stop = found.findIndex((h) => h.kind === "pause");
+  const more = found.some(
+    (h, i) => h.kind === "go" || (i > stop && h.kind === "decision" && ORDERS.test(bare(h.words))),
+  );
+  return more
+    ? found.map((h) => (h.kind === "pause" ? { ...h, kind: "decision" as const } : h))
+    : found;
+}
