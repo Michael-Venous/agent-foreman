@@ -36,8 +36,15 @@ export function verdictOf(answer: string): Verdict | null {
 }
 export const withoutVerdict = (answer: string) => answer.replace(VERDICT, "").trim();
 
-/** Work that leaves the owner's machines. */
-const PUBLISHES = /\b(publish|upload|releas|launch|submit|announc|post(s|ed|ing)?\b|go(es)? live)/i;
+/**
+ * Work that leaves the owner's machines. A wrong catch costs one review, a miss could publish the
+ * wrong build. "Pack the release" and "post-processing" publish nothing.
+ */
+const PUBLISHES = [
+  /\b(publish|upload|submit|announc|newsletter|go(es)? (live|public))/i,
+  /(^|\band |, )(re-?)?(release|launch|post|deploy)\b(?!-)/i,
+  /\b(put|push|post|list|send|release|deploy|ship|update|replace|change|add|make|set|swap)\b.*\b(stores?|gumroad|superhive|youtube|instagram|tiktok|reddit|discord|website|(web)?site|customers|public|live)\b/i,
+];
 /** A title that starts a render or bake, not one that names the render PC or its settings. */
 const RENDERS = /(^|\band |, )(re-?)?(render|bake)\b/i;
 const LONG_HOURS = 2;
@@ -46,7 +53,7 @@ export type Reason = "publishes" | "renders" | "long" | "unknown";
 /** Why a task is reviewed before it starts, or null for ordinary work. */
 export function needsReview(task: Pick<GoalTask, "kind" | "title" | "judge">): Reason | null {
   if (task.kind === "check") return null;
-  if (PUBLISHES.test(task.title)) return "publishes";
+  if (PUBLISHES.some((words) => words.test(task.title))) return "publishes";
   if (RENDERS.test(task.title)) return "renders";
   const hours = task.judge?.hours;
   if (hours === undefined) return "unknown";
@@ -206,15 +213,23 @@ export const runReview = (
         timeout: LONGEST_MS,
         maxBuffer: 10_000_000,
       },
-      (error, stdout) => {
-        if (error) return reject(error);
+      (error, stdout, stderr) => {
         try {
-          const out = JSON.parse(stdout) as {
+          let out: {
             readonly result?: string;
             readonly is_error?: boolean;
             readonly usage?: Readonly<Record<string, number>>;
-          };
-          if (out.is_error || !out.result) throw new Error(out.result ?? "no answer");
+          } = {};
+          try {
+            out = JSON.parse(stdout) as typeof out;
+          } catch {
+            // It ended before it could answer.
+          }
+          if (error || out.is_error || !out.result) {
+            // The error itself only repeats the command.
+            const why = error?.killed ? "it took too long" : out.result || stderr.trim();
+            throw new Error(`The reviewer failed: ${why || "no answer"}`);
+          }
           const used = (key: string) => out.usage?.[key] ?? 0;
           resolve({
             answer: out.result.trim(),
@@ -261,6 +276,8 @@ export function csvRows(text: string): string[][] {
   return rows.filter((row) => row.length > 1);
 }
 
+const COLUMNS = "time,work,trigger,verdict,found,tokens,minutes,changed,outcome";
+
 export function logReview(file: string, row: ReviewRow): void {
   const line = [
     stamp(row.at),
@@ -273,15 +290,25 @@ export function logReview(file: string, row: ReviewRow): void {
     "",
     "",
   ];
-  appendFileSync(file, `${line.map(field).join(",")}\n`);
+  const log = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const before = log === "" ? `${COLUMNS}\n` : log.endsWith("\n") ? "" : "\n";
+  appendFileSync(file, `${before}${line.map(field).join(",")}\n`);
 }
 
 /** Adds what came of a review to its line, unless someone wrote that already. */
 export function logChanged(file: string, at: number, taskId: string, changed: string): void {
-  const rows = csvRows(readFileSync(file, "utf8"));
-  const row = rows.findLast((r) => r[0] === stamp(at) && r[1]!.endsWith(`(${taskId})`));
-  if (!row || row[7]) return;
-  row[7] = cut(oneLine(changed), 400);
-  writeFileSync(`${file}.new`, `${rows.map((r) => r.map(field).join(",")).join("\n")}\n`);
+  const lines = readFileSync(file, "utf8").split("\n");
+  const row = (line: string) => csvRows(line)[0] ?? [];
+  // Other lines stay as they are, also when someone wrote them by hand.
+  const found = lines.findLastIndex((line) => {
+    const r = line.startsWith(stamp(at)) ? row(line) : [];
+    return r.length === 9 && r[1]!.endsWith(`(${taskId})`);
+  });
+  if (found < 0 || row(lines[found]!)[7]) return;
+  lines[found] = row(lines[found]!)
+    .with(7, cut(oneLine(changed), 400))
+    .map(field)
+    .join(",");
+  writeFileSync(`${file}.new`, lines.join("\n"));
   renameSync(`${file}.new`, file);
 }

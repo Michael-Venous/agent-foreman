@@ -374,20 +374,25 @@ export function reopenTask(store: GoalStore, task: GoalTask, note: string): void
   });
 }
 
+/** Names the round of a task whose numbers a review is about. */
+const roundOf = (task: GoalTask) => `round ${task.round}`;
+
 /** Names a plan, so that a changed one is seen. For what gets published, everything counts. */
 function planOf(store: GoalStore, goal: Goal, task: GoalTask, strict: boolean): string {
+  const state = (t: GoalTask) => [t.round, t.build, t.summary];
   const parts = [
     task.brief,
     task.judge,
     ...(strict
       ? [
+          task.title,
           task.note,
           goal.result,
           goal.boundaries,
           goal.doneWhen.map((c) => c.text),
           waitsFor(store, task.id).map((ref) => {
             const before = store.getTask(ref);
-            return before ? [before.round, before.build, before.summary] : ref;
+            return before ? state(before) : [ref, ...store.listTasks(ref).map(state)];
           }),
         ]
       : []),
@@ -803,6 +808,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   const reviews = new Map<
     string,
     {
+      readonly task: GoalTask;
+      readonly asked: number;
       /** The plan it is about, or the round of the task whose numbers it reads. */
       readonly about: string;
       readonly rounds: number;
@@ -810,7 +817,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   >();
   /** Reviews that came back too late to matter. They cost the same, so they are logged too. */
-  const late: Array<{ readonly task: GoalTask; readonly result: Review }> = [];
+  const late: Array<{ readonly task: GoalTask; readonly result: Review | Error }> = [];
+  /** Tasks whose reviewer still runs, also when its answer isn't wanted any more. */
+  const underway = new Set<string>();
   const reviewTries = new Map<string, number>();
   /** When a task first lacked nothing but its review. */
   const readySince = new Map<string, number>();
@@ -840,6 +849,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       // Never clear a conversation whose notes may not have been saved.
       if (clear && session.latestRunStatus !== "completed")
         return block(task, goal, "saving its notes did not finish, so it was not cleared");
+      // What it publishes may have changed while the session saved its notes.
+      const said = yield* spokeLast(goal, task, session);
+      if (!mayPublish(goal, task, said))
+        return store.updateTask(task.id, { status: "waiting", round: task.round + 1, wait: null });
       return yield* begin(goal, task, clear);
     }
     const asked = store
@@ -990,25 +1003,33 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   const settleReview = Effect.fnUntraced(function* (item: GoalItem, changed: string) {
     store.closeItem(item.id, changed);
-    if (item.taskId) yield* cameOf(item.taskId, changed);
+    if (!item.taskId) return;
+    const start = store.getTask(item.taskId)?.progress.start;
+    if (start?.itemId === item.id) yield* runtime.logChanged(start.at, item.taskId, changed);
+    else yield* cameOf(item.taskId, changed);
   });
 
   /** Asks the reviewer, who answers minutes later while the board goes on. */
   const askReviewer = (goal: Goal, task: GoalTask, about: string, sheet: string) => {
-    if ([...reviews.values()].filter((r) => r.result === null).length >= REVIEWS_AT_ONCE) return;
     const { id, threadId } = task;
+    // One at a time for each task, so a brief that changes often doesn't start many.
+    if (underway.has(id) || underway.size >= REVIEWS_AT_ONCE) return;
+    underway.add(id);
+    const asked = runtime.now();
     const rounds = bestOf(task)?.rounds ?? 0;
     const settled = (result: Review | Error) => {
-      if (reviews.get(id)?.about === about) reviews.set(id, { about, rounds, result });
+      if (reviews.get(id)?.about === about) reviews.set(id, { task, asked, about, rounds, result });
     };
-    reviews.set(id, { about, rounds, result: null });
+    reviews.set(id, { task, asked, about, rounds, result: null });
     runtime.review({ sheet, threadId, manager: managerOf(store, goal) }).then(
       (result) => {
+        underway.delete(id);
         reviewTries.delete(id);
         if (reviews.get(id)?.about === about) settled(result);
         else late.push({ task, result });
       },
       (error: unknown) => {
+        underway.delete(id);
         const tries = (reviewTries.get(id) ?? 0) + 1;
         reviewTries.set(id, tries);
         if (tries < REVIEW_TRIES) {
@@ -1092,10 +1113,28 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
                 : `the reviewer has something for the owner to decide about ${name}. Ask the owner only if the board and their words don't settle it. ${how(id)}`,
           );
     store.setProgress(taskId, {
-      start: { at, plan: review.about, verdict, itemId },
-      unanswered: itemId === null ? null : at,
+      start: { at, asked: review.asked, plan: review.about, verdict, itemId },
     });
   });
+
+  /** When the owner last spoke where a review reads it: this session's chat and the manager's. */
+  const spokeLast = Effect.fnUntraced(function* (
+    goal: Goal,
+    task: GoalTask,
+    session: SessionState | null,
+  ) {
+    const own = session?.lastOwnerMessageAt ?? 0;
+    const manager = managerOf(store, goal);
+    if (manager === null || runtime.needsReview(task) !== "publishes") return own;
+    return Math.max(own, (yield* runtime.session(manager)).lastOwnerMessageAt ?? 0);
+  });
+
+  /** Whether nothing changed since the review of work that publishes. True for all other work. */
+  const mayPublish = (goal: Goal, task: GoalTask, spokeAt: number) => {
+    if (runtime.needsReview(task) !== "publishes") return true;
+    const { start } = task.progress;
+    return start?.plan === planOf(store, goal, task, true) && spokeAt <= start.asked;
+  };
 
   /**
    * Has costly work looked at before it starts, while it still waits for something else. Returns why
@@ -1120,7 +1159,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const item = past?.itemId ? store.getItem(past.itemId) : null;
     const open = item?.status === "open" ? item : null;
     // The owner's newest word counts, also when it came after the review.
-    const spoke = strict && past !== null && (spokeAt ?? 0) > past.at;
+    const spoke = strict && past !== null && (spokeAt ?? 0) > past.asked;
     let reviewed = past?.plan === plan && !spoke;
     if (past && !reviewed) {
       if (open)
@@ -1142,7 +1181,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (strict)
       return reviewed
         ? { wait: "Reviewed, and waiting for the manager's answer", keep: false }
-        : { wait: "Being reviewed first", keep: true };
+        : { wait: "Being reviewed first", keep: false };
     if (!readySince.has(taskId)) readySince.set(taskId, runtime.now());
     // The manager gets the same time to answer as the reviewer got to look.
     const since = Math.max(readySince.get(taskId)!, reviewed ? past!.at : 0);
@@ -1203,14 +1242,16 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       wakeManager(store, view, `the work for ${item.id} ${why}. Still open: ${item.text}`);
     };
     for (const { id, status, progress } of view.tasks) {
-      if (progress.unanswered === null || progress.due) continue;
+      if (progress.unanswered === null || (progress.due && !FINISHED.has(status))) continue;
       if (view.items.some((i) => i.kind === "review" && i.taskId === id && i.status === "open"))
         continue;
-      const plan = progress.rounds.findLast((r) => r.plan && r.at >= progress.unanswered!);
-      yield* cameOf(
-        id,
-        plan?.text ?? (FINISHED.has(status) ? "The work ended first" : "A better number came in"),
-      );
+      const since = progress.rounds.filter((r) => r.at >= progress.unanswered!);
+      const otherwise = FINISHED.has(status)
+        ? "The work ended first"
+        : since.some((r) => r.value !== null)
+          ? "A better number came in"
+          : "The task was sent back first";
+      yield* cameOf(id, since.findLast((r) => r.plan)?.text ?? otherwise);
     }
     for (const item of view.items) {
       if (item.status !== "open") continue;
@@ -1473,6 +1514,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       plan.borrowers.has(t.id) ? 0 : settled.has(t.id) ? 1 : t.kind === "check" ? 2 : 3;
     ready.sort((a, b) => urgency(a.task) - urgency(b.task));
 
+    /** Tasks that lack nothing but their review. */
+    const reviewed = new Set<string>();
     for (const [
       index,
       {
@@ -1515,7 +1558,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         lacking.push(task);
         continue;
       }
-      const review = yield* beforeStart(view, id, session?.lastOwnerMessageAt ?? 0);
+      const review = yield* beforeStart(view, id, yield* spokeLast(view, task, session));
+      if (review?.keep) reviewed.add(id);
       if (review !== null && !review.keep) {
         setWait(task, review.wait);
         if (task.has.length > 0) store.updateTask(id, { has: [] });
@@ -1541,6 +1585,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       for (const device of has) plan.owners.set(device, after);
       if (loadsMain(after, has)) plan.heavy = after;
     }
+
+    // Something else keeps the others now, so their minutes start again when they are ready.
+    for (const id of readySince.keys()) if (!reviewed.has(id)) readySince.delete(id);
 
     for (const { id } of running) {
       const task = store.getTask(id)!;
@@ -1670,14 +1717,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           Effect.as(true),
           Effect.catch(() => Effect.succeed(false)),
         );
-    const about = `round ${task.round}`;
+    const about = roundOf(task);
     const review = reviews.get(taskId);
     if (review?.result === null) return;
     // It started before the review of its plan was back.
     if (review?.about.startsWith("plan ")) return yield* takeReview(goal, taskId);
     // An answer about an earlier round of the task says nothing about this one.
     const back = review?.about === about ? review : undefined;
-    if (review && !back) reviews.delete(taskId);
+    if (review && !back) return;
     if (!back && nextStep(task) === null) return;
     if (!reachable(yield* runtime.session(task.threadId))) return;
     if (back?.result) {
@@ -1694,6 +1741,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       )
         return;
       reviews.delete(taskId);
+      for (const item of store.listItems(goal.id))
+        if (item.kind === "review" && item.taskId === taskId && item.status === "open")
+          yield* settleReview(item, "Not answered before the next review");
+      yield* cameOf(taskId, "Nothing before the next review");
       const { at, verdict, said } = yield* logged(task, "stalled", result);
       if (outdated) yield* runtime.logChanged(at, taskId, "Not used: a new best came in meanwhile");
       if (wants === "ask owner")
@@ -1768,7 +1819,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             Effect.as(true),
             Effect.catch(() => Effect.succeed(false)),
           ));
-      if (told) store.setMeta(key, "");
+      if (!told) continue;
+      store.setMeta(key, "");
+      const itemId = what === "part" && !outdated ? task.progress.start?.itemId : null;
+      const item = itemId ? store.getItem(itemId) : null;
+      if (item?.status === "open") yield* settleReview(item, "The manager changed the plan");
     }
   });
 
@@ -1902,6 +1957,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     paused.clear();
     inWork.clear();
     yield* continueAfterJobs;
+    for (const [id, review] of reviews) {
+      if (review.result === null) continue;
+      const task = store.getTask(id);
+      const over = !task || FINISHED.has(task.status);
+      if (!over && (review.about.startsWith("plan ") || review.about === roundOf(task))) continue;
+      late.push({ task: review.task, result: review.result });
+      reviews.delete(id);
+    }
     for (const { task, result } of late.splice(0)) {
       const { at } = yield* logged(task, "outdated", result);
       yield* runtime.logChanged(at, task.id, "Not used: the plan or its numbers changed meanwhile");

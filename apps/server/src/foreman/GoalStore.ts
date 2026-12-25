@@ -142,7 +142,10 @@ export interface GoalProgress {
 
 /** What the independent reviewer said about a task before it started. */
 export interface GoalReviewed {
+  /** When it was logged. */
   readonly at: number;
+  /** When the reviewer was asked, so what the owner said later counts as newer. */
+  readonly asked: number;
   /** The plan it was about, see `planOf` in GoalEngine. */
   readonly plan: string;
   /** Null when it could not be reviewed. */

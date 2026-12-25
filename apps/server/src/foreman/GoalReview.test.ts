@@ -11,6 +11,7 @@ import {
   logReview,
   needsReview,
   ownerWords,
+  runReview,
   verdictOf,
   withoutVerdict,
 } from "./GoalReview.ts";
@@ -29,9 +30,20 @@ describe("which work is reviewed", () => {
       "Publish on Gumroad and check it",
       "Submit 1.2.1 to Superhive",
       "Release Aquaris",
+      "Put 1.2.1 in both stores",
+      "Push the add-on to Superhive",
+      "Make 1.2 public on Gumroad",
+      "Test and deploy the site",
+      "Send the newsletter",
     ])
       expect(why(title, 0.5)).toBe("publishes");
-    expect(why("Improve the compost and poster scene", 1)).toBeNull();
+    for (const title of [
+      "Improve the compost and poster scene",
+      "Post-processing pass",
+      "Speed up launch of the app",
+      "Test on Linux and pack the release",
+    ])
+      expect(why(title, 1)).toBeNull();
   });
 
   it("takes renders and bakes, but not work on the computer that does them", () => {
@@ -74,6 +86,38 @@ it("logs each review on its own line and adds what came of it once", () => {
     ...["Film, long (t-1)", "before start", "CHANGE", "One. Two", "5", "1.5"],
     ...["Brief rewritten, shorter", ""],
   ]);
+});
+
+it("keeps the log whole when it is missing or edited by hand", () => {
+  const file = join(dir, "log.csv");
+  const row = { at: 0, taskId: "t-1", title: "Film", trigger: "before start" };
+  const more = { verdict: "go", found: "Fine", tokens: 5, minutes: 1.5 };
+  logReview(file, { ...row, ...more });
+  expect(csvRows(readFileSync(file, "utf8"))[0]![8]).toBe("outcome");
+  const byHand = `2026-12-24 20:49,x,y,GO,The 24" screen "hero" is fine,1,2,,`;
+  writeFileSync(file, `${readFileSync(file, "utf8")}${byHand}`);
+  logReview(file, { ...row, ...more, taskId: "t-2" });
+  logChanged(file, 0, "t-1", "Done");
+  const lines = readFileSync(file, "utf8").split("\n");
+  expect(lines).toHaveLength(5);
+  expect(lines[1]).toMatch(/,Done,$/);
+  expect(lines[2]).toBe(byHand);
+});
+
+it("says why the reviewer failed instead of repeating its command", async () => {
+  mkdirSync(join(dir, ".local/bin"), { recursive: true });
+  const claude = join(dir, ".local/bin/claude");
+  const home = process.env.HOME;
+  process.env.HOME = dir;
+  try {
+    const answer = '{"is_error":true,"result":"usage limit reached"}';
+    writeFileSync(claude, `#!/bin/sh\necho '${answer}'; exit 1\n`, { mode: 0o755 });
+    await expect(runReview("x", dir, [dir])).rejects.toThrow("failed: usage limit reached");
+    writeFileSync(claude, "#!/bin/sh\necho broken >&2; exit 1\n", { mode: 0o755 });
+    await expect(runReview("x", dir, [dir])).rejects.toThrow("failed: broken");
+  } finally {
+    process.env.HOME = home;
+  }
 });
 
 it("reads the owner's own words and starts in the project the task names", () => {
