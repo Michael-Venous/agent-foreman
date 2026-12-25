@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * Installs this worktree's committed build as the live server, at a moment that interrupts nobody.
+ * Installs this worktree's committed build as the live server: at the next restart of the app,
+ * whatever causes it, or at a moment that interrupts nobody.
  *
- *   node scripts/deploy.mjs install      build, test the build apart, then wait and install
- *   node scripts/deploy.mjs status       what stands in the way now, and the last installs
+ *   node scripts/deploy.mjs install      build, test the build apart, then leave it waiting
+ *   node scripts/deploy.mjs status       what waits, what stands in the way now, and the last installs
  *
  *   --again "why"   a second install within a day needs a reason
  *   --with "cmd"    a command to run at that moment, for a change elsewhere that belongs to this build;
@@ -14,6 +15,11 @@
  * The waiting part runs in its own systemd unit, so it outlives the session that started it. Once
  * only a turn or two is left, it asks the goal board to start nothing for up to 5 minutes. What
  * the board had to send goes out afterwards; the owner's own messages always go through.
+ *
+ * The finished build lies in the app's state folder with a copy of this script, so nothing needs the
+ * worktree any more. The service runs that copy around every start (`dropIn` below): `before-start`
+ * puts a waiting build in, `after-start` sees whether it answers. If it doesn't, the service starts
+ * once more and `before-start` puts the earlier build back.
  */
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -23,12 +29,24 @@ import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
-const SERVICE = "agent-foreman.service";
-const UNIT = "agent-foreman-deploy";
-const URL = "http://127.0.0.1:3006/api/health";
-const LIVE = join(homedir(), "Documents/code/agent-foreman");
-const STATE = join(homedir(), ".local/state/agent-foreman/userdata");
+// The variables are for trying this on a copy of the service.
+const SERVICE = process.env.DEPLOY_SERVICE ?? "agent-foreman.service";
+const UNIT = `${SERVICE.replace(".service", "")}-deploy`;
+const URL = `http://127.0.0.1:${process.env.DEPLOY_PORT ?? 3006}/api/health`;
+const LIVE = process.env.DEPLOY_LIVE ?? join(homedir(), "Documents/code/agent-foreman");
+const BASE = process.env.DEPLOY_BASE ?? join(homedir(), ".local/state/agent-foreman");
+const SLICE = process.env.DEPLOY_SLICE ?? "app-t3code-agents";
+const STATE = join(BASE, "userdata");
 const LOG = join(STATE, "deploys.log");
+/** `next` is the waiting build, `previous` the files it replaced, `trying.json` one not yet seen to answer. */
+const DEPLOY = join(BASE, "deploy");
+const NEXT = join(DEPLOY, "next");
+const WAITING = join(NEXT, "build.json");
+const TRYING = join(DEPLOY, "trying.json");
+const PREVIOUS = join(DEPLOY, "previous");
+const SCRIPT = join(DEPLOY, "deploy.mjs");
+/** The exit code that makes the service start again. Any other failure leaves the server running. */
+const NO_ANSWER = 75;
 const DAY = 86_400_000;
 const QUIET_CHECKS = 6;
 /** Says until when the goal board starts nothing. `installing` in GoalService.ts reads it. */
@@ -58,7 +76,8 @@ const installs = () =>
 const record = (text) => fs.appendFileSync(LOG, `${new Date().toISOString()} ${text}\n`);
 
 /** Shell words that only wait. A restart tells their session, which carries on by itself. */
-const WAITS = /^(\S*\/)?(ba|z|da)?sh( |$)|^(\S*\/)?(sleep|tail|head|cat|grep|ugrep|jq|timeout|cut|tee|tr|sed|awk|gawk)( |$)|gpu(\.py)? (wait|job) /;
+const WAITS =
+  /^(\S*\/)?(ba|z|da)?sh( |$)|^(\S*\/)?(sleep|tail|head|cat|grep|ugrep|jq|timeout|cut|tee|tr|sed|awk|gawk)( |$)|gpu(\.py)? (wait|job) /;
 
 /** These change files instead: `sed -i`, `sed -Ei.bak`, `gawk -i inplace`. */
 const EDITS = /^(\S*\/)?(sed|g?awk) (.* )?(-[a-zA-Z]*i|--in-place|--include)/;
@@ -73,15 +92,23 @@ export function commandsOf(processes) {
 function processes() {
   const found = [];
   for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
-    if (pid !== String(process.pid)) try {
-      const group = fs.readFileSync(`/proc/${pid}/cgroup`, "utf8");
-      if (!group.includes("app-t3code-agents")) continue;
-      const parent = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1).split(" ")[1];
-      const command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
-      found.push({ pid, parent, group, command });
-    } catch {
-      // It ended meanwhile.
-    }
+    if (pid !== String(process.pid))
+      try {
+        const group = fs.readFileSync(`/proc/${pid}/cgroup`, "utf8");
+        if (!group.includes(SLICE)) continue;
+        const parent = fs
+          .readFileSync(`/proc/${pid}/stat`, "utf8")
+          .split(") ")
+          .at(-1)
+          .split(" ")[1];
+        const command = fs
+          .readFileSync(`/proc/${pid}/cmdline`, "utf8")
+          .replaceAll("\0", " ")
+          .trim();
+        found.push({ pid, parent, group, command });
+      } catch {
+        // It ended meanwhile.
+      }
   // A session's own commands run below a shell that loads its snapshot; the rest is the agent.
   const byPid = new Map(found.map((p) => [p.pid, p]));
   const inShell = (p) =>
@@ -91,7 +118,9 @@ function processes() {
 
 /** Installs of the last day. "not installed" is no install. */
 export const recentInstall = (lines, now = Date.now()) =>
-  lines.find((line) => /^\S+ \S+ installed/.test(line) && now - Date.parse(line.split(" ")[0]) < DAY);
+  lines.find(
+    (line) => /^\S+ \S+ installed/.test(line) && now - Date.parse(line.split(" ")[0]) < DAY,
+  );
 
 /** Whether the goal board should start nothing now: 5 minutes at most, then half an hour not. */
 export function holdBack({ turns, helpers, commands }, since, now) {
@@ -135,25 +164,37 @@ const files = (dir) =>
     .filter((f) => f.isFile())
     .map((f) => relative(dir, join(f.parentPath, f.name)));
 /** Names with a hash never change, so they can go in beside the ones in use. */
-const hashed = (name) =>
-  /-[\w-]{8}\.\w+(\.map)?$/.test(name) || /^client\/assets\//.test(name);
+const hashed = (name) => /-[\w-]{8}\.\w+(\.map)?$/.test(name) || /^client\/assets\//.test(name);
 
-function put(name) {
-  const to = join(live, name);
+function copy(from, to) {
   fs.mkdirSync(dirname(to), { recursive: true });
-  fs.copyFileSync(join(built, name), `${to}.new`);
+  fs.copyFileSync(from, `${to}.new`);
   fs.renameSync(`${to}.new`, to);
 }
+const put = (name, from = built) => copy(join(from, name), join(live, name));
 const wanted = (client) =>
   files(built)
     .filter((name) => !client || name.startsWith("client/"))
     // Whoever loads the page in between still gets a complete one.
     .toSorted((a, b) => Number(a.endsWith("index.html")) - Number(b.endsWith("index.html")));
 
-const healthy = async (url, tries = 40) => {
-  for (let i = 0; i < tries; i++) {
+const read = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null);
+function write(file, value) {
+  fs.writeFileSync(`${file}.new`, JSON.stringify(value));
+  fs.renameSync(`${file}.new`, file);
+}
+
+const healthy = async (seconds, url = URL, alive = () => true) => {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end && alive();) {
     await sleep(1000);
-    if (await fetch(url).then((r) => r.ok, () => false)) return true;
+    const answer = fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (
+      await answer.then(
+        (r) => r.ok,
+        () => false,
+      )
+    )
+      return true;
   }
   return false;
 };
@@ -172,14 +213,109 @@ async function starts() {
     [join(built, "bin.mjs"), "serve", "--base-dir", home, "--host", "127.0.0.1", "--port", port],
     { env: { HOME: home, PATH: "/usr/bin", T3CODE_TELEMETRY_ENABLED: "false" }, stdio: "ignore" },
   );
-  const ok = await healthy(`http://127.0.0.1:${port}/api/health`, 30);
+  const ok = await healthy(30, `http://127.0.0.1:${port}/api/health`);
   child.kill();
   await sleep(1000);
   fs.rmSync(home, { recursive: true, force: true });
   return ok;
 }
 
-async function install(commit, hours, why, also) {
+/** Leaves the build where every start of the service finds it. */
+function stage(build) {
+  for (const name of build.names.filter(hashed)) {
+    // Its date says when a build last used it, for the cleanup.
+    if (fs.existsSync(join(live, name))) fs.utimesSync(join(live, name), new Date(), new Date());
+    else put(name);
+  }
+  fs.rmSync(NEXT, { recursive: true, force: true });
+  for (const name of build.names.filter((n) => !hashed(n)))
+    copy(join(built, name), join(NEXT, name));
+  copy(fileURLToPath(import.meta.url), SCRIPT);
+  // The service asks for it from now on.
+  const unit = join(homedir(), ".config/systemd/user", `${SERVICE}.d`, "deploy.conf");
+  if (!fs.existsSync(unit) || fs.readFileSync(unit, "utf8") !== dropIn) {
+    fs.mkdirSync(dirname(unit), { recursive: true });
+    fs.writeFileSync(unit, dropIn);
+    run("systemctl", ["--user", "daemon-reload"]);
+  }
+  write(WAITING, build);
+}
+
+/** None of it may keep the server from starting, so only a build that doesn't answer fails here. */
+const dropIn = `# Written by scripts/deploy.mjs of agent-foreman: puts a waiting build in at any start.
+[Service]
+TimeoutStartSec=180
+ExecStartPre=-/usr/bin/node ${SCRIPT} before-start
+ExecStartPost=/bin/sh -c 'test ! -e ${TRYING} || /usr/bin/node ${SCRIPT} after-start; test $$? -ne ${NO_ANSWER}'
+`;
+
+const also = (build, env = {}) =>
+  build.also &&
+  run("bash", ["-c", build.also], {
+    cwd: homedir(),
+    stdio: "inherit",
+    timeout: MINUTE,
+    env: { ...process.env, ...env },
+  });
+
+function putBack(build, why) {
+  try {
+    for (const name of files(PREVIOUS)) put(name, PREVIOUS);
+    also(build, { UNDO: "1" });
+  } catch (error) {
+    why += `; putting the earlier build back failed: ${error.message}`;
+  }
+  // Also when that failed, or every start would try it again.
+  fs.rmSync(TRYING, { force: true });
+  record(`${build.commit} ${why}`);
+}
+
+function beforeStart() {
+  let build = read(TRYING);
+  if (build && (build.silent || build.tries > 1))
+    return putBack(build, "failed to start; the earlier build runs again");
+  if (!build) {
+    build = read(WAITING);
+    if (!build) return;
+    const gone = build.names.filter((name) => hashed(name) && !fs.existsSync(join(live, name)));
+    if (gone.length > 0) {
+      fs.rmSync(NEXT, { recursive: true, force: true });
+      return record(`${build.commit} not installed: ${gone.length} of its files are gone`);
+    }
+    fs.rmSync(PREVIOUS, { recursive: true, force: true });
+    for (const name of build.names)
+      if (!hashed(name) && fs.existsSync(join(live, name)))
+        copy(join(live, name), join(PREVIOUS, name));
+    fs.renameSync(WAITING, TRYING);
+  }
+  // A second time only when the start was cut off before anyone saw whether the build answers.
+  write(TRYING, { ...build, tries: (build.tries ?? 0) + 1 });
+  try {
+    if (!build.tries) also(build);
+    for (const name of build.names) if (!hashed(name)) put(name, NEXT);
+  } catch (error) {
+    putBack(build, `not installed: ${error.message}`);
+  }
+}
+
+async function afterStart() {
+  const build = read(TRYING);
+  const pid = process.env.MAINPID;
+  if (!build) return;
+  if (await healthy(120, URL, () => !pid || fs.existsSync(`/proc/${pid}`))) {
+    fs.rmSync(TRYING);
+    record(`${build.commit} installed${build.why ? `, again because ${build.why}` : ""}`);
+    prune(new Set(build.names));
+    return;
+  }
+  write(TRYING, { ...build, silent: true });
+  process.exit(NO_ANSWER);
+}
+
+/** Restarts the service at a moment that interrupts nobody, unless another restart comes first. */
+async function wait(hours) {
+  const build = read(WAITING);
+  const waits = () => build && read(WAITING)?.at === build.at;
   const until = Date.now() + hours * 3_600_000;
   let quiet = 0;
   let last = "";
@@ -187,6 +323,7 @@ async function install(commit, hours, why, also) {
   process.on("exit", () => fs.rmSync(HOLD, { force: true }));
   process.on("SIGTERM", () => process.exit(1));
   while (quiet < QUIET_CHECKS) {
+    if (!waits()) return say("Nothing waits any more: another restart took it.");
     const found = inTheWay();
     const held = holdBack(found, since, Date.now());
     since = held.since;
@@ -199,74 +336,74 @@ async function install(commit, hours, why, also) {
     if (now && now !== last) say(`Waiting for: ${now}`);
     last = now;
     if (Date.now() > until) {
-      record(`${commit} not installed: no quiet moment in ${hours} h`);
-      fail(`No quiet moment in ${hours} hours. Nothing changed.`);
+      record(
+        `${build.commit} not installed yet: no quiet moment in ${hours} h; the next restart brings it`,
+      );
+      return;
     }
     if (quiet < QUIET_CHECKS) await sleep(5000);
   }
-  if (also) run("bash", ["-c", also], { stdio: "inherit" });
-  const names = wanted(false);
-  const fixed = names.filter((name) => !hashed(name));
-  const backup = join(live, ".previous");
-  fs.rmSync(backup, { recursive: true, force: true });
-  for (const name of fixed.filter((name) => fs.existsSync(join(live, name)))) {
-    fs.mkdirSync(dirname(join(backup, name)), { recursive: true });
-    fs.copyFileSync(join(live, name), join(backup, name));
+  if (!waits()) return say("Nothing waits any more: another restart took it.");
+  try {
+    run("systemctl", ["--user", "restart", SERVICE]);
+  } catch {
+    // It didn't answer, and the service starts once more with the earlier build.
+    await sleep(5000);
   }
-  for (const name of fixed) put(name);
-  run("systemctl", ["--user", "restart", SERVICE]);
-  if (await healthy(URL)) {
-    record(`${commit} installed${why ? `, again because ${why}` : ""}`);
-    prune(new Set(names));
-    say(`Installed ${commit}.`);
-    return;
-  }
-  for (const name of files(backup)) fs.copyFileSync(join(backup, name), join(live, name));
-  if (also)
-    try {
-      run("bash", ["-c", also], { stdio: "inherit", env: { ...process.env, UNDO: "1" } });
-    } catch (error) {
-      say(`Could not undo “${also}”: ${error.message}`);
-    }
-  run("systemctl", ["--user", "restart", SERVICE]);
-  const back = await healthy(URL);
-  record(`${commit} failed to start; the earlier build ${back ? "runs again" : "FAILED TOO"}`);
-  fail(`The new build did not start. ${back ? "The earlier one runs again." : "Nor did the earlier one."}`);
+  if (!(await healthy(120))) record("the server does not answer after a restart");
+  say(installs().at(-1));
 }
 
 /** Open tabs may still load the files of a build from this week. */
 function prune(keep) {
   for (const name of files(live))
-    if (hashed(name) && !keep.has(name) && Date.now() - fs.statSync(join(live, name)).mtimeMs > 7 * DAY)
+    if (
+      hashed(name) &&
+      !keep.has(name) &&
+      Date.now() - fs.statSync(join(live, name)).mtimeMs > 7 * DAY
+    )
       fs.rmSync(join(live, name));
 }
 
 async function main() {
   if (mode === "status") {
     const blockers = listed(inTheWay());
+    const build = read(WAITING);
+    if (build) console.log(`Waiting: ${build.commit}. Any restart of ${SERVICE} puts it in.`);
     console.log(blockers.length ? `In the way now:\n- ${blockers.join("\n- ")}` : "Quiet now.");
     console.log(`Last installs:\n${installs().slice(-5).join("\n") || "none recorded"}`);
     return;
   }
-  if (mode !== "install" && mode !== "wait") {
+  if (mode === "before-start") return beforeStart();
+  if (mode === "after-start") return afterStart();
+  const hours = Number(option("hours") ?? 72);
+  if (mode === "wait") return wait(hours);
+  if (mode !== "install") {
     const [, help] = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split(/\/\*\*|\*\//);
     return console.log(help.replace(/^ \* ?/gm, "").trim());
   }
-  // The waiting part names the commit that was built, also when the worktree has moved on.
-  const commit = option("commit") ?? run("git", ["rev-parse", "--short", "HEAD"]);
-  const hours = Number(option("hours") ?? 72);
+  const commit = run("git", ["rev-parse", "--short", "HEAD"]);
   const why = option("again");
-  const also = option("with");
-  if (mode === "wait") return install(commit, hours, why, also);
 
   if (root === LIVE) fail("Run it from a worktree: a build here would replace the files in use.");
-  if (run("git", ["status", "--porcelain"])) fail("Commit first, so the installed build has a name.");
+  if (run("git", ["status", "--porcelain"]))
+    fail("Commit first, so the installed build has a name.");
   const client = process.argv.includes("--client");
+  const waiting = read(WAITING);
+  if (client && waiting)
+    fail(
+      `${waiting.commit} waits for a restart and would bring its own pages. Install all of this one instead.`,
+    );
   const recent = recentInstall(installs());
   if (recent && !why && !client)
-    fail(`Already installed within a day: ${recent}\nCollect changes for the next one, or give --again "why".`);
-  if (run("git", ["diff", "--stat", "HEAD", "--", "pnpm-lock.yaml"], { cwd: LIVE }) ||
-      fs.readFileSync(join(LIVE, "pnpm-lock.yaml"), "utf8") !== fs.readFileSync(join(root, "pnpm-lock.yaml"), "utf8"))
+    fail(
+      `Already installed within a day: ${recent}\nCollect changes for the next one, or give --again "why".`,
+    );
+  if (
+    run("git", ["diff", "--stat", "HEAD", "--", "pnpm-lock.yaml"], { cwd: LIVE }) ||
+    fs.readFileSync(join(LIVE, "pnpm-lock.yaml"), "utf8") !==
+      fs.readFileSync(join(root, "pnpm-lock.yaml"), "utf8")
+  )
     fail(`Dependencies differ. Update ${LIVE} and run pnpm install there first.`);
 
   say("Building");
@@ -279,17 +416,27 @@ async function main() {
   }
   say("Starting the build on an empty state");
   if (!(await starts())) fail("The build does not start. Nothing changed.");
-  for (const name of wanted(false).filter(hashed)) {
-    // Its date says when a build last used it, for the cleanup.
-    if (fs.existsSync(join(live, name))) fs.utimesSync(join(live, name), new Date(), new Date());
-    else put(name);
+  // An earlier one that still waits makes way for this one.
+  try {
+    run("systemctl", ["--user", "stop", UNIT], { stdio: "ignore" });
+  } catch {
+    // None was waiting.
   }
-  const args = [fileURLToPath(import.meta.url), "wait", "--commit", commit, "--hours", String(hours)];
+  stage({ commit, why, also: option("with"), at: Date.now(), names: wanted(false) });
+  const env = ["PATH", ...Object.keys(process.env).filter((name) => name.startsWith("DEPLOY_"))];
   run("systemd-run", [
-    ...["--user", "--collect", `--unit=${UNIT}`, `--working-directory=${root}`],
-    ...[`--setenv=PATH=${process.env.PATH}`, process.execPath, ...args, ...(why ? ["--again", why] : []), ...(also ? ["--with", also] : [])],
+    "--user",
+    "--collect",
+    `--unit=${UNIT}`,
+    `--working-directory=${DEPLOY}`,
+    ...env.map((name) => `--setenv=${name}=${process.env[name]}`),
+    process.execPath,
+    SCRIPT,
+    "wait",
+    "--hours",
+    String(hours),
   ]);
-  say(`Ready. ${UNIT} installs it at the first quiet moment within ${hours} hours. End your turn: yours counts too.
+  say(`Ready. Any restart of ${SERVICE} puts ${commit} in. ${UNIT} restarts it at the first quiet moment within ${hours} hours; your turn counts too.
 Follow it with: journalctl --user -u ${UNIT} -f`);
 }
 

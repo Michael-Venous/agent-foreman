@@ -1,3 +1,9 @@
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { expect, it } from "vite-plus/test";
 
 import { commandsOf, holdBack, recentInstall } from "./deploy.mjs";
@@ -60,4 +66,81 @@ it("holds the goal board back for 5 minutes at most, once only a turn or two is 
     if (step.hold) held.push(at);
   }
   expect(held).toEqual([0, 1, 3, 4, 35, 36, 37, 38, 39]);
+});
+
+/** A waiting build "new" beside a live one "old", and the step the service runs before each start. */
+function copyOfTheService() {
+  const root = fs.mkdtempSync(join(tmpdir(), "deploy-test-"));
+  const dist = join(root, "live/apps/server/dist");
+  const next = join(root, "deploy/next");
+  for (const dir of [dist, next, join(root, "userdata")]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(join(dist, "bin.mjs"), "old");
+  fs.writeFileSync(join(dist, "part-abcd1234.mjs"), "part");
+  fs.writeFileSync(join(next, "bin.mjs"), "new");
+  const wait = (build: object) =>
+    fs.writeFileSync(
+      join(next, "build.json"),
+      JSON.stringify({ commit: "abc", at: 1, names: ["bin.mjs", "part-abcd1234.mjs"], ...build }),
+    );
+  return {
+    wait,
+    start: () => {
+      const { status } = spawnSync(
+        process.execPath,
+        [fileURLToPath(new URL("./deploy.mjs", import.meta.url)), "before-start"],
+        { env: { ...process.env, DEPLOY_LIVE: join(root, "live"), DEPLOY_BASE: root } },
+      );
+      return [status, fs.readFileSync(join(dist, "bin.mjs"), "utf8")];
+    },
+    silent: () => {
+      const file = join(root, "deploy/trying.json");
+      const tried = JSON.parse(fs.readFileSync(file, "utf8"));
+      fs.writeFileSync(file, JSON.stringify({ ...tried, silent: true }));
+    },
+    waiting: () => fs.existsSync(join(next, "build.json")),
+    trying: () => fs.existsSync(join(root, "deploy/trying.json")),
+    log: () => {
+      const file = join(root, "userdata/deploys.log");
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8").replace(/^\S+ /gm, "") : "";
+    },
+    remove: () => fs.rmSync(root, { recursive: true }),
+  };
+}
+
+it("puts a waiting build in at a start, and the earlier one back when it doesn't answer", () => {
+  const service = copyOfTheService();
+  expect(service.start()).toEqual([0, "old"]);
+  service.wait({});
+  expect(service.start()).toEqual([0, "new"]);
+  expect(service.waiting()).toBe(false);
+  service.silent();
+  expect(service.start()).toEqual([0, "old"]);
+  expect(service.log()).toBe("abc failed to start; the earlier build runs again\n");
+  expect(service.start()).toEqual([0, "old"]);
+  expect(service.trying()).toBe(false);
+  service.remove();
+});
+
+it("tries a build once more when the start was cut off, then gives up on it", () => {
+  const service = copyOfTheService();
+  service.wait({});
+  expect([service.start(), service.start(), service.start()]).toEqual([
+    [0, "new"],
+    [0, "new"],
+    [0, "old"],
+  ]);
+  service.remove();
+});
+
+it("keeps the earlier build when the waiting one is incomplete or its command fails", () => {
+  const service = copyOfTheService();
+  service.wait({ names: ["bin.mjs", "gone-abcd1234.mjs"] });
+  expect(service.start()).toEqual([0, "old"]);
+  service.remove();
+  const other = copyOfTheService();
+  other.wait({ also: 'test -n "$UNDO"' });
+  expect(other.start()).toEqual([0, "old"]);
+  expect(other.log()).toMatch(/^abc not installed: Command failed/);
+  expect([other.waiting(), other.trying()]).toEqual([false, false]);
+  other.remove();
 });
