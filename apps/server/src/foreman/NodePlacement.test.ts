@@ -64,14 +64,17 @@ describe("placeNode", () => {
   it("grows sideways when something stands right below", () => {
     const full = frame("work", 1, 1, ["a"]);
     const below = note(0, 100);
-    expect(
-      cell(placeNode(graph({ a: [0, 0] }, full, below), "new", { near: ["a"] }).at),
-    ).toEqual([1, 0]);
+    expect(cell(placeNode(graph({ a: [0, 0] }, full, below), "new", { near: ["a"] }).at)).toEqual([
+      1, 0,
+    ]);
   });
 
   it("uses a free spot that covers nothing when the frame has no room", () => {
     const wall = [note(0, 100), { ...note(220, -300, 100, 700), id: "right" }];
-    const left = [{ ...note(-300, -300, 280, 700), id: "left" }, { ...note(-10, -300, 230, 270), id: "top" }];
+    const left = [
+      { ...note(-300, -300, 280, 700), id: "left" },
+      { ...note(-10, -300, 230, 270), id: "top" },
+    ];
     const g = graph({ a: [0, 0] }, frame("work", 1, 1, ["a"]), ...wall, ...left);
     const placed = placeNode(g, "new", { near: ["a"] });
     expect(placed.annotations).toEqual(g.annotations);

@@ -62,10 +62,7 @@ export function framePoints(
       ]),
     ),
     ...Object.fromEntries(
-      junctions.map((j) => [
-        `junction:${j.id}`,
-        { x: j.x - 8, y: j.y - 8, width: 16, height: 16 },
-      ]),
+      junctions.map((j) => [`junction:${j.id}`, { x: j.x - 8, y: j.y - 8, width: 16, height: 16 }]),
     ),
   };
 }
@@ -163,9 +160,7 @@ function targetFrame(
   const p = positions[id];
   const current = annotations.find((a) => a.kind === "frame" && a.members?.includes(id));
   if (detach || !p) return undefined;
-  const own = id.startsWith("frame:")
-    ? annotations.find((a) => a.id === id.slice(6))
-    : undefined;
+  const own = id.startsWith("frame:") ? annotations.find((a) => a.id === id.slice(6)) : undefined;
   const excluded = new Set(own ? [id, ...frameMemberIds(own, annotations)] : []);
   const overlapsFrame = (a: NodeAnnotation) => {
     const width = p.width ?? NODE_SIZE.width;
@@ -192,8 +187,7 @@ function targetFrame(
                 p.y + (p.height ?? 0) <= a.y + a.height
             : overlapsFrame(a)),
       )
-      .sort((a, b) => a.width * a.height - b.width * b.height)[0] ??
-    (sticky ? current : undefined)
+      .sort((a, b) => a.width * a.height - b.width * b.height)[0] ?? (sticky ? current : undefined)
   );
 }
 

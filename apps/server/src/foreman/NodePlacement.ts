@@ -170,7 +170,11 @@ function freeSpot(graph: NodeVisualState, from: GraphPoint): GraphPoint {
 
 /** The frame a scheduled session's title names, or the one for reviews. */
 function scheduledFrame(annotations: readonly NodeAnnotation[], title: string) {
-  const words = (text: string) => ` ${text.split(/[^\p{L}\p{N}]+/u).join(" ").trim()} `;
+  const words = (text: string) =>
+    ` ${text
+      .split(/[^\p{L}\p{N}]+/u)
+      .join(" ")
+      .trim()} `;
   const frames = annotations.filter((a) => a.kind === "frame" && words(a.text).trim());
   return (
     frames
@@ -198,9 +202,9 @@ export function placeNode(before: NodeVisualState, id: string, hints: PlaceHints
     if (found) return found;
   }
   const loose = Object.keys(graph.positions).filter((n) => !frameOf(graph.annotations, n));
-  const from =
-    [...near, hints.beside ?? "", loose.at(-1) ?? ""].flatMap((n) => graph.positions[n] ?? [])[0] ??
-    { x: 0, y: 0 };
+  const from = [...near, hints.beside ?? "", loose.at(-1) ?? ""].flatMap(
+    (n) => graph.positions[n] ?? [],
+  )[0] ?? { x: 0, y: 0 };
   return { at: freeSpot(graph, from), annotations: graph.annotations };
 }
 
@@ -234,7 +238,11 @@ export function removeFromFrames(graph: NodeVisualState, ids: readonly string[])
  * Applies what an edit changed since `base`, the graph its page showed. Sessions that arrived
  * after that stay in their frames, and move along with a frame that was moved.
  */
-export function mergeEdit(now: NodeVisualState, base: NodeVisualState, edit: Partial<NodeVisualState>): NodeVisualState {
+export function mergeEdit(
+  now: NodeVisualState,
+  base: NodeVisualState,
+  edit: Partial<NodeVisualState>,
+): NodeVisualState {
   const next = { ...base, ...edit };
   const positions = { ...now.positions };
   for (const [id, at] of Object.entries(edit.positions ?? {}))
@@ -254,8 +262,7 @@ export function mergeEdit(now: NodeVisualState, base: NodeVisualState, edit: Par
     });
     const added = [...after.values()].filter(
       (item) =>
-        !current.has(item.id) &&
-        JSON.stringify(before.get(item.id)) !== JSON.stringify(item),
+        !current.has(item.id) && JSON.stringify(before.get(item.id)) !== JSON.stringify(item),
     );
     return [...kept, ...added];
   };
@@ -290,20 +297,19 @@ export function mergeEdit(now: NodeVisualState, base: NodeVisualState, edit: Par
     const [was, is] = [base, next].map((g) => g.annotations.find((a) => a.id === home));
     const moved = was && is && was.width === is.width && was.height === is.height;
     const at = moved ? { x: old.x + is.x - was.x, y: old.y + is.y - was.y } : old;
-    const listed = annotations.map((a) =>
-      a.id === home ? { ...a, members: [...(a.members ?? []), id] } : a,
-    );
     const frame = annotations.find((a) => a.id === home);
-    const fits = joined({ positions, annotations, junctions }, id, at, frame) !== null;
-    if (!fits && fitted(now, id)) {
-      // The edit put something there and wins, so the new session looks for another spot.
-      const placed = placeNode({ positions, annotations: listed, junctions }, id);
-      positions[id] = placed.at;
-      annotations = [...placed.annotations];
-    } else {
-      positions[id] = at;
-      annotations = fit(listed);
-    }
+    const graph = { positions: { ...positions }, annotations, junctions };
+    // Where the edit put something on it, the edit wins and only the new session makes room.
+    const crowded = !joined(graph, id, at, frame) && fitted(now, id);
+    const spot = crowded
+      ? frame
+        ? spotIn(graph, id, frame, at)?.at
+        : freeSpot(graph, at)
+      : undefined;
+    positions[id] = spot ?? at;
+    annotations = fit(
+      annotations.map((a) => (a === frame ? { ...a, members: [...(a.members ?? []), id] } : a)),
+    );
   }
   return { positions, annotations, junctions };
 }
