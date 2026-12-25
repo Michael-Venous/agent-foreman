@@ -462,7 +462,7 @@ export class GoalStore {
       CREATE TABLE IF NOT EXISTS goals (
         id TEXT PRIMARY KEY, manager_id TEXT, title TEXT NOT NULL, result TEXT NOT NULL,
         done_when TEXT NOT NULL DEFAULT '[]', boundaries TEXT NOT NULL DEFAULT '',
-        approach TEXT NOT NULL DEFAULT '', needs_check INTEGER NOT NULL DEFAULT 1,
+        approach TEXT NOT NULL DEFAULT '', needs_check INTEGER NOT NULL DEFAULT 0,
         rank REAL NOT NULL, status TEXT NOT NULL DEFAULT 'draft', approval TEXT,
         check_failures INTEGER NOT NULL DEFAULT 0, summary TEXT,
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_at INTEGER
@@ -709,7 +709,8 @@ export class GoalStore {
     const last = this.db.prepare("SELECT MAX(rank) AS rank FROM goals").get() as Row;
     this.db
       .prepare(
-        `INSERT INTO goals (id, title, result, rank, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO goals (id, title, result, rank, needs_check, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?)`,
       )
       .run(goalId, input.title, input.result, Number(last.rank ?? 0) + 1, now, now);
     this.updateGoal(goalId, input);

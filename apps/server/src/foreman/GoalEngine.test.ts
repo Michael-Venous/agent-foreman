@@ -13,6 +13,7 @@ import {
   type SessionState,
 } from "./GoalEngine.ts";
 import { goalDevices } from "./GoalHardware.ts";
+import { goalAction, type GoalActionInput } from "./GoalService.ts";
 import { needsReview, type ReviewRow } from "./GoalReview.ts";
 import { GoalStore, criterion, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
 
@@ -34,6 +35,7 @@ let now: number;
 let sessions: Map<string, SessionState>;
 let sent: Array<{ threadId: string; text: string; fresh: boolean; key: string }>;
 let retired: string[];
+let stopped: Array<[string, string]>;
 let placed: Array<[string, string]>;
 let failSends: boolean;
 let bootedAt: number;
@@ -67,6 +69,11 @@ const runtime: GoalRuntime = {
         latestRunStatus: "running",
       });
       return Effect.succeed(`run-${sent.length}`);
+    }),
+  stop: (id, _key, reason) =>
+    Effect.sync(() => {
+      stopped.push([id, reason]);
+      end(id, "interrupted");
     }),
   spawn: (input) =>
     Effect.sync(() => {
@@ -135,6 +142,7 @@ beforeEach(() => {
   sessions = new Map(["manager", "a", "b", "c"].map((id) => [id, idle]));
   sent = [];
   retired = [];
+  stopped = [];
   placed = [];
   failSends = false;
   bootedAt = 0;
@@ -478,6 +486,362 @@ describe("goal engine", () => {
   });
 });
 
+/** What the board or the manager does, with the real rules around it. */
+const act = (input: Record<string, unknown>, by: "owner" | "manager" = "owner") =>
+  Effect.runPromise(
+    goalAction(
+      {
+        store,
+        engine,
+        kick: Effect.void,
+        together: (changes) => changes,
+        sessionNames: Effect.succeed(new Map()),
+        findSession: Effect.succeed,
+        startCleanup: () => Effect.void,
+        cleaning: () => false,
+      },
+      input as GoalActionInput,
+      by === "owner" ? { kind: "owner" } : { kind: "session", threadId: "manager" },
+    ),
+  );
+const told = (id: string) => sent.filter((m) => m.threadId === id).map((m) => m.text);
+const minutes = async (count: number) => {
+  for (let i = 0; i < count; i++) {
+    now += MINUTE;
+    await tick();
+  }
+};
+/** The owner writes in a session's chat, and it answers. */
+const chat = (id: string) => {
+  now += MINUTE;
+  sessions.set(id, { ...sessions.get(id)!, lastOwnerMessageAt: now });
+  end(id);
+};
+
+describe("a paused goal", () => {
+  // The cars session on 25 December, 04:20 to 04:24.
+  it("stops its session, stays quiet while the owner chats, and goes on with one message", async () => {
+    const g = goal("Cars");
+    const film = task(g, "ten videos", { threadId: "a", brief: "make ten videos" });
+    await tick();
+    applyReport(store, "a", { state: "question", text: "May I rent the box?" }, now);
+    await act({ action: "pause", goalId: g.id }, "manager");
+    expect(stopped).toEqual([["a", "“Cars” was paused"]]);
+    chat("a");
+    await minutes(10);
+    expect(told("a")).toHaveLength(1);
+    expect(told("manager")).toEqual([]);
+    expect(store.getTask(film.id)).toMatchObject({ status: "working", wait: "Paused" });
+    // They asked something else, so the question is still theirs to answer.
+    const [question] = store.listItems(g.id);
+    expect(question!.status).toBe("open");
+
+    await act({ action: "answer", itemId: question!.id, text: "Yes, up to $5" });
+    await act({ action: "save_task", taskId: film.id, brief: "make three videos" }, "manager");
+    await act({ action: "save_goal", goalId: g.id, result: "Three videos" }, "manager");
+    // A stop of the server meanwhile changes nothing.
+    bootedAt = now;
+    sessions.set("a", {
+      ...sessions.get("a")!,
+      latestRunStatus: "cancelled",
+      latestRunCompletedAt: now,
+    });
+    await minutes(5);
+    expect(told("a")).toHaveLength(1);
+
+    await act({ action: "resume", goalId: g.id }, "manager");
+    await tick();
+    await tick();
+    expect(told("a")).toHaveLength(2);
+    expect(told("a")[1]).toMatch(
+      /goes on now[^]*Three videos[^]*make three videos[^]*rent the box[^]*up to \$5/,
+    );
+    await minutes(2);
+    end("a");
+    expect(told("a")).toHaveLength(2);
+    // From here its silence counts again.
+    await minutes(2);
+    expect(told("a")[2]).toContain("ended without a report");
+  });
+
+  it("holds back jobs, looks and lost sessions until it goes on", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    const cut = task(g, "cut", { threadId: "b" });
+    await tick();
+    applyReport(store, "a", { state: "look", text: "Still 9", hold: true }, now);
+    applyReport(store, "b", { state: "waiting", text: "Baking", minutes: 30 }, now);
+    liveJobs.add("j1");
+    store.addJobWait("a", ["j1"]);
+    end("a");
+    end("b");
+    const { note } = await act({ action: "pause", goalId: g.id });
+    expect(note).toBeNull();
+    expect(stopped).toEqual([]);
+    liveJobs.clear();
+    sessions.delete("b");
+    await minutes(5 * 60);
+    expect(sent).toHaveLength(2);
+    expect(store.listWakes()).toEqual([]);
+    expect([status(film.id), status(cut.id)]).toEqual(["working", "working"]);
+
+    await act({ action: "resume", goalId: g.id });
+    await tick();
+    expect(told("a")).toHaveLength(2);
+    expect(told("a")[1]).toMatch(/j1: done[^]*Still 9[^]*Carry on without it/);
+    expect(store.listJobWaits()).toEqual([]);
+    expect(status(cut.id)).toBe("stuck");
+    now += MINUTE;
+    await tick();
+    expect(told("a")).toHaveLength(2);
+  });
+
+  it("can let a turn end by itself, and never stops the session that pauses", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    task(g, "plan", { threadId: "manager" });
+    await tick();
+    const { note } = await act({ action: "pause", goalId: g.id, letFinish: true });
+    expect(note).toBe("“film”, “plan” still finish their turns.");
+    expect(stopped).toEqual([]);
+    await tick();
+    expect(store.getTask(film.id)!.wait).toBe("Working");
+    expect(applyReport(store, "a", { state: "look", text: "Still" }, now)).toContain("is paused");
+    done("a");
+    expect(status(film.id)).toBe("done");
+    await act({ action: "resume", goalId: g.id });
+    const again = await act({ action: "pause", goalId: g.id }, "manager");
+    expect(again.note).toBe("“plan” still finishes its turn.");
+  });
+
+  it("starts a session over that was still saving its notes", async () => {
+    sessions.set("a", { ...idle, hasHistory: true, latestRunRequestedAt: now - MINUTE });
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    expect(status(film.id)).toBe("preparing");
+    await act({ action: "pause", goalId: g.id });
+    expect(status(film.id)).toBe("waiting");
+    await minutes(3);
+    expect(sent).toHaveLength(1);
+    await act({ action: "resume", goalId: g.id });
+    await tick();
+    expect(status(film.id)).toBe("preparing");
+    expect(sent.at(-1)!.text).toContain("about to be cleared");
+  });
+
+  it("frees its devices and memory, and gets them back in turn", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", devices: ["3090"], heavy: true });
+    await tick();
+    await act({ action: "pause", goalId: g.id });
+    const other = task(goal("Other"), "other", { threadId: "b", devices: ["3090"], heavy: true });
+    await minutes(2);
+    expect(status(other.id)).toBe("working");
+    await act({ action: "resume", goalId: g.id });
+    await minutes(2);
+    // It would load the memory twice, so it waits, and then hears everything at once.
+    expect(told("a")).toHaveLength(1);
+    expect(store.getTask(film.id)!.wait).toContain("Waiting for");
+    done("b");
+    await minutes(2);
+    expect(store.getTask(film.id)!.has).toEqual(["3090"]);
+    expect(told("a")).toHaveLength(2);
+    expect(told("a")[1]).toMatch(/goes on now[^]*yours alone/);
+  });
+});
+
+describe("a question and the session's own chat", () => {
+  it("stays open until its session says that the owner answered it", async () => {
+    const g = goal();
+    task(g, "film", { threadId: "a" });
+    await tick();
+    const said = applyReport(store, "a", { state: "question", text: "May I rent it?" }, now);
+    const { id } = store.listItems(g.id)[0]!;
+    expect(said).toContain(id);
+    end("a");
+    chat("a");
+    await tick();
+    expect(told("a")).toHaveLength(1);
+    await minutes(5);
+    expect(told("a")).toHaveLength(2);
+    expect(told("a")[1]).toMatch(/wrote here since you asked[^]*May I rent it/);
+    // It was about something else, so nothing more is asked about that message.
+    end("a");
+    await minutes(5);
+    expect(told("a")).toHaveLength(2);
+    expect(store.getItem(id)!.status).toBe("open");
+
+    chat("a");
+    await minutes(2);
+    expect(told("a")).toHaveLength(3);
+    applyReport(store, "a", { state: "question", text: "Which song?" }, now);
+    const answered = { state: "answered", text: "Yes, up to $5" } as const;
+    expect(() => applyReport(store, "a", answered, now)).toThrow(/Which song/);
+    applyReport(store, "a", { ...answered, about: id }, now);
+    expect(store.getItem(id)).toMatchObject({ status: "closed", answer: "Yes, up to $5" });
+    applyReport(store, "a", { state: "answered", text: "The slow one" }, now);
+    expect(() => applyReport(store, "a", answered, now)).toThrow(/no open question/);
+  });
+});
+
+describe("the owner's approval", () => {
+  const checks = (g: Goal) => store.listTasks(g.id).filter((t) => t.kind === "check");
+  const open = (g: Goal, kind: string) =>
+    store.listItems(g.id).filter((i) => i.kind === kind && i.status === "open");
+
+  // The drift film on 25 December, with its real loose ends.
+  it("of the last work finishes the goal and hands out what waited for it", async () => {
+    const g = goal("Drift film", true);
+    const film = task(g, "film", { threadId: "a", ownerGate: true });
+    await tick();
+    applyReport(
+      store,
+      "a",
+      {
+        state: "done",
+        text: "Film ready",
+        leftovers: [
+          "Clear the 67 GB smoke bake once the owner accepts the film.",
+          "Delete this task's scratch; it holds renders, so it needs the owner's OK or a manual delete.",
+          "After a separate OK to publish: upload the video to YouTube.",
+          "Owner: approve the video, or name what to change.",
+        ],
+      },
+      now,
+    );
+    // As the board had it, before the check went ahead of the owner.
+    store.updateTask(film.id, { status: "gate" });
+    end("a");
+    await minutes(2);
+    expect(told("manager")).toEqual([]);
+    await act({ action: "accept", taskId: film.id });
+    await minutes(5);
+    expect(store.getGoal(g.id)!.status).toBe("done");
+    expect(checks(g)).toEqual([]);
+    expect(told("a")).toHaveLength(2);
+    expect(told("a")[1]).toMatch(/67 GB smoke bake[^]*this task's scratch/);
+    expect(told("a")[1]).not.toMatch(/YouTube|name what to change/);
+    expect(open(g, "leftover")).toEqual([]);
+    expect(open(g, "question").map((i) => i.text)).toEqual([
+      expect.stringContaining("upload the video to YouTube"),
+    ]);
+    expect(told("manager")).toEqual([]);
+  });
+
+  // The Aquaris film the same day.
+  it("ends a running check, which can't reopen the work", async () => {
+    const g = goal("Aquaris", true);
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    done("a");
+    await tick();
+    const [check] = checks(g);
+    expect(check!.status).toBe("working");
+    await act({ action: "finish", goalId: g.id, text: "i marked it done" }, "manager");
+    expect(stopped).toEqual([[check!.threadId, "The owner approved “Aquaris”"]]);
+    expect(retired).toContain(check!.threadId);
+    expect(() =>
+      applyReport(store, check!.threadId!, { state: "fail", text: "Too dark" }, now),
+    ).toThrow();
+    await minutes(3);
+    expect(store.getGoal(g.id)!.status).toBe("done");
+    expect([status(film.id), status(check!.id)]).toEqual(["done", "cancelled"]);
+    expect(told("a")).toHaveLength(1);
+    await expect(
+      act({ action: "save_task", goalId: g.id, title: "More" }, "manager"),
+    ).rejects.toThrow(/is done/);
+  });
+
+  it("ends work that still runs, and what never started", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    const next = task(g, "next", { threadId: "b", after: [film.id] });
+    await tick();
+    applyReport(store, "a", { state: "question", text: "Which card?" }, now);
+    await act({ action: "finish", goalId: g.id });
+    await minutes(3);
+    expect([status(film.id), status(next.id)]).toEqual(["done", "cancelled"]);
+    expect(told("a")).toHaveLength(2);
+    expect(told("a")[1]).toContain("Start nothing more for it");
+    expect(told("b")).toEqual([]);
+    expect(open(g, "question")).toEqual([]);
+  });
+
+  it("gives loose ends to the manager when the session can't take them", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    const leftovers = ["Clear the bake once the owner accepts."];
+    applyReport(store, "a", { state: "done", text: "Ready", leftovers }, now);
+    end("a");
+    // It works on something the owner paused, so it stays quiet.
+    const other = goal("Other");
+    task(other, "other", { threadId: "a" });
+    await tick();
+    await act({ action: "pause", goalId: other.id });
+    const before = told("a").length;
+    await act({ action: "finish", goalId: g.id });
+    await minutes(3);
+    expect(status(film.id)).toBe("done");
+    expect(told("a")).toHaveLength(before);
+    const [item] = open(g, "leftover");
+    expect(told("manager")).toEqual([expect.stringContaining(`${item!.id}: Clear the bake`)]);
+  });
+
+  it("in the middle of a goal only lets the next work start", async () => {
+    const g = goal();
+    const design = task(g, "design", { threadId: "a", ownerGate: true });
+    const build = task(g, "build", { threadId: "b", after: [design.id] });
+    await tick();
+    done("a");
+    await tick();
+    expect([status(design.id), status(build.id)]).toEqual(["gate", "waiting"]);
+    await act({ action: "accept", taskId: design.id });
+    await tick();
+    expect(store.getGoal(g.id)!.status).toBe("active");
+    expect(status(build.id)).toBe("working");
+  });
+});
+
+describe("the independent check", () => {
+  it("runs only when the owner turned it on, and then before their approval", async () => {
+    const plain = store.createGoal({ title: "Plain", result: "It works" });
+    expect(plain.check).toBe(false);
+    const { goalId } = await act({ action: "save_goal", title: "New", result: "Works" });
+    expect(store.getGoal(goalId!)!.check).toBe(false);
+    approveGoal(store, plain, "go", "manager");
+    task(plain, "work", { threadId: "a" });
+    await tick();
+    done("a");
+    await tick();
+    expect(store.getGoal(plain.id)!.status).toBe("review");
+    expect(store.listTasks(plain.id)).toHaveLength(1);
+
+    const g = goal("Checked", true);
+    const film = task(g, "film", { threadId: "b", ownerGate: true });
+    const later = task(goal("Later"), "later", { threadId: "c", after: [film.id] });
+    await tick();
+    done("b");
+    await tick();
+    const check = store.listTasks(g.id).find((t) => t.kind === "check")!;
+    expect(check.status).toBe("working");
+    expect(store.getTask(later.id)!.wait).toContain("the check of");
+    applyReport(
+      store,
+      check.threadId!,
+      { state: "pass", text: "Fine", evidence: met(check.threadId!), leftovers: [] },
+      now,
+    );
+    await tick();
+    expect(store.getGoal(g.id)!.status).toBe("review");
+    expect(store.getTask(later.id)!.wait).toContain("your OK on");
+    await act({ action: "finish", goalId: g.id });
+    await tick();
+    expect(status(later.id)).toBe("working");
+  });
+});
+
 describe("messages about changes", () => {
   const news = (id: string) =>
     sent.filter((m) => m.threadId === id && /changed your part|goal changed/.test(m.text));
@@ -684,12 +1048,12 @@ describe("checks", () => {
     const bake = task(goal("Bake"), "bake", { threadId: "b", after: [look.id] });
     const cut = task(goal("Cut"), "cut", { threadId: "c", after: [render.id] });
     await tick();
-    expect(sent.at(-1)!.text).toContain("don't send it to them yourself");
+    expect(sent.at(-1)!.text).toContain("don't send it to them");
     done("a");
     await tick();
     expect(status(bake.id)).toBe("working");
     const reply = applyReport(store, "a", { state: "done", text: "rendered" }, now);
-    expect(reply).toContain("once this goal's check has passed");
+    expect(reply).toContain("gives them your result by itself");
     end("a");
     await tick();
     expect(store.getTask(cut.id)).toMatchObject({
@@ -855,7 +1219,6 @@ describe("hardware", () => {
   const wakes = () => store.listWakes().map((w) => w.text);
   const wait = (id: string) => store.getTask(id)!.wait;
   const has = (id: string) => store.getTask(id)!.has;
-  const told = (id: string) => sent.filter((m) => m.threadId === id).map((m) => m.text);
   const use = (device: string, user: string | null) => void (devices.get(device)!.user = user);
   const minutes = async (n: number) => {
     for (let i = 0; i < n; i++) {
@@ -1454,7 +1817,6 @@ describe("measured rounds", () => {
   const judge = { measure: "realism score", now: "4.5", target: "9", minimum: "8", hours: 10 };
   const score = (value: number, text = "critic") =>
     applyReport(store, "a", { state: "round", value, text }, now);
-  const told = (id: string) => sent.filter((s) => s.threadId === id).map((s) => s.text);
   const wakes = () => store.listWakes().map((w) => w.text);
   /** Works for some minutes in one turn, looking every half minute. */
   const work = async (minutes: number) => {
@@ -1977,7 +2339,6 @@ describe("reviews before a start", () => {
 });
 
 describe("looks", () => {
-  const told = (id: string) => sent.filter((s) => s.threadId === id).map((s) => s.text);
   const open = (g: Goal) => store.listItems(g.id).filter((i) => i.status === "open");
 
   it("keeps only the newest look at the same thing", async () => {

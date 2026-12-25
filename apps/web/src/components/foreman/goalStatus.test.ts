@@ -10,6 +10,7 @@ import {
   proofOf,
   requirementLines,
   taskHardware,
+  taskTone,
   toCheck,
   unmatchedProof,
 } from "./goalStatus";
@@ -66,6 +67,14 @@ const item = (patch: Partial<GoalItem> = {}): GoalItem => ({
 });
 
 describe("goal status", () => {
+  it("shows a paused goal's work as waiting, and what is left of a finished one", () => {
+    const paused = goal({ status: "paused", tasks: [task({ wait: "Paused" })] });
+    expect(taskTone(paused, paused.tasks[0]!)).toBe("waiting");
+    expect(goalStatus(paused)).toEqual({ tone: "waiting", label: "Paused" });
+    const left = goal({ status: "done", tasks: [task({ status: "done" })], items: [item()] });
+    expect(toCheck([left]).map((need) => need.kind)).toEqual(["question"]);
+  });
+
   it("asks for the owner only when only they can move it on", () => {
     expect(ownerNeeds(goal({ tasks: [task()], items: [item()] }))).toHaveLength(1);
     for (const quiet of [

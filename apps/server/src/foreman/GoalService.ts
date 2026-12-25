@@ -237,6 +237,15 @@ const makeRuntime = Effect.gen(function* () {
         });
         return String(result.run.id);
       }).pipe(Effect.mapError(asError)),
+    stop: (threadId, key, reason) =>
+      threads
+        .dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(key),
+          threadId: ThreadId.make(threadId),
+          reason,
+        })
+        .pipe(Effect.asVoid, Effect.mapError(asError)),
     spawn: (input) =>
       Effect.gen(function* () {
         const like = yield* shellOf(input.like);
@@ -338,7 +347,8 @@ export const goalActionFields = {
   boundaries: text,
   approach: text,
   check: Schema.optional(Schema.Boolean).annotate({
-    description: "Independent check before the owner sees it. Default true.",
+    description:
+      "A fresh session checks the finished goal before the owner sees it. Off unless the owner asks for it.",
   }),
   rank: Schema.optional(Schema.Finite).annotate({ description: "Lower runs first." }),
   brief: text,
@@ -380,6 +390,9 @@ export const goalActionFields = {
   provider: text,
   model: text,
   text,
+  letFinish: Schema.optional(Schema.Boolean).annotate({
+    description: "On `pause`: let turns under way end by themselves instead of stopping them.",
+  }),
   accepted: Schema.optional(Schema.Boolean).annotate({
     description: "On `answer` for a look: the owner's yes or no, if they said one.",
   }),
@@ -583,6 +596,10 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     }
     case "save_task": {
       if (!target) return yield* refuse("Choose a goal.");
+      if (target.status === "done")
+        return yield* refuse(
+          "That goal is done. Use redo with what should change, or another goal.",
+        );
       if (!task && !input.title?.trim()) return yield* refuse("A task needs a title.");
       if (
         task &&
@@ -718,7 +735,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         return yield* refuse(`This goal is ${target.status}, so it can't ${input.action}.`);
       // A draft put aside still needs the owner's approval afterwards.
       const back = target.approval === null ? "draft" : "active";
-      store.updateGoal(target.id, { status: pause ? "paused" : back });
+      if (!pause) {
+        store.updateGoal(target.id, { status: back });
+        break;
+      }
+      const running = yield* goals.together(
+        engine.pause(target, input.letFinish === true, owner ? null : actor.threadId),
+      );
+      if (running.length > 0)
+        note = `${running.join(", ")} still ${running.length > 1 ? "finish their turns" : "finishes its turn"}.`;
       break;
     }
     case "hold":
@@ -736,18 +761,20 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
       verdict("task", task.id, true);
       store.updateTask(task.id, { status: "done", wait: null });
+      // With the last work approved, so is the goal.
+      const left = store
+        .listTasks(target!.id)
+        .some((t) => t.kind === "work" && !FINISHED.has(t.status));
+      if (!left) yield* goals.together(engine.approve(target!));
       break;
     }
     case "finish": {
       if (!target) return yield* refuse("Choose a goal.");
-      if (target.status !== "review" && !owner)
-        return yield* refuse("It is not ready for review yet.");
+      if (target.status === "done") break;
+      if (target.status === "draft" && !owner) return yield* refuse("It hasn't started yet.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
       if (target.status === "review") verdict("goal", target.id, true);
-      // Looks on the way here are settled with it.
-      for (const item of store.listItems(target.id))
-        if (item.kind === "look" && item.status === "open") store.closeItem(item.id, null);
-      yield* engine.finish(target, true);
+      yield* goals.together(engine.approve(target));
       break;
     }
     case "redo": {
@@ -792,6 +819,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         break;
       }
       const reply = input.text?.trim() ?? "";
+      if (touched?.status === "paused")
+        note = "Its goal is paused, so its session gets this when it goes on.";
       if (item.kind !== "look") {
         yield* engine.answer(item.id, reply, undefined, !owner);
         break;
@@ -846,7 +875,8 @@ export const goalBatch = Effect.fn("foreman.goalBatch")(function* (
 ) {
   if (changes.length === 0) return yield* refuse("Give the changes to save.");
   const made: Change[] = [];
-  const each = { ...goals, kick: Effect.void };
+  // This already runs together, and asking for that again would wait for ever.
+  const each: Goals = { ...goals, kick: Effect.void, together: (more) => more };
   const saveAll = Effect.gen(function* () {
     for (const [index, change] of changes.entries()) {
       const saved = yield* Effect.gen(function* () {

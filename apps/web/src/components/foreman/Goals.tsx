@@ -625,7 +625,7 @@ export function GoalForm({
     ...(goal?.doneWhen.map(({ id, text }) => ({ id, text })) ?? []),
     { id: null, text: "" },
   ]);
-  const [check, setCheck] = useState(goal?.check ?? true);
+  const [check, setCheck] = useState(goal?.check ?? false);
   const area = (
     key: Exclude<keyof typeof draft, "title">,
     label: string,
@@ -941,7 +941,11 @@ export function GoalDetails({
               size="xs"
               variant="outline"
               disabled={busy}
-              title="Work under way finishes; nothing new starts"
+              title={
+                goal.status === "active"
+                  ? "Stops its sessions now. You can still chat with them."
+                  : "Its sessions go on where they stopped"
+              }
               onClick={() =>
                 void act({
                   action: goal.status === "active" ? "pause" : "resume",
@@ -950,6 +954,17 @@ export function GoalDetails({
               }
             >
               {goal.status === "active" ? "Pause" : "Resume"}
+            </Button>
+          ) : null}
+          {goal.approval !== null && (goal.status === "active" || goal.status === "paused") ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              title="You are happy with it as it is. Nothing more is started or checked."
+              onClick={() => void act({ action: "finish", goalId: goal.id })}
+            >
+              Mark done
             </Button>
           ) : null}
           {open ? (

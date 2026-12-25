@@ -17,7 +17,7 @@ export function taskTone(goal: Goal, task: GoalTask): GoalTone {
   if (task.status === "done") return "done";
   if (task.status === "gate") return "attention";
   if (task.status === "stuck") return "problem";
-  if (!running(task)) return "waiting";
+  if (!running(task) || goal.status === "paused") return "waiting";
   const asked = goal.items.filter(
     (i) => i.taskId === task.id && i.kind === "question" && i.status === "open",
   );
@@ -103,7 +103,8 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
     });
   for (const item of goal.items) {
     if (item.status !== "open" || item.forManager) continue;
-    if (item.kind === "look" || (open && item.kind === "question"))
+    // A question on a finished goal is about what is left after the owner's approval.
+    if (item.kind === "look" || item.kind === "question")
       add(item.kind, item.text, goal.tasks.find((t) => t.id === item.taskId) ?? null, item);
   }
   if (open)
