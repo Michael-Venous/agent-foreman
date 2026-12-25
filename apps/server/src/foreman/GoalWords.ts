@@ -117,6 +117,12 @@ const LEAVES =
 const NEWS =
   /^(?:pc|the pc|we|it|this|that|they|power|fyi|just fyi|i(?:['’]m| am| was| have| had| just| got| did))\b/i;
 
+/** "Stop, the third shot is too dark" is about the work. "Stop, I need the PC" is about the owner. */
+const REMARK =
+  /^(?:stop|halt|wait|hold(?: (?:on|off|up))?)\b[^,;(]{0,30}[,;(](?!\s*(?:i(?:['’](?:m|ll|ve)| am| will| have| need| want to| must| gotta)\b|let me\b|we\b|my\b|until\b|till?\b|for\b|(?:wait|hold|pause|leave|stand by)\b|don['’]?t\b|do not\b|please\b|pls\b|(?:the |my |this )?(?:pc|computer|machine|power|system|internet)\b))/i;
+/** What the PC or the power does isn't work for the session. */
+const MACHINE = /^(?:the |my |this )?(?:pc|computer|machine|power|system|internet)\b/i;
+
 /** "Pause the drift film as I check it" is a pause of the task only where that is the task. */
 const STOPS_NAMED = new RegExp(
   `^(?:pause|stop|halt|hold(?: off)?(?: on)?)\\s+(?:work(?:ing)? on\\s+)?(?!on\\b|using\\b|doing\\b)([^,.;:!]+?)(?:\\s+(?:so|because|since|for now|for a|please)\\b.*|\\s+(?:until|till|til|while|as)\\s+${SOMEDAY}.*|[,.;:!].*)?$`,
@@ -133,6 +139,7 @@ const orders = (said: string) =>
         // "Pause, these need fixing before the release" is work too.
         (ORDERS.test(part) || /(?<!\bi )\b(?:needs?|must|has to|have to|should)\b/i.test(part)) &&
         !LEAVES.test(part) &&
+        !MACHINE.test(part) &&
         !TELLS.test(part) &&
         !/^(?:let me|wait|hold|pause|stop|check with|ask|show me)\b/i.test(part),
     );
@@ -155,6 +162,31 @@ export const bareYes = (text: string) =>
 /** "Ok" is a yes to a question, but it doesn't end a pause. */
 export const onlyAgrees = (text: string) =>
   bareYes(text) && !/\b(?:go|do (?:it|that)|approved?)\b/i.test(text);
+
+const GO_ON = "(?:continue|proceed|resume|carry on|go (?:on|ahead)|keep (?:going|working)|unpause)";
+const RESUMES = new RegExp(
+  `^(?:(?:do it|go(?: for it)?|good to go|approved|start(?: now| again| it)?)\\W*$|${GO_ON}(?:\\s+(?:now|then|please|it|this|that|again|here))*(?:\\W*$|\\s*[,;:]\\s|\\s+(?:with|without|on|from|as|where|and|but|until|till?|while|your|the work|work|working|\\p{L}+ing)\\b))`,
+  "iu",
+);
+const LETS = new RegExp(`^(?:have|let) (?:\\S+ ){1,6}?${GO_ON}(?: now| please| again)?\\W*$`, "i");
+const FREES = new RegExp(
+  `(?:permission|judge?ment|clear|free|good|you (?:can|may)) .*?\\b(?:to )?${GO_ON}\\b`,
+  "i",
+);
+/**
+ * Whether a go is about the work itself, so that it ends a pause. "Upload the stills here" and
+ * "resume the old intro music" don't. `named` says that it names the task.
+ */
+export const resumes = (line: string, named = false) => {
+  if (/\bpaus(?:e|ing)\b|\bpaused (?:until|till?)\b/i.test(line) || REFUSES.test(line))
+    return false;
+  const said = bare(line);
+  return (
+    [RESUMES, LETS, FREES].some((rule) => rule.test(said) || rule.test(line)) ||
+    GOES_LATER.test(line) ||
+    (named && new RegExp(`^${GO_ON}\\b`, "i").test(said))
+  );
+};
 
 /** What one message of the owner says, in the order they said it. `isTask` knows its task by name. */
 export function hear(
@@ -180,7 +212,7 @@ export function hear(
     const waits = BEFORE.some((rule) => rule.test(said) || rule.test(line));
     if (stops && (NOTHING.test(said) || !waits)) {
       // Later, or together with other work, it is something for the session to follow.
-      add(later || orders(said) ? "decision" : "pause");
+      add(later || orders(said) || REMARK.test(said) ? "decision" : "pause");
       continue;
     }
     if (waits) {
@@ -215,7 +247,7 @@ export function hear(
   const stop = found.findIndex((h) => h.kind === "pause");
   // One "stop" among a page of notes is about something in them.
   const more =
-    found.length > 4 ||
+    (found.length > 4 && !(stop === 0 && /^\p{L}+(?: on)?\W*$/u.test(bare(found[0]!.words)))) ||
     found.some((h, i) => {
       const said = bare(h.words);
       return (

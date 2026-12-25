@@ -65,17 +65,22 @@ import {
 import {
   APPROVED_ON_BOARD,
   addWord,
+  agreesTo,
   approves,
+  askStillPaused,
+  asksToGoOn,
   bothName,
   canAnswer,
+  closeStillPaused,
+  goesOn,
   isNamed,
   leftTo,
   liftSteps,
   namedTask,
+  namesThing,
   ownerMark,
   ownerQuotes,
   refuses,
-  saysYes,
   strict,
   wholeWords,
   sameThing,
@@ -85,7 +90,7 @@ import {
   wordsLines,
   type Quoted,
 } from "./GoalOwner.ts";
-import { hear, onlyAgrees } from "./GoalWords.ts";
+import { hear, onlyAgrees, resumes } from "./GoalWords.ts";
 import {
   bestOf,
   halfway,
@@ -517,6 +522,8 @@ const restKey = (taskId: string) => `rest:${taskId}`;
 const newsKey = (taskId: string) => `news:${taskId}`;
 const HEARS_SINCE = "hears-since";
 /** When the owner last wrote in a session's chat while a question of it was open. */
+/** The queued pause that was brought forward last. */
+const hurriedKey = (threadId: string) => `hurried:${threadId}`;
 const spokeKey = (taskId: string) => `spoke:${taskId}`;
 
 /** The board sends this task's session nothing now. The owner can still chat with it. */
@@ -561,15 +568,46 @@ function passOn(store: GoalStore, task: GoalTask): void {
   const pause = task.pause?.thread === task.threadId ? task.pause : null;
   if (next)
     store.updateTask(next.id, {
-      pause: next.pause ?? pause,
+      pause:
+        next.pause ?? (pause?.asked && pause.asked !== "no" ? { ...pause, asked: "due" } : pause),
       words: [...steps, ...next.words],
     });
   store.updateTask(task.id, { pause: null, words: task.words.filter((w) => w.kind !== "before") });
 }
 
+/** Lets a paused task go on. Its session is told, unless the owner just said it in its chat. */
+function continueTask(store: GoalStore, taskId: string, word: OwnerWord, heard: boolean): void {
+  const task = store.getTask(taskId)!;
+  store.updateTask(taskId, { pause: null, wait: null });
+  addWord(store, taskId, word);
+  closeStillPaused(store, taskId, wordText(word));
+  if (!heard)
+    return store.setMeta(
+      newsKey(taskId),
+      JSON.stringify([...newsOf(store, taskId), `This lets it go on: ${wordText(word)}`]),
+    );
+  const changed = (["part", "goal"] as const).some((what) =>
+    store.getMeta(changedKey(taskId, what)),
+  );
+  if (
+    newsOf(store, taskId).length === 0 &&
+    !changed &&
+    store.getGoal(task.goalId)!.status !== "paused"
+  )
+    store.setMeta(restKey(taskId), "");
+}
+
+/** What the owner answered to "Go on with it?". A no is final, so they aren't asked again. */
+function stillPaused(store: GoalStore, item: GoalItem, yes: boolean, word: OwnerWord): void {
+  const task = item.taskId ? store.getTask(item.taskId) : null;
+  if (task?.pause && yes) continueTask(store, task.id, word, word.thread === task.threadId);
+  else if (task?.pause) store.updateTask(task.id, { pause: { ...task.pause, asked: "no" } });
+  if (store.getItem(item.id)?.status === "open") store.closeItem(item.id, wordText(word));
+}
+
 /** The newest question of this session that a new one replaces, by its id or because it says so. */
 function replaced(store: GoalStore, threadId: string, report: GoalReport): GoalItem | null {
-  const open = store.questionsOfThread(threadId).filter((i) => i.parts === null);
+  const open = store.questionsOfThread(threadId).filter((i) => i.parts === null && !asksToGoOn(i));
   const about = report.about?.trim();
   if (about) return open.find((i) => i.id === about) ?? null;
   const says = /\breplaces?\b|\binstead of my\b/i.test(report.text);
@@ -671,7 +709,7 @@ export function applyReport(
   const asked =
     report.state === "answered"
       ? (store.questionsOfThread(threadId).find((i) => i.id === report.about?.trim()) ??
-        store.questionsOfThread(threadId).at(-1))
+        store.questionsOfThread(threadId).findLast((i) => !asksToGoOn(i)))
       : null;
   const task =
     (asked?.taskId && store.getTask(asked.taskId)) || store.taskForThread(threadId) || null;
@@ -843,7 +881,11 @@ function record(
     case "answered": {
       const open = store.questionsOfThread(threadId);
       const about = report.about?.trim();
-      const item = about ? open.find((i) => i.id === about) : open.length === 1 ? open[0] : null;
+      const item = about
+        ? open.find((i) => i.id === about)
+        : open.length === 1 && !asksToGoOn(open[0]!)
+          ? open[0]
+          : null;
       if (!item)
         throw new Error(
           open.length === 0
@@ -871,12 +913,25 @@ function record(
         throw new Error(
           `${NOT_FOUND} since ${item.id} was asked that you quote. Quote at least two of their exact words in text, or all of a shorter message, or wait for their answer on the board.`,
         );
+      if (asksToGoOn(item)) {
+        const yes = goesOn(words);
+        const last = said.findLast((m) => Date.parse(m.at) > item.createdAt);
+        if (yes === null)
+          throw new Error(
+            `Nothing was saved, and it stays paused: “${words.slice(0, 200)}” says neither yes nor no.`,
+          );
+        stillPaused(store, item, yes, {
+          ...{ kind: "go", words, at: last ? Date.parse(last.at) : now, by: "owner" },
+          ...{ thread: threadId, link: last?.link ?? null },
+        });
+        return yes ? "Recorded. Carry on." : "Recorded. It stays paused.";
+      }
       if (!canAnswer(item, words, hear(words)))
         throw new Error(
           `Nothing was saved, and it stays open: “${words.slice(0, 200)}” doesn't answer ${item.id}. If it changes what you would ask, ask again with "question" and ${item.id} in about.`,
         );
       store.closeItem(item.id, report.text);
-      if (saysYes(words)) liftSteps(store, task.id, item.text, now, true);
+      if (agreesTo(item.text, words)) liftSteps(store, task.id, item.text, now, true);
       return "Recorded. Carry on.";
     }
     case "changed": {
@@ -1633,6 +1688,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     by: "owner" | "manager" | "board" = "owner",
     /** The parts it decides, when code found the owner's words on them. */
     decided?: readonly string[],
+    /** Where the owner said it, when the manager passes it on. */
+    from?: Pick<OwnerWord, "at" | "thread" | "link">,
   ) {
     const item = store.getItem(itemId);
     const task = item?.taskId ? store.getTask(item.taskId) : null;
@@ -1641,6 +1698,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (item.kind === "review") {
       if (!reply) return yield* Effect.fail(new Error("Say in text what you decided, and why."));
       return yield* settleReview(item, reply);
+    }
+    if (asksToGoOn(item)) {
+      const yes = goesOn(reply);
+      if (yes === null)
+        return yield* Effect.fail(
+          new Error("Answer yes or no. It stays paused until then. You can add more after it."),
+        );
+      return stillPaused(store, item, yes, {
+        ...{ kind: "go", words: reply.slice(0, 300), at: runtime.now(), by: "owner" },
+        ...{ thread: null, link: null, ...from },
+      });
     }
     if (item.parts !== null && !reply)
       return yield* Effect.fail(new Error("Say in text what the owner decided."));
@@ -1709,7 +1777,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       store.updateTask(task.id, { nudges: 0 });
     } else yield* tellManager;
     close();
-    if (task && item.kind === "question" && by === "owner" && saysYes(reply))
+    if (task && item.kind === "question" && by === "owner" && agreesTo(item.text, reply))
       liftSteps(store, task.id, item.text, runtime.now(), true);
   });
 
@@ -1757,6 +1825,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         continue;
       }
       const asker = item.taskId ? store.getTask(item.taskId) : null;
+      if (asksToGoOn(item) && asker?.pause?.asked !== item.id) {
+        store.closeItem(item.id, asker?.pause ? "Paused again" : "It isn't paused any more");
+        continue;
+      }
       if (item.kind === "question" && item.taskId && (!asker || asker.status === "cancelled")) {
         store.closeItem(item.id, "Its task was dropped");
         continue;
@@ -2794,27 +2866,6 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         .pipe(Effect.ignore);
   });
 
-  /** Lets a paused task go on. Its session is told, unless the owner just said it in its chat. */
-  const continueTask = (taskId: string, word: OwnerWord, heard: boolean) => {
-    const task = store.getTask(taskId)!;
-    store.updateTask(taskId, { pause: null, wait: null });
-    addWord(store, taskId, word);
-    if (!heard)
-      return store.setMeta(
-        newsKey(taskId),
-        JSON.stringify([...newsOf(store, taskId), `This lets it go on: ${wordText(word)}`]),
-      );
-    const changed = (["part", "goal"] as const).some((what) =>
-      store.getMeta(changedKey(taskId, what)),
-    );
-    if (
-      newsOf(store, taskId).length === 0 &&
-      !changed &&
-      store.getGoal(task.goalId)!.status !== "paused"
-    )
-      store.setMeta(restKey(taskId), "");
-  };
-
   /** The task that words in a session's chat are about. */
   const taskInChat = (threadId: string, go = false) => {
     const open = store
@@ -2877,6 +2928,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   });
 
+  /** Pauses that may still wait in their chat's queue. */
+  const toHurry: Array<{ threadId: string; messageId: string; taskId: string }> = [];
+
   /**
    * Takes over what the owner said to a session, or what the manager passes on in their exact words.
    * What is unclear changes nothing.
@@ -2908,8 +2962,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const first =
         chat !== null &&
         !chat.some((m) => Date.parse(m.at) > item.createdAt && Date.parse(m.at) < at);
-      const only = !open.some((i) => i !== item && bothName(i.text, item.text));
-      if (!settles(item, heard, text, first, open.length === 1, only)) continue;
+      const only = chat !== null && !open.some((i) => i !== item && bothName(i.text, item.text));
+      // The session tells from its chat whether a bare yes is about the pause.
+      if (asksToGoOn(item) || !settles(item, heard, text, first, open.length === 1, only)) continue;
       settled = true;
       store.closeItem(item.id, `“${text.slice(0, 300)}” (the owner, ${stamp(at)})`);
       if (item.taskId && !refuses(heard) && heard.some((h) => h.kind === "go"))
@@ -2922,6 +2977,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       message.thread === threadId ||
       titles.some((title) => sameThing(title, words) > 0);
     const said: string[] = [];
+    let ordered = false;
     for (const { kind, words } of heard) {
       const go = kind === "go" && (settled || !onlyAgrees(words));
       const task = taskInChat(threadId, kind === "go");
@@ -2939,19 +2995,24 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         ) {
           yield* pauseTask(task.id, word(kind, words), chat === null);
           if (chat !== null && message.id)
-            yield* runtime.hurry(threadId, message.id).pipe(Effect.ignore);
+            toHurry.push({ threadId, messageId: message.id, taskId: task.id });
         }
       } else if (kind === "before") addWord(store, task.id, word(kind, words));
       else {
-        if (go && here(words) && task.pause !== null && task.pause.at < at)
-          continueTask(task.id, word(kind, words), chat !== null);
-        if (go) liftSteps(store, task.id, words, at);
+        const named = titles.some((title) => sameThing(title, words) > 0);
+        if (go && here(words) && task.pause !== null && task.pause.at < at && resumes(words, named))
+          continueTask(store, task.id, word(kind, words), chat !== null);
+        else if (go || kind === "decision") ordered = true;
+        if (go && (chat !== null || message.thread === threadId || namesThing(words)))
+          liftSteps(store, task.id, words, at);
         const kept = kind === "decision" || settled || strict(words);
         if (!said.includes(words) && kept && saysMore(words)) said.push(words);
       }
     }
     if (chat !== null && !settled) yield* acceptInChat(threadId, text);
     const task = taskInChat(threadId);
+    if (chat !== null && ordered && task?.pause && task.pause.at < at && !task.pause.asked)
+      store.updateTask(task.id, { pause: { ...task.pause, asked: "due" } });
     if (!task || said.length === 0) return;
     const decision = word("decision", said.join(" "));
     addWord(store, task.id, decision);
@@ -3003,9 +3064,16 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const since = Math.max(began, last, known - JUST_BEFORE_MS);
       const chat = runtime.said([threadId], known - JUST_BEFORE_MS);
       const fresh = chat.filter((m) => Date.parse(m.at) > since);
+      const early = store.getMeta(hurriedKey(threadId));
       for (const message of fresh) {
-        yield* takeIn(threadId, message, chat);
+        // It was heard already, and got a new time when it went in.
+        if (!message.id || message.id !== early) yield* takeIn(threadId, message, chat);
         store.setMeta(key, String(Date.parse(message.at)));
+      }
+      const queued = toHurry.splice(0).at(-1);
+      if (queued && store.getTask(queued.taskId)?.pause) {
+        store.setMeta(hurriedKey(threadId), queued.messageId);
+        yield* runtime.hurry(threadId, queued.messageId).pipe(Effect.ignore);
       }
       // Its text can come a moment later than its time. Some messages are none of the owner's words.
       if (fresh.length === 0 && runtime.now() - spoke > 5 * 60_000)
@@ -3081,6 +3149,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           if (task.threadId === null) continue;
           const session = yield* runtime.session(task.threadId);
           if (session.working) awake.add(task.id);
+          // Once, after the owner has left the chat.
+          if (
+            task.pause?.asked === "due" &&
+            (session.idle || session.background) &&
+            !talking(session)
+          )
+            askStillPaused(store, task);
           if (task.pause === null || task.status !== "working") continue;
           setWait(task, session.idle || session.background ? PAUSED : (session.busy ?? PAUSED));
         } else if (STARTED.has(task.status)) {
@@ -3108,7 +3183,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     approve,
     accept,
     pauseTask,
-    continueTask,
+    continueTask: (taskId: string, word: OwnerWord) => continueTask(store, taskId, word, false),
     /** What the manager or another session passes on in the owner's own words. */
     passedOn: (threadId: string, found: readonly Quoted[]) =>
       Effect.forEach(

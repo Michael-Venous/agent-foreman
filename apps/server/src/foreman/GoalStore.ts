@@ -177,6 +177,8 @@ export interface OwnerWord {
   /** The chat they said it in, or null for a button. */
   readonly thread: string | null;
   readonly link: string | null;
+  /** On a pause: the owner wrote on without a go, so they are asked ("due"), were asked, or said no. */
+  readonly asked?: string;
 }
 const WORDS_KEPT = 10;
 

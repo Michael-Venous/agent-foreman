@@ -6,7 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { applyReport, approveGoal, makeGoalEngine, type SessionState } from "./GoalEngine.ts";
 import { unknownHardware } from "./GoalHardware.ts";
-import { boardReminder, namedTask, ownerQuotes, settles } from "./GoalOwner.ts";
+import {
+  agreesTo,
+  approvesWork,
+  boardReminder,
+  namedTask,
+  ownerQuotes,
+  settles,
+} from "./GoalOwner.ts";
 import type { Said } from "./GoalReview.ts";
 import {
   describeGoals,
@@ -15,7 +22,7 @@ import {
   type GoalActionInput,
   type Goals,
 } from "./GoalService.ts";
-import { hear } from "./GoalWords.ts";
+import { hear, resumes } from "./GoalWords.ts";
 import { GoalStore, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
 
 /** What the owner says in a session, to the manager and on the board, as on 25 December. */
@@ -625,4 +632,178 @@ it("leaves out what was said in a session between two goals", async () => {
   await tick();
   await owner("a", "use the blue logo");
   expect(get(site.id).words.map((w) => w.words)).toEqual(["use the blue logo"]);
+});
+
+describe("an order in a paused task's chat", () => {
+  const start = async () => {
+    const g = goal("Films");
+    const film = task(g, "Cut the harbour film", { threadId: "a" });
+    await tick();
+    await owner("a", "stop");
+    const asked = () =>
+      store.listItems(g.id).filter((i) => i.kind === "question" && i.status === "open");
+    return {
+      g,
+      film,
+      asked,
+      all: () => store.listItems(g.id).filter((i) => i.kind === "question"),
+    };
+  };
+
+  it("asks once whether the task goes on, after the owner has left the chat", async () => {
+    const { film, asked, all } = await start();
+    await minutes(30);
+    expect(asked()).toEqual([]);
+    await owner("a", "delete the old previews");
+    await owner("a", "make the titles smaller");
+    expect(asked()).toEqual([]);
+    const before = told("a").length;
+    await minutes(12);
+    expect(asked().map((i) => i.text)).toEqual([
+      "“Cut the harbour film” is still paused. Go on with it?",
+    ]);
+    await owner("a", "make the sky darker");
+    await minutes(30);
+    expect([all().length, get(film.id).pause?.words]).toEqual([1, "stop"]);
+    expect(told("a")).toHaveLength(before);
+    // A go in the chat answers it.
+    await owner("a", "ok continue");
+    expect([asked(), get(film.id).pause]).toEqual([[], null]);
+  });
+
+  it("takes the answer on the board, through the manager and from its session", async () => {
+    for (const way of ["board", "manager", "chat"] as const) {
+      const { film, asked } = await start();
+      await owner("a", "delete the old previews");
+      await minutes(12);
+      const itemId = asked()[0]!.id;
+      if (way === "board") {
+        await expect(act({ action: "answer", itemId, text: "use the blue one" })).rejects.toThrow(
+          /yes or no/,
+        );
+        await act({ action: "answer", itemId, text: "yes, but keep it dark" });
+        await minutes(2);
+        expect(told("a").at(-1)).toMatch(/goes on now[^]*yes, but keep it dark/);
+      } else if (way === "manager") {
+        await expect(act({ action: "answer", itemId, text: "yes" }, "manager")).rejects.toThrow(
+          /Only the owner/,
+        );
+        await owner("manager", "yes, let the harbour film go on");
+        await act(
+          { action: "answer", itemId, text: "“yes, let the harbour film go on”" },
+          "manager",
+        );
+      } else {
+        // Code can't tell what a bare yes is about, but its session can.
+        await owner("a", "yes");
+        expect(get(film.id).pause).not.toBeNull();
+        applyReport(store, "a", { state: "answered", text: "“yes”", about: itemId }, now, said);
+      }
+      expect([way, asked(), get(film.id).pause]).toEqual([way, [], null]);
+      report("a", "cut");
+      await tick();
+    }
+  });
+
+  it("stays paused on a no, and a newer pause or the button closes it", async () => {
+    const { film, asked, all } = await start();
+    await owner("a", "delete the old previews");
+    await minutes(12);
+    await act({ action: "answer", itemId: asked()[0]!.id, text: "not yet" });
+    await owner("a", "make the sky darker");
+    await minutes(30);
+    expect([all().length, get(film.id).pause?.words]).toEqual([1, "stop"]);
+
+    await owner("a", "pause");
+    await owner("a", "make the sky brighter");
+    await minutes(12);
+    expect(asked()).toHaveLength(1);
+    await owner("a", "stop for now");
+    expect([asked(), get(film.id).pause?.words]).toEqual([[], "stop for now"]);
+    await owner("a", "make the sky blue");
+    await minutes(12);
+    await act({ action: "resume", taskId: film.id });
+    expect([asked(), get(film.id).pause]).toEqual([[], null]);
+  });
+
+  it("asks about the task that has the pause now", async () => {
+    const { g, asked } = await start();
+    const next = task(g, "Mix the sound", { threadId: "a" });
+    await owner("a", "delete the old previews");
+    report("a", "cut");
+    await minutes(12);
+    expect(get(next.id).pause?.words).toBe("stop");
+    expect(asked().map((i) => i.text)).toEqual(["“Mix the sound” is still paused. Go on with it?"]);
+  });
+});
+
+it("pauses once when a queued pause goes in after the go", async () => {
+  const film = task(goal("Films"), "Cut the film", { threadId: "a" });
+  await tick();
+  await owner("a", "pause");
+  // Brought forward, it gets a new time.
+  await act({ action: "resume", taskId: film.id });
+  now += MINUTE;
+  said[0] = { ...said[0]!, at: new Date(now).toISOString() };
+  patch("a", { lastOwnerMessageAt: now });
+  await tick();
+  expect(get(film.id).pause).toBeNull();
+});
+
+it("tells a pause from a remark about the work", () => {
+  for (const [text, pauses] of [
+    ["stop, i need the pc", true],
+    ["stop, wait for me", true],
+    ["pause, the pc needs a restart", true],
+    ["stop, the power has to go off", true],
+    ["pause. the shop called. i am out. it is late. the car is ready. back soon.", true],
+    ["hold on, i want the blue car instead", false],
+    ["hold on, i meant the blue car", false],
+    ["stop, no more smoke in the shots", false],
+    ["stop, the third shot is too dark", false],
+  ] as const)
+    expect([text, hear(text).some((h) => h.kind === "pause")]).toEqual([text, pauses]);
+});
+
+it("ends a pause only on a go for the work itself", () => {
+  for (const [line, ends] of [
+    ["continue", true],
+    ["ok go ahead", true],
+    ["power is back, continue", true],
+    ["continue without the smoke", true],
+    ["upload the stills here", false],
+    ["you can send me the stills", false],
+    ["let the music continue over the end", false],
+    ["resume the old intro music", false],
+    ["approved the palette", false],
+    ["keep working on the plan only, don't render", false],
+    ["continue the pause until monday", false],
+  ] as const)
+    expect([line, resumes(line)]).toEqual([line, ends]);
+});
+
+it("takes no vague go for a purchase, a publication or a message", () => {
+  const yes = (text: string, question: string, first = true) =>
+    settles({ text: question }, hear(text), text, first, true, true);
+  for (const question of [
+    "May I book the studio for $200?",
+    "May I upgrade the plan to Pro?",
+    "May I DM the artist?",
+    "May I submit the app to the store?",
+    "May I put the car videos online?",
+  ]) {
+    expect([question, yes("ok continue with the captions", question)]).toEqual([question, false]);
+    expect([question, yes("yes", question)]).toEqual([question, true]);
+  }
+  const post = "May I publish the car videos?";
+  expect(yes("upload the car videos to the shared folder for me", post)).toBe(false);
+  expect(yes("upload it here", post, false)).toBe(false);
+  for (const text of ["continue without renting", "do it without the box", "keep going, skip it"])
+    expect([text, agreesTo("May I rent the box?", text)]).toEqual([text, false]);
+  for (const text of ["yes", "ok go ahead", "rent it"])
+    expect([text, agreesTo("May I rent the box?", text)]).toEqual([text, true]);
+  expect(approvesWork("the last shot of the film is still too dark", "Publish the film")).toBe(
+    false,
+  );
+  expect(approvesWork("looks good, approved", "Publish the film")).toBe(true);
 });

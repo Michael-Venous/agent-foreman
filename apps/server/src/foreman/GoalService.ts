@@ -77,8 +77,16 @@ import {
   partsText,
   quotedFrom,
 } from "./GoalAgreed.ts";
-import { ownerMark, ownerQuotes, wholeWords, wordText } from "./GoalOwner.ts";
-import { hear } from "./GoalWords.ts";
+import {
+  approvesWork,
+  asksToGoOn,
+  ownerMark,
+  ownerQuotes,
+  sameThing,
+  wholeWords,
+  wordText,
+} from "./GoalOwner.ts";
+import { hear, resumes } from "./GoalWords.ts";
 import {
   folderFor,
   logChanged,
@@ -893,7 +901,11 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         const last = quoted?.found
           .map((q) => ({ ...q, words: wholeWords(q) }))
           .filter(({ words }) =>
-            hear(words, () => true).some((h) => h.kind === (pause ? "pause" : "go")),
+            hear(words, () => true).some(
+              (h) =>
+                h.kind === (pause ? "pause" : "go") &&
+                (pause || resumes(h.words, sameThing(task.title, h.words) > 0)),
+            ),
           )
           .toSorted((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at))
           .at(-1);
@@ -920,7 +932,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
                 input.letFinish !== true,
                 owner ? null : actor.threadId,
               )
-            : Effect.sync(() => engine.continueTask(task.id, word, false)),
+            : Effect.sync(() => engine.continueTask(task.id, word)),
         );
         note = quoted && unknown(quoted.missed);
         break;
@@ -964,7 +976,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           task,
           input.text?.trim() ?? "",
           owner ? "owner" : "manager",
-          owner || !!quoted?.found.length,
+          owner || !!quoted?.found.some((q) => approvesWork(wholeWords(q), task.title)),
         ),
       );
       break;
@@ -977,7 +989,12 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       yield* undecided(target.id);
       if (target.status === "review") verdict("goal", target.id, true);
       const quoted = owner ? null : yield* quotes(target.id);
-      yield* goals.together(engine.approve(target, owner || !!quoted?.found.length));
+      yield* goals.together(
+        engine.approve(
+          target,
+          owner || !!quoted?.found.some((q) => approvesWork(wholeWords(q), target.title)),
+        ),
+      );
       break;
     }
     case "redo": {
@@ -1045,6 +1062,21 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       }
       const by = owner ? "owner" : "manager";
       const quoted = owner ? null : yield* quotes(item.goalId);
+      if (asksToGoOn(item) && !owner) {
+        const last = quoted!.found
+          .filter((q) => Date.parse(q.message.at) > item.createdAt)
+          .toSorted((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at))
+          .at(-1);
+        if (!last)
+          return yield* refuse(
+            `Only the owner decides this, and code finds no message of theirs since ${item.id} was asked that you quote.`,
+          );
+        yield* engine.answer(item.id, wholeWords(last), undefined, "owner", undefined, {
+          at: Date.parse(last.message.at),
+          ...{ thread: last.message.thread ?? null, link: last.message.link ?? null },
+        });
+        break;
+      }
       if (item.kind !== "look") {
         yield* engine.answer(item.id, reply, undefined, by);
         // The owner's words also lift the pause or the step that they are about.

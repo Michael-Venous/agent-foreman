@@ -12,7 +12,7 @@ import {
 } from "./GoalAgreed.ts";
 import { stamp, type Said } from "./GoalReview.ts";
 import type { GoalItem, GoalStore, GoalTask, OwnerWord } from "./GoalStore.ts";
-import { bareYes, hear, type Heard } from "./GoalWords.ts";
+import { bareYes, hear, resumes, type Heard } from "./GoalWords.ts";
 
 /**
  * The owner's latest word counts, wherever they say it. `GoalWords` reads what kind of word it is;
@@ -25,15 +25,28 @@ const FINISHED = new Set<GoalTask["status"]>(["done", "cancelled"]);
 
 /** What needs a yes that names it: publishing, contacting someone and spending. */
 const PUBLISHES =
-  /\b(publish|upload|releas|launch|go(?:es)? live|ship|post(?!er|pone|-?process)|public|deploy|announc|tweet|push (?:it )?live)\w*/i;
+  /\b(publish|upload|releas|launch|submit|online|go(?:es)? live|ship|post(?!er|pone|-?process)|public|deploy|announc|tweet|push (?:it )?live)\w*/i;
 const CONTACTS =
-  /\b(?:(?:e-?mail|contact|reply|invit)\w*|(?:messag|text|send|writ|shar)(?:e|es|ing)?(?: \w+)? (?:to )?(?!me\b|us\b)(?:the|a|an|it|them|him|her|his|our|my|this|that)\b)/i;
+  /\b(?:(?:e-?mail|contact|reply|invit)\w*|dm\b|(?:messag|text|send|writ|shar)(?:e|es|ing)?(?: \w+)? (?:to )?(?!me\b|us\b)(?:the|a|an|it|them|him|her|his|our|my|this|that)\b)/i;
 const SPENDS =
-  /\b(?:buy|purchas|pay(?!load)|spend|rent|subscri|licen[cs]|hir(?:e|ing)|top(?:ping)? up|(?<!in )order(?!ed| of))\w*/i;
+  /\$\s?\d|\b(?:buy|book(?:ing)?\b|upgrad|paid|purchas|pay(?!load)|spend|rent|subscri|licen[cs]|hir(?:e|ing)|top(?:ping)? up|(?<!in )order(?!ed| of))\w*/i;
 const STRICT = [PUBLISHES, CONTACTS, SPENDS];
 export const strict = (text: string) => STRICT.some((action) => action.test(text));
 export const bothName = (a: string, b: string) =>
   STRICT.some((action) => action.test(a) && action.test(b));
+const stems = (text: string, action: RegExp) =>
+  [...text.matchAll(new RegExp(action, "gi"))].map((m) => m[0].toLowerCase().slice(0, 4));
+/** A place that isn't the public one. "Upload it here" publishes nothing. */
+const ELSEWHERE =
+  /\b(?:here|for me|to me|folder|drive|dropbox|disk|local(?:ly)?|privately|unlisted)\b/i;
+/** Both name the same step, not just one of its kind: "upload it here" is no yes to publishing. */
+const sameStep = (asked: string, words: string) =>
+  STRICT.some(
+    (action) => shared(new Set(stems(asked, action)), new Set(stems(words, action))).length > 0,
+  ) &&
+  (!ELSEWHERE.test(words) || ELSEWHERE.test(asked));
+/** Asks for leave, so only a yes or a go answers it. */
+const LEAVE = /\b(?:may|can|could|should|shall) (?:i|we)\b|\bok(?:ay)? (?:to|if)\b/i;
 /** "Continue while I think about the box" is no yes to the box. */
 const UNSURE =
   /\b(while|until|till|unless|before|after|once|when|if|later|think|thinking|maybe|depends)\b/i;
@@ -42,7 +55,11 @@ const TRUSTS = /\bfull (?:judge?ment|ownership|permission)\b/i;
 const CLEAR = /^\W*(?:no|nope|don['’]?t|do not|never|not)\b|\b(?:approved?|accept(?:ed)?)\b/i;
 /** Closes the question too, but lets nothing go on. */
 export const refuses = (heard: readonly Heard[]) =>
-  heard.some((h) => /(?:\b(?:no|nope|not|never|dont|cant|cannot)|n['’]t)\b/i.test(h.words));
+  heard.some((h) =>
+    /(?:\b(?:no|nope|not|never|dont|cant|cannot|without|nothing|none|skip|instead|myself)|n['’]t)\b/i.test(
+      h.words,
+    ),
+  );
 /** A clear yes to what was asked, so the step it was about may go on. */
 export const saysYes = (text: string) => {
   const heard = hear(text);
@@ -52,8 +69,65 @@ export const saysYes = (text: string) => {
     (bareYes(text) || heard.some((h) => h.kind === "go" && !UNSURE.test(h.words)))
   );
 };
+/** A yes to this question. "Continue without renting" is none to "May I rent the box?" */
+export const agreesTo = (question: string, text: string) =>
+  saysYes(text) &&
+  (!strict(question) ||
+    sentences(text).every(bareYes) ||
+    hear(text).some(
+      (h) =>
+        h.kind === "go" &&
+        (sameStep(question, h.words) || (SPENDS.test(question) && TRUSTS.test(h.words))),
+    ));
+/** The owner's answer to "Go on with it?", or null when it is neither yes nor no. */
+export const goesOn = (text: string): boolean | null => {
+  const heard = hear(text);
+  if (
+    /^\W*(?:no|nope|not|don['’]?t)\b|\b(?:later|tomorrow|paused?|wait|leave it)\b/i.test(text) ||
+    heard.some((h) => h.kind === "pause" || h.kind === "before")
+  )
+    return false;
+  return /^\W*(?:yes|yeah|yep|yup|sure)\b/i.test(text) ||
+    sentences(text).every(bareYes) ||
+    heard.some((h) => h.kind === "go" && resumes(h.words))
+    ? true
+    : null;
+};
+/** Whether these words approve finished work. "The last shot is too dark" doesn't. */
+export const approvesWork = (text: string, title: string) => {
+  const heard = hear(text);
+  const lines = sentences(text);
+  if (refuses(heard) || lines.some((line) => ASKS.test(line) || UNSURE.test(line))) return false;
+  return (
+    lines.some(
+      (line) => bareYes(line) || /\b(?:approved?|accept(?:ed)?|sign(?:ed)? off)\b/i.test(line),
+    ) ||
+    (saysYes(text) && sameThing(title, text) > 0)
+  );
+};
 /** A bare yes or go doesn't say which. */
 const OPEN = /\b(?:which|what|how|who|where|when|or)\b/i;
+
+/** Marks the board's own question whether a paused task goes on. */
+const STILL_PAUSED = "paused";
+export const asksToGoOn = (item: Pick<GoalItem, "kind" | "about">) =>
+  item.kind === "question" && item.about === STILL_PAUSED;
+/** An order in a paused task's chat doesn't say whether the task goes on, so the owner is asked once. */
+export function askStillPaused(store: GoalStore, task: GoalTask): void {
+  const { id } = store.addItem({
+    ...{ goalId: task.goalId, taskId: task.id, kind: "question", about: STILL_PAUSED },
+    text: `“${task.title}” is still paused. Go on with it?`,
+  });
+  store.updateTask(task.id, { pause: { ...task.pause!, asked: id } });
+}
+/** The button, a go or a newer pause answers it too. */
+export function closeStillPaused(store: GoalStore, taskId: string, answer: string): void {
+  const task = store.getTask(taskId);
+  if (!task) return;
+  for (const item of store.listItems(task.goalId))
+    if (item.taskId === taskId && item.status === "open" && asksToGoOn(item))
+      if (task.pause?.asked !== item.id) store.closeItem(item.id, answer);
+}
 
 /** What it is about, without the words that every pause and approval has. */
 const topic = (value: string) => {
@@ -81,7 +155,9 @@ const objects = (value: string) =>
 export const sameThing = (a: string, b: string) => shared(topic(a), topic(b)).length;
 
 /** "Rent it" names the same action and nothing else. */
-const namesOnly = (a: string, words: string) => bothName(a, words) && objects(words).size === 0;
+const namesOnly = (a: string, words: string) => sameStep(a, words) && objects(words).size === 0;
+/** Said in another chat, "publish it" is about something there. */
+export const namesThing = (words: string) => !strict(words) || objects(words).size > 0;
 
 /** Whether what the owner just said answers this question. When unsure it stays open. */
 export function settles(
@@ -114,15 +190,18 @@ export function settles(
       near.some(
         (h) =>
           (h.kind === "go" || CLEAR.test(h.words)) &&
-          ((bothName(item.text, h.words) &&
+          ((sameStep(item.text, h.words) &&
             shared(objects(item.text), objects(h.words)).length > 0) ||
             (SPENDS.test(item.text) && TRUSTS.test(h.words) && !strict(h.words))),
       )
     );
   return (
-    (yes && told.some((h) => h.kind === "go")) ||
-    (first && near.length > 0) ||
-    near.some((h) => sameThing(item.text, h.words) >= 2)
+    (yes && told.some((h) => h.kind === "go") && lines.every(bareYes)) ||
+    near.some(
+      (h) =>
+        (h.kind === "go" || !LEAVE.test(item.text) || CLEAR.test(h.words)) &&
+        (first || sameThing(item.text, h.words) >= 2),
+    )
   );
 }
 
@@ -251,7 +330,8 @@ export function liftSteps(
       w.at >= at ||
       // "Rent the box for the videos" is no yes to publishing them.
       !(strict(w.words)
-        ? bothName(w.words, about) &&
+        ? (asked ? bothName(w.words, about) : sameStep(w.words, about)) &&
+          (!ELSEWHERE.test(about) || ELSEWHERE.test(w.words)) &&
           (shared(objects(w.words), objects(about)).length > 0 ||
             objects(about).size === 0 ||
             (asked && objects(w.words).size === 0))
