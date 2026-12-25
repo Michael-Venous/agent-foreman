@@ -13,6 +13,10 @@ it("waits for work, not for commands that only wait", () => {
       "python3 /home/x/.local/bin/gpu wait bf70fdb618227e05",
       "sleep 5",
       "tail -n0 -F chain.log",
+      "cut -c1-120",
+      "tee run.log",
+      "sed -E s/a/b/",
+      "awk {print $1}",
       "",
     ),
   ).toEqual([]);
@@ -21,6 +25,9 @@ it("waits for work, not for commands that only wait", () => {
     "ssh laptop bash -s",
     "node build.mjs",
     "blender -b scene.blend",
+    "sed -i s/a/b/ notes.md",
+    "/usr/bin/sed -n -Ei.bak s/a/b/ notes.md",
+    "gawk -i inplace {print} notes.md",
   ];
   expect(left(...busy)).toEqual(busy);
   expect(commandsOf([work("claude --resume", true)])).toEqual([]);

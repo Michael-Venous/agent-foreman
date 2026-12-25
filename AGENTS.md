@@ -12,9 +12,9 @@ This is the owner's T3 Code fork. Preserve legacy `agent-foreman` and `foreman` 
 
 Use the repository's Node and pnpm versions. Run focused tests, for example `pnpm --filter t3 exec vp test run src/foreman/NodeGraphStore.test.ts`. Build bundles with `pnpm build`. A type check of the server takes about 8 GB: run one at a time, because the main PC runs other sessions' jobs too.
 
-Production uses `agent-foreman.service` on loopback port 3006 via Tailscale Serve. Install only with `node scripts/deploy.mjs`, from a worktree with your work committed. It builds, starts the build on an empty state, waits until no session is in a turn or runs a command, then installs, and puts the old build back if the new one doesn't answer. A restart ends everything sessions started from their shells, including `gpu run` jobs; `gpu submit` jobs and separate systemd units survive. Collect changes into one update a day: a second one needs `--again "why"`. `deploy.mjs status` shows what is in the way.
+Production uses `agent-foreman.service` on loopback port 3006 via Tailscale Serve. Install only with `node scripts/deploy.mjs install`, from a worktree with your work committed. It builds, starts the build on an empty state, waits until no session is in a turn or runs a command, then installs, and puts the old build back if the new one doesn't answer. A restart ends everything sessions started from their shells, including `gpu run` jobs; `gpu submit` jobs and separate systemd units survive. Collect changes into one update a day: a second one needs `--again "why"`. `deploy.mjs status` shows what is in the way.
 
-Client-only changes need no restart when the server bundle is unchanged: `node scripts/deploy.mjs --client`.
+Client-only changes need no restart when the server bundle is unchanged: `node scripts/deploy.mjs install --client`.
 
 - Keep runtime state in `~/.local/state/agent-foreman/`. Keep databases, logs, credentials and transcripts outside Git. Delete native provider histories only through the reviewed cleanup in `src/foreman/SessionCleanup.ts` and `SessionPruneService.ts`.
 - Commit and push finished changes to `main` without attribution trailers. Preserve the gitleaks hook and [upstream MIT attribution](THIRD_PARTY_MIT_T3CODE.txt).

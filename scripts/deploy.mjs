@@ -2,7 +2,7 @@
 /**
  * Installs this worktree's committed build as the live server, at a moment that interrupts nobody.
  *
- *   node scripts/deploy.mjs              build, test the build apart, then wait and install
+ *   node scripts/deploy.mjs install      build, test the build apart, then wait and install
  *   node scripts/deploy.mjs status       what stands in the way now, and the last installs
  *
  *   --again "why"   a second install within a day needs a reason
@@ -53,12 +53,15 @@ const installs = () =>
 const record = (text) => fs.appendFileSync(LOG, `${new Date().toISOString()} ${text}\n`);
 
 /** Shell words that only wait. A restart tells their session, which carries on by itself. */
-const WAITS = /^(\S*\/)?(ba|z|da)?sh( |$)|^(\S*\/)?(sleep|tail|head|cat|grep|ugrep|jq|timeout)( |$)|gpu(\.py)? (wait|job) /;
+const WAITS = /^(\S*\/)?(ba|z|da)?sh( |$)|^(\S*\/)?(sleep|tail|head|cat|grep|ugrep|jq|timeout|cut|tee|tr|sed|awk|gawk)( |$)|gpu(\.py)? (wait|job) /;
+
+/** These change files instead: `sed -i`, `sed -Ei.bak`, `gawk -i inplace`. */
+const EDITS = /^(\S*\/)?(sed|g?awk) (.* )?(-[a-zA-Z]*i|--in-place|--include)/;
 
 /** Work that sessions started from their shells, which a restart would end. */
 export function commandsOf(processes) {
   return processes.filter(
-    (p) => p.command && !p.agent && !WAITS.test(p.command),
+    (p) => p.command && !p.agent && (!WAITS.test(p.command) || EDITS.test(p.command)),
   );
 }
 
@@ -222,7 +225,12 @@ async function main() {
     console.log(`Last installs:\n${installs().slice(-5).join("\n") || "none recorded"}`);
     return;
   }
-  const commit = run("git", ["rev-parse", "--short", "HEAD"]);
+  if (mode !== "install" && mode !== "wait") {
+    const [, help] = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split(/\/\*\*|\*\//);
+    return console.log(help.replace(/^ \* ?/gm, "").trim());
+  }
+  // The waiting part names the commit that was built, also when the worktree has moved on.
+  const commit = option("commit") ?? run("git", ["rev-parse", "--short", "HEAD"]);
   const hours = Number(option("hours") ?? 12);
   const why = option("again");
   const also = option("with");
@@ -253,7 +261,7 @@ async function main() {
     if (fs.existsSync(join(live, name))) fs.utimesSync(join(live, name), new Date(), new Date());
     else put(name);
   }
-  const args = [fileURLToPath(import.meta.url), "wait", "--hours", String(hours)];
+  const args = [fileURLToPath(import.meta.url), "wait", "--commit", commit, "--hours", String(hours)];
   run("systemd-run", [
     ...["--user", "--collect", `--unit=${UNIT}`, `--working-directory=${root}`],
     ...[`--setenv=PATH=${process.env.PATH}`, process.execPath, ...args, ...(why ? ["--again", why] : []), ...(also ? ["--with", also] : [])],
