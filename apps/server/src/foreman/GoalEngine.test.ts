@@ -1028,7 +1028,9 @@ describe("the independent check", () => {
 
 describe("messages about changes", () => {
   const news = (id: string) =>
-    sent.filter((m) => m.threadId === id && /Your part of “[^”]+” changed|goal changed/.test(m.text));
+    sent.filter(
+      (m) => m.threadId === id && /Your part of “[^”]+” changed|goal changed/.test(m.text),
+    );
   const edit = (taskId: string, brief: string) => {
     store.updateTask(taskId, { brief });
     engine.announcePart(store.getTask(taskId)!);

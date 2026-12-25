@@ -289,7 +289,9 @@ describe("words passed on by the manager", () => {
     const next = ask("a", "Which title should it have?");
     await act({ action: "answer", itemId: next, text: "The short one" });
     await minutes(1);
-    expect(told("a").at(-1)).toMatch(/The owner, on the board at .*, to your question “Which title/);
+    expect(told("a").at(-1)).toMatch(
+      /The owner, on the board at .*, to your question “Which title/,
+    );
   });
 });
 
@@ -407,7 +409,8 @@ it("gives loose ends to the later task they name, and drops them when it is done
     "The owner still has to sign in on the site.",
   ]);
   await tick();
-  const open = () => store.listItems(g.id).filter((i) => i.kind === "leftover" && i.status === "open");
+  const open = () =>
+    store.listItems(g.id).filter((i) => i.kind === "leftover" && i.status === "open");
   expect(open().map((i) => i.fixId)).toEqual([render.id, render.id, null]);
   expect(told("b")[0]).toMatch(/Left for this task by earlier work:[^]*cached sea[^]*24 fps/);
   report("b", "rendered it");
@@ -432,7 +435,9 @@ it("finds a quote only in the owner's own message", () => {
   const at = new Date().toISOString();
   const from = [{ at, where: "chat", text: "Use the old intro. It fits better than the new one" }];
   const find = (text: string, later = 0) => ownerQuotes(from, text, Date.now() + later);
-  expect(find("“Use the old intro” then")).toMatchObject({ found: [{ quotes: ["Use the old intro"] }] });
+  expect(find("“Use the old intro” then")).toMatchObject({
+    found: [{ quotes: ["Use the old intro"] }],
+  });
   expect(find("“it fits”").found).toEqual([]);
   expect(find("“old intro”", 3 * 86_400_000)).toMatchObject({ found: [], missed: ["old intro"] });
   expect(find("“use the new intro”")).toMatchObject({ found: [], missed: ["use the new intro"] });

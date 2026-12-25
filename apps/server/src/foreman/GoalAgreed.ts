@@ -82,7 +82,8 @@ export const wordsIn = (value: string) =>
       .map(stem)
       .filter((w) => /^\p{L}{2,}/u.test(w) && !COMMON.has(w) && !NUMBERS.includes(w)),
   );
-export const shared = (a: ReadonlySet<string>, b: ReadonlySet<string>) => [...a].filter((w) => b.has(w));
+export const shared = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  [...a].filter((w) => b.has(w));
 
 /** Whether these words are about that part: its number, or most of what it is called. */
 export function names(part: string, words: string): boolean {

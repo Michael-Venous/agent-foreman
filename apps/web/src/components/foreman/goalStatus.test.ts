@@ -2,7 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   goalNow,
-  goalOfSession,
+  canPause,
+  heldSteps,
+  pauseText,
+  pausedTasks,
+  taskOfSession,
   goalSections,
   goalStatus,
   looseEnds,
@@ -148,8 +152,43 @@ describe("goal status", () => {
   });
 
   it("names a session's goal only while it works on it", () => {
-    expect(goalOfSession([goal({ tasks: [task()] })], "s")?.id).toBe("g");
-    expect(goalOfSession([goal({ tasks: [task({ status: "done" })] })], "s")).toBeNull();
+    expect(taskOfSession([goal({ tasks: [task()] })], "s")?.goal.id).toBe("g");
+    expect(taskOfSession([goal({ tasks: [task({ status: "done" })] })], "s")).toBeNull();
+    expect(taskOfSession([goal({ tasks: [task({ status: "waiting" })] })], "s")).toBeNull();
+  });
+});
+
+describe("a paused task", () => {
+  const word = { words: "wait for my approval", at: 1, by: "owner", thread: "s" } as const;
+  const pause = { ...word, kind: "pause" } as const;
+  const paused = task({ pause, wait: "Paused" });
+
+  it("shows on its goal while the others go on", () => {
+    const both = goal({ tasks: [paused, task({ id: "u", title: "Post", threadId: "b" })] });
+    expect(pausedTasks(both)).toBe("1 of 2 paused");
+    expect(taskTone(both, paused)).toBe("waiting");
+    expect(goalStatus(both)).toEqual({ tone: "working", label: "Working" });
+    expect(goalNow(both)).toBe("Post");
+    expect(goalStatus(goal({ tasks: [paused] })).label).toBe("1 of 1 paused");
+    expect(pausedTasks(goal({ tasks: [task()] }))).toBeNull();
+  });
+
+  it("can be paused and continued from its session's card, also before it starts", () => {
+    expect(
+      taskOfSession([goal({ tasks: [{ ...paused, status: "waiting" }] })], "s"),
+    ).not.toBeNull();
+    expect(canPause(goal(), paused)).toBe(true);
+    expect(canPause(goal(), task({ status: "gate" }))).toBe(false);
+    expect(canPause(goal({ status: "draft" }), task())).toBe(false);
+  });
+
+  it("says whose words they are, and which step waits", () => {
+    expect(pauseText(paused)).toBe("Paused: “wait for my approval”");
+    expect(pauseText(task({ pause: { ...pause, words: "Paused on the board" } }))).toBe("Paused");
+    expect(pauseText(task({ pause: { ...pause, by: "manager" } }))).toContain("by the manager");
+    const step = { ...word, kind: "before", words: "ask me before you rent" } as const;
+    expect(heldSteps(task({ words: [step, { ...pause, kind: "go" }] }))).toEqual([step]);
+    expect(heldSteps(task({ status: "done", words: [step] }))).toEqual([]);
   });
 });
 

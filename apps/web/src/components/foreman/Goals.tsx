@@ -9,6 +9,8 @@ import {
   CircleIcon,
   ExternalLinkIcon,
   LoaderIcon,
+  PauseIcon,
+  PlayIcon,
   PlusIcon,
   TargetIcon,
   XIcon,
@@ -37,13 +39,17 @@ import {
   type GoalTask,
 } from "./goalsStore";
 import {
+  canPause,
   goalNow,
   goalProgress,
   goalSections,
   goalStatus,
+  heldSteps,
   liveTasks,
   looseEnds,
   ownerNeeds,
+  pauseText,
+  pausedTasks,
   proofOf,
   requirementLines,
   taskHardware,
@@ -455,6 +461,65 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   );
 }
 
+/** Pauses one task or lets it go on. The session's card and the board use the same button. */
+export function TaskPause({
+  goal,
+  task,
+  onCard = false,
+}: {
+  goal: Goal;
+  task: GoalTask;
+  onCard?: boolean;
+}) {
+  const { busy, error, act } = useAction();
+  if (!canPause(goal, task)) return null;
+  const Icon = task.pause ? PlayIcon : PauseIcon;
+  const name = `${task.pause ? "Continue" : "Pause"} “${task.title}”`;
+  const title =
+    error ??
+    (task.pause ? `${name}. ${pauseText(task)}` : `${name}. The goal's other tasks go on.`);
+  const change = () => void act({ action: task.pause ? "resume" : "pause", taskId: task.id });
+  if (!onCard)
+    return (
+      <>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          disabled={busy}
+          aria-label={name}
+          title={title}
+          onClick={change}
+        >
+          <Icon />
+        </Button>
+        <Failure text={error} />
+      </>
+    );
+  return (
+    <button
+      type="button"
+      data-graph-ui
+      disabled={busy}
+      aria-label={name}
+      title={title}
+      onClick={(event) => {
+        event.stopPropagation();
+        change();
+      }}
+      className={cn(
+        "rounded border p-[2px] disabled:opacity-50",
+        error
+          ? "border-red-500/60 bg-red-500/15 text-red-300"
+          : task.pause
+            ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/30"
+            : "border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-slate-200",
+      )}
+    >
+      <Icon className="size-3" />
+    </button>
+  );
+}
+
 function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
   const { busy, error, act } = useAction();
   const working = task.status === "working" || task.status === "preparing";
@@ -463,6 +528,8 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
     <li className="flex items-start gap-2">
       {task.status === "done" ? (
         <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Done" />
+      ) : task.pause ? (
+        <PauseIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" aria-label="Paused" />
       ) : working ? (
         <LoaderIcon
           className="mt-0.5 size-3.5 shrink-0 text-violet-500 motion-safe:animate-spin motion-safe:[animation-duration:3s]"
@@ -484,7 +551,16 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
       )}
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="text-sm leading-tight">{task.title}</div>
-        {task.wait ? <div className="text-xs text-muted-foreground">{task.wait}</div> : null}
+        {task.pause ? (
+          <div className="text-xs text-muted-foreground">{pauseText(task)}</div>
+        ) : task.wait ? (
+          <div className="text-xs text-muted-foreground">{task.wait}</div>
+        ) : null}
+        {heldSteps(task).map((word) => (
+          <div key={word.at + word.words} className="text-xs text-amber-500">
+            Waits for you: “{word.words}”
+          </div>
+        ))}
         {task.standing ? (
           <div className="text-xs text-muted-foreground" title={task.judge?.measure}>
             {task.judge ? `${task.judge.measure}: ` : ""}
@@ -507,6 +583,7 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
         )}
         <Failure text={error} />
       </div>
+      <TaskPause goal={goal} task={task} />
       {task.status === "waiting" && goal.status !== "done" ? (
         <Button
           size="icon-xs"
@@ -740,7 +817,9 @@ export function GoalForm({
   );
 }
 
-function Extras({ goal }: { goal: Goal }) {
+function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
+  const titleOf = (id: string) =>
+    goals.flatMap((g) => g.tasks).find((t) => t.id === id)?.title ?? "a later task";
   const { busy, error, act } = useAction();
   const [replying, setReplying] = useState<string | null>(null);
   const open = (kind: GoalItem["kind"]) =>
@@ -800,7 +879,11 @@ function Extras({ goal }: { goal: Goal }) {
               <li key={item.id}>
                 {plain(item.text)}
                 <span className="block text-muted-foreground">
-                  {item.status === "open" ? "The manager finds an owner for it" : item.answer}
+                  {item.status === "closed"
+                    ? item.answer
+                    : item.fixId
+                      ? `With “${titleOf(item.fixId)}”`
+                      : "The manager finds an owner for it"}
                 </span>
               </li>
             ))}
@@ -910,7 +993,7 @@ export function GoalDetails({
         </Field>
       ) : null}
       {tasks.length > 0 ? (
-        <Field label="Tasks and sessions">
+        <Field label={["Tasks and sessions", pausedTasks(goal)].filter(Boolean).join(" · ")}>
           <ul className="space-y-2">
             {tasks.map((task) => (
               <TaskRow key={task.id} goal={goal} task={task} />
@@ -922,7 +1005,7 @@ export function GoalDetails({
       {mode === "task" && !addFor ? (
         <AddTask goal={goal} goals={goals} onDone={() => setMode("view")} />
       ) : null}
-      <Extras goal={goal} />
+      <Extras goal={goal} goals={goals} />
       {mode === "remove" ? (
         <div className="space-y-1.5 rounded-lg border border-destructive/40 p-2 text-sm">
           <p>Remove this goal? Its sessions stay. Work under way is not stopped.</p>
@@ -1080,6 +1163,7 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
               </span>
               <span className="text-[11px] text-muted-foreground tabular-nums">
                 {done} of {total} done
+                {pausedTasks(goal) ? ` · ${pausedTasks(goal)}` : ""}
               </span>
             </span>
           ) : null}

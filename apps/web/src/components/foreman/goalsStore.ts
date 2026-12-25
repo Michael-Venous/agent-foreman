@@ -12,6 +12,16 @@ export type GoalTaskStatus =
   | "done"
   | "cancelled";
 
+/** Something the owner said about a task, or the manager's own pause. */
+export interface OwnerWord {
+  readonly kind: "pause" | "before" | "go" | "decision";
+  readonly words: string;
+  readonly at: number;
+  readonly by: "owner" | "manager";
+  /** The chat it was said in, or null for a button. */
+  readonly thread: string | null;
+}
+
 export interface GoalTask {
   readonly id: string;
   readonly kind: "work" | "check";
@@ -51,6 +61,10 @@ export interface GoalTask {
   /** Its best measured round, or the final number and what that reaches. */
   readonly standing?: string | null;
   readonly startedAt: number | null;
+  /** This task rests while the others of its goal go on. */
+  readonly pause?: OwnerWord | null;
+  /** Steps that wait for the owner, and what they decided in chat. Oldest first. */
+  readonly words?: readonly OwnerWord[];
 }
 
 export interface GoalItem {

@@ -16,8 +16,8 @@ export function taskTone(goal: Goal, task: GoalTask): GoalTone {
   if (goal.status === "draft") return "draft";
   if (task.status === "done") return "done";
   if (task.status === "gate") return "attention";
-  if (task.status === "stuck") return "problem";
-  if (!running(task) || goal.status === "paused") return "waiting";
+  if (task.status === "stuck") return task.pause ? "waiting" : "problem";
+  if (!running(task) || goal.status === "paused" || task.pause) return "waiting";
   const asked = goal.items.filter(
     (i) => i.taskId === task.id && i.kind === "question" && i.status === "open",
   );
@@ -45,9 +45,35 @@ export function taskHardware(task: GoalTask): string | null {
   return [device, task.heavy ? "much memory" : null].filter(Boolean).join(", ") || null;
 }
 
-/** Work a goal left behind that the manager still has to give to someone or drop. */
+/** Work a goal left behind that isn't done yet, with the task that has it or without one. */
 export const looseEnds = (goal: Goal) =>
   goal.items.filter((i) => i.kind === "leftover" && i.status === "open");
+
+/** Whether one button can rest this task or let it go on. */
+export const canPause = (goal: Goal, task: GoalTask) =>
+  goal.status !== "draft" &&
+  goal.status !== "done" &&
+  (!!task.pause || running(task) || task.status === "stuck" || task.status === "waiting");
+
+/** "Paused", with who did it and their words where that says more. */
+export function pauseText({ pause }: GoalTask): string {
+  if (!pause) return "";
+  const who = `Paused${pause.by === "manager" ? " by the manager" : ""}`;
+  return pause.words === "Paused on the board" ? who : `${who}: “${pause.words}”`;
+}
+
+/** What "ask me before …" in a chat keeps back. */
+export const heldSteps = (task: GoalTask) =>
+  task.status === "done" || task.status === "cancelled"
+    ? []
+    : (task.words ?? []).filter((w) => w.kind === "before");
+
+/** "1 of 4 paused", or null when all its work may go on. */
+export function pausedTasks(goal: Goal): string | null {
+  const tasks = liveTasks(goal).filter((t) => t.kind === "work");
+  const paused = tasks.filter((t) => t.pause && t.status !== "done").length;
+  return paused > 0 && goal.status !== "done" ? `${paused} of ${tasks.length} paused` : null;
+}
 
 /** One requirement's proof: what its verdict stands on first, then the newest. */
 export const proofOf = (goal: Goal, line: Goal["doneWhen"][number]): readonly GoalProof[] =>
@@ -160,7 +186,10 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
   if (tones.includes("problem")) return { tone: "problem", label: "Manager is on it" };
   const now = tasks[tones.indexOf("working")];
   if (now) return { tone: "working", label: now.kind === "check" ? "Being checked" : "Working" };
-  return { tone: "waiting", label: tasks.length === 0 ? "Being planned" : "Waiting" };
+  return {
+    tone: "waiting",
+    label: pausedTasks(goal) ?? (tasks.length === 0 ? "Being planned" : "Waiting"),
+  };
 }
 
 /** One line on what is happening now, for a closed card. */
@@ -171,8 +200,9 @@ export function goalNow(goal: Goal): string {
   if (need) return need.text;
   const tasks = liveTasks(goal);
   const current =
-    tasks.find((t) => t.status === "stuck") ??
-    tasks.find(running) ??
+    tasks.find((t) => t.status === "stuck" && !t.pause) ??
+    tasks.find((t) => running(t) && !t.pause) ??
+    tasks.find((t) => t.pause) ??
     tasks.find((t) => t.status === "waiting");
   if (!current) return goal.result;
   return current.wait ? `${current.title}: ${current.wait}` : current.title;
@@ -208,14 +238,19 @@ export function goalSections(goals: readonly Goal[]) {
   ].filter((section) => section.goals.length > 0);
 }
 
-/** The goal a session is working on now, for its node. */
-export function goalOfSession(goals: readonly Goal[], threadId: string): Goal | null {
+/** What a session is working on now or was paused in, for its node. */
+export function taskOfSession(
+  goals: readonly Goal[],
+  threadId: string,
+): { readonly goal: Goal; readonly task: GoalTask } | null {
+  const own = goals.flatMap((goal) =>
+    goal.status === "done"
+      ? []
+      : goal.tasks.filter((t) => t.threadId === threadId).map((task) => ({ goal, task })),
+  );
   return (
-    goals.find((g) =>
-      g.tasks.some(
-        (t) =>
-          t.threadId === threadId && (running(t) || t.status === "stuck" || t.status === "gate"),
-      ),
-    ) ?? null
+    own.find(({ task: t }) => running(t) || t.status === "stuck" || t.status === "gate") ??
+    own.find(({ task: t }) => t.pause && t.status === "waiting") ??
+    null
   );
 }

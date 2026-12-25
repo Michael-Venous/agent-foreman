@@ -1,6 +1,6 @@
-import { GoalsButton } from "./Goals";
+import { GoalsButton, TaskPause } from "./Goals";
 import { goalAction, useLiveGoals } from "./goalsStore";
-import { goalOfSession } from "./goalStatus";
+import { taskOfSession } from "./goalStatus";
 import { layoutGoals } from "./goalMap";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
 import { SystemsButton } from "./Systems";
@@ -3503,7 +3503,10 @@ export function NodeGraphPage() {
             const activeAssignmentForNode = (snapshot?.assignments ?? []).find(
               (a) => a.childId === node.nodeId && a.status === "active",
             );
-            const goalForNode = goalOfSession(goals, node.nodeId);
+            const work = taskOfSession(goals, node.nodeId);
+            const goalForNode = work?.goal ?? null;
+            // A running turn or a frozen session says more than its paused task.
+            const resting = Boolean(work?.task.pause) && !status.pingClass && !isFrozen;
 
             return (
               <div
@@ -3604,7 +3607,7 @@ export function NodeGraphPage() {
                       </span>
                     )}
                     <span className={cn("truncate font-medium", status.textClass)}>
-                      {status.label}
+                      {resting ? "Paused" : status.label}
                     </span>
                     {recency ? (
                       <>
@@ -3616,6 +3619,7 @@ export function NodeGraphPage() {
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    {work ? <TaskPause goal={work.goal} task={work.task} onCard /> : null}
                     {goalForNode ? (
                       <button
                         type="button"

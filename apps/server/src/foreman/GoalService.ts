@@ -868,9 +868,9 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           return yield* refuse(pause ? "It is already paused." : "It isn't paused.");
         const words = input.text?.trim() ?? "";
         const quoted = owner ? null : yield* quotes(task.goalId);
-        const last = quoted?.found.toSorted(
-          (a, b) => Date.parse(a.message.at) - Date.parse(b.message.at),
-        ).at(-1);
+        const last = quoted?.found
+          .toSorted((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at))
+          .at(-1);
         const at = last ? Date.parse(last.message.at) : 0;
         if (!owner && !pause && task.pause!.by === "owner" && at <= task.pause!.at)
           return yield* refuse(
@@ -1137,7 +1137,9 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
   ];
   const wait = task.pause
     ? `Paused: ${wordText(task.pause)}`
-    : task.held !== null && !STARTED.has(task.status) ? `On hold: ${task.held}` : task.wait;
+    : task.held !== null && !STARTED.has(task.status)
+      ? `On hold: ${task.held}`
+      : task.wait;
   return `${task.id} [${task.status}] ${task.title} @ ${session}${facts.map((f) => ` · ${f}`).join("")}${
     wait ? ` — ${wait}` : ""
   }`;
@@ -1249,8 +1251,7 @@ export const passOwnerWords = Effect.fn("foreman.passOwnerWords")(function* (
   const { found } = ownerQuotes(said, message, Date.now());
   return {
     text: [message, ...ownerMark(found)].join("\n\n"),
-    after:
-      found.length > 0 ? goals.together(goals.engine.passedOn(to, found)) : Effect.void,
+    after: found.length > 0 ? goals.together(goals.engine.passedOn(to, found)) : Effect.void,
   };
 });
 

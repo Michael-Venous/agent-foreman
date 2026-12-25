@@ -1,4 +1,15 @@
-import { ASKS, NO, cut, heldReminder, names, numbersIn, plain, sentences, shared, wordsIn } from "./GoalAgreed.ts";
+import {
+  ASKS,
+  NO,
+  cut,
+  heldReminder,
+  names,
+  numbersIn,
+  plain,
+  sentences,
+  shared,
+  wordsIn,
+} from "./GoalAgreed.ts";
 import { stamp, type Said } from "./GoalReview.ts";
 import type { GoalItem, GoalStore, GoalTask, OwnerWord } from "./GoalStore.ts";
 import type { Heard } from "./GoalWords.ts";
@@ -18,7 +29,8 @@ const CONTACTS = /\b(e-?mail|contact)/i;
 const SPENDS = /\b(buy|purchas|pay|spend|rent|subscri|licen[cs])/i;
 const STRICT = [PUBLISHES, CONTACTS, SPENDS];
 const strict = (text: string) => STRICT.some((action) => action.test(text));
-const bothName = (a: string, b: string) => STRICT.some((action) => action.test(a) && action.test(b));
+const bothName = (a: string, b: string) =>
+  STRICT.some((action) => action.test(a) && action.test(b));
 /** "Continue while I think about the box" is no yes to the box. */
 const UNSURE = /\b(while|until|till|unless|before|later|think|thinking|maybe|depends)\b/i;
 const DIRECT =
@@ -93,7 +105,11 @@ export function canAnswer(item: Pick<GoalItem, "text">, words: string, heard: re
 export function approves(text: string, what: string): boolean {
   const lines = sentences(text);
   if (lines.length !== 1 || text.trim().split(/\s+/).length > 12) return false;
-  if (!/^\W*(?:(?:yes|ok|okay|great|perfect|looks good|i)[\s,.!]+)*(?:approved?|accept(?:ed)?)\b/i.test(text))
+  if (
+    !/^\W*(?:(?:yes|ok|okay|great|perfect|looks good|i)[\s,.!]+)*(?:approved?|accept(?:ed)?)\b/i.test(
+      text,
+    )
+  )
     return false;
   if (ASKS.test(text) || UNSURE.test(text) || /\b(?:but|except|not|n['’]?t|if|once)\b/i.test(text))
     return false;
@@ -198,7 +214,9 @@ export function wordsLines(task: GoalTask): readonly string[] {
   const decided = task.words.filter((w) => w.kind === "decision" && w.thread !== null);
   return [
     ...(steps.length > 0
-      ? [`This step waits for the owner, so ask first:\n${steps.map((w) => `- ${wordText(w)}`).join("\n")}`]
+      ? [
+          `This step waits for the owner, so ask first:\n${steps.map((w) => `- ${wordText(w)}`).join("\n")}`,
+        ]
       : []),
     ...(decided.length > 0
       ? [
@@ -215,11 +233,7 @@ export const leftTo = (store: GoalStore, taskId: string) =>
   store.openLeftovers().filter((i) => i.fixId === taskId);
 
 /** What the board keeps for a session's next turn, so that it and the board agree. */
-export function boardReminder(
-  store: GoalStore | null,
-  threadId: string,
-  now = Date.now(),
-): string {
+export function boardReminder(store: GoalStore | null, threadId: string, now = Date.now()): string {
   if (!store) return "";
   const held = heldReminder(store, threadId);
   const tasks = store.tasksOfThread(threadId);
@@ -243,7 +257,9 @@ export function boardReminder(
         ]
       : []),
     ...(approved
-      ? [`[The owner approved “${approved.title}” on the board, ${stamp(approved.word.at)}. Don't ask for it again.]`]
+      ? [
+          `[The owner approved “${approved.title}” on the board, ${stamp(approved.word.at)}. Don't ask for it again.]`,
+        ]
       : []),
   ].join("\n");
 }
@@ -252,10 +268,7 @@ export function boardReminder(
 export function namedTask(tasks: readonly GoalTask[], item: GoalItem): GoalTask | null {
   const later = tasks.filter(
     (t) =>
-      t.id !== item.taskId &&
-      t.kind === "work" &&
-      !FINISHED.has(t.status) &&
-      t.status !== "gate",
+      t.id !== item.taskId && t.kind === "work" && !FINISHED.has(t.status) && t.status !== "gate",
   );
   const byId = later.find((t) => item.text.includes(t.id));
   if (byId) return byId;
@@ -275,4 +288,8 @@ export function namedTask(tasks: readonly GoalTask[], item: GoalItem): GoalTask 
 
 /** Whether "pause the drift film" names this task or its goal. */
 export const isNamed = (titles: readonly string[]) => (name: string) =>
-  titles.some((title) => names(title, name) || (topic(name).size > 0 && [...topic(name)].every((w) => topic(title).has(w))));
+  titles.some(
+    (title) =>
+      names(title, name) ||
+      (topic(name).size > 0 && [...topic(name)].every((w) => topic(title).has(w))),
+  );

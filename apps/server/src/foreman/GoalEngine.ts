@@ -514,9 +514,7 @@ const spokeKey = (taskId: string) => `spoke:${taskId}`;
 
 /** The board sends this task's session nothing now. The owner can still chat with it. */
 export const atRest = (store: GoalStore, task: GoalTask) =>
-  store.getGoal(task.goalId)?.status === "paused" ||
-  task.pause !== null ||
-  toResume(store, task);
+  store.getGoal(task.goalId)?.status === "paused" || task.pause !== null || toResume(store, task);
 
 /** Its session still has to hear that the goal goes on. */
 const toResume = (store: GoalStore, { id, status, round }: GoalTask) =>
@@ -551,7 +549,10 @@ function passOn(store: GoalStore, task: GoalTask): void {
     .tasksOfThread(task.threadId)
     .find((t) => t.id !== task.id && t.status === "waiting" && t.kind === "work");
   if (next)
-    store.updateTask(next.id, { pause: next.pause ?? task.pause, words: [...steps, ...next.words] });
+    store.updateTask(next.id, {
+      pause: next.pause ?? task.pause,
+      words: [...steps, ...next.words],
+    });
   store.updateTask(task.id, { pause: null, words: task.words.filter((w) => w.kind !== "before") });
 }
 
@@ -1678,7 +1679,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       } “${item.text.slice(0, 160)}”: ${[
         words,
         ...(goal && by === "manager" ? marked(goal, reply) : []),
-      ].join("\n\n")}${left.length > 0 ? `\n\nStill for the owner to decide, so build no replacement: ${left.join(", ")}.` : ""}`;
+      ].join(
+        "\n\n",
+      )}${left.length > 0 ? `\n\nStill for the owner to decide, so build no replacement: ${left.join(", ")}.` : ""}`;
       if (atRest(store, task)) {
         store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), news]));
         if (task.status === "stuck") rest(task);
@@ -1696,7 +1699,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       store.updateTask(task.id, { nudges: 0 });
     } else yield* tellManager;
     close();
-    if (task && item.kind === "question" && by === "owner" && !/^\W*(?:no|not|don['’]?t)\b/i.test(reply))
+    if (
+      task &&
+      item.kind === "question" &&
+      by === "owner" &&
+      !/^\W*(?:no|not|don['’]?t)\b/i.test(reply)
+    )
       liftSteps(store, task.id, item.text, runtime.now());
   });
 
@@ -1756,9 +1764,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           `“${fix.title}” is done. ${fix.summary ?? ""}`.trim(),
           undefined,
           "board",
-        ).pipe(
-          Effect.catch(() => Effect.sync(() => reopen(item, "could not be passed on"))),
-        );
+        ).pipe(Effect.catch(() => Effect.sync(() => reopen(item, "could not be passed on"))));
       else if (!fix || fix.status === "cancelled") reopen(item, "was removed");
     }
   });
@@ -2729,7 +2735,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   });
 
   /** The owner's OK on finished work, which lets the next step start or ends the goal. */
-  const accept = Effect.fnUntraced(function* (task: GoalTask, words: string, by: "owner" | "manager") {
+  const accept = Effect.fnUntraced(function* (
+    task: GoalTask,
+    words: string,
+    by: "owner" | "manager",
+  ) {
     const goal = store.getGoal(task.goalId)!;
     store.addVerdict({ kind: "task", subject: task.id, accepted: true, by, text: words });
     if (by === "owner")
@@ -2789,7 +2799,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const changed = (["part", "goal"] as const).some((what) =>
       store.getMeta(changedKey(taskId, what)),
     );
-    if (newsOf(store, taskId).length === 0 && !changed && store.getGoal(task.goalId)!.status !== "paused")
+    if (
+      newsOf(store, taskId).length === 0 &&
+      !changed &&
+      store.getGoal(task.goalId)!.status !== "paused"
+    )
       store.setMeta(restKey(taskId), "");
   };
 
@@ -2958,7 +2972,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         store.setMeta(key, String(Date.parse(message.at)));
       }
       // Its text can come a moment later than its time. Some messages are none of the owner's words.
-      if (fresh.length === 0 && runtime.now() - spoke > 5 * 60_000) store.setMeta(key, String(spoke));
+      if (fresh.length === 0 && runtime.now() - spoke > 5 * 60_000)
+        store.setMeta(key, String(spoke));
     }
   });
 
@@ -3062,8 +3077,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     passedOn: (threadId: string, found: readonly Quoted[]) =>
       Effect.forEach(
         found,
-        ({ message, quotes }) =>
-          takeIn(threadId, { ...message, text: quotes.join(".\n") }, null),
+        ({ message, quotes }) => takeIn(threadId, { ...message, text: quotes.join(".\n") }, null),
         { discard: true },
       ),
     /** Its session is told that the manager changed its part, if it knows the old one. */
