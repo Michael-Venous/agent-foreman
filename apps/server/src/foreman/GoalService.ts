@@ -63,8 +63,11 @@ import {
 } from "./GoalStore.ts";
 import {
   agree,
+  agrees,
   answerTo,
   coversEdit,
+  coversSection,
+  fileEdits,
   keepAccepted,
   keepFiles,
   openHolds,
@@ -632,10 +635,14 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         target && target.approval !== null ? agreedEdits(target, input, edited?.doneWhen) : [];
       const files = yield* attempt(() => keepFiles(input.agreed ?? []));
       let words = owner ? "Edited on the board" : "";
+      const plans = target ? fileEdits(store, target.id, files) : [];
+      const had = target ? (store.listAgreed(target.id).at(-1)?.files ?? []) : [];
+      const added = files.some((f) => !had.some((k) => k.path === f.path));
       if (
         target &&
+        target.approval !== null &&
         !owner &&
-        (edits.length > 0 || (files.length > 0 && target.approval !== null))
+        (edits.length > 0 || plans.length > 0 || added)
       ) {
         // Boundaries often quote the owner themselves, which is as good.
         const quoted = [input.text, input.result, input.boundaries, ...(input.doneWhen ?? [])];
@@ -644,10 +651,18 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           quoted.filter(Boolean).join("\n"),
           target.createdAt,
         );
-        const own = edits.filter(([, before, after]) => !coversEdit(found, before, after));
-        if (own.length > 0 || found.length === 0)
+        const own = [
+          ...edits.flatMap(([name, before, after]) =>
+            coversEdit(found, before, after) ? [] : [name],
+          ),
+          ...plans.flatMap(({ name, before, after }) =>
+            coversSection(found, name, before, after) ? [] : [name],
+          ),
+          ...(added && !agrees(found) ? ["a plan the board doesn't keep yet"] : []),
+        ];
+        if (own.length > 0)
           return yield* refuse(
-            `Nothing was saved. The owner agreed ${own.map(([name]) => name).join(", ") || "what is kept"}, so changing it takes their exact words on it, quoted in text. Code finds none that you quote. If they didn't say it, ask them. New doneWhen lines, briefs and tasks need no words.`,
+            `Nothing was saved. The owner agreed ${own.join(", ")}, so this takes their exact words on it, quoted in text. Code finds none that you quote. If they didn't say it, ask them. New doneWhen lines, briefs and tasks need no words.`,
           );
         words = found.map((f) => f.words).join(" ");
       }
@@ -668,7 +683,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       } as Parameters<GoalStore["updateGoal"]>[1]);
       touched = store.getGoal(saved.id);
       if (target && touched) noteReworded(store, target, touched);
-      if (edits.length > 0 || files.length > 0)
+      if (edits.length > 0 || plans.length > 0 || added)
         // Before the approval, this is what the owner will approve.
         if (target?.approval) agree(store, { goalId: saved.id, words, parts: null, files });
         else
@@ -814,6 +829,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         owner ? "Approved on the board" : `“${input.text!.trim()}”`,
         owner ? "board" : "manager",
       );
+      if (!owner && !store.listAgreed(target.id).at(-1)?.files.length)
+        note = "If the owner agreed a plan in a file, keep it with save_goal and `agreed`.";
       break;
     }
     case "pause":
@@ -849,11 +866,6 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (task?.status !== "gate") return yield* refuse("That task is not waiting for an OK.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
       yield* undecided(task.goalId, task.id);
-      verdict("task", task.id, true);
-      yield* attempt(() =>
-        keepAccepted(store, task, input.text?.trim() || "Accepted on the board"),
-      );
-      store.updateTask(task.id, { status: "done", wait: null });
       // With the last work approved, so is the goal.
       const others = store
         .listTasks(target!.id)
@@ -862,6 +874,10 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         // The check, if there is one, still has to see work that the owner didn't.
         (t) => t.status !== "done" || (target!.check && !t.ownerGate),
       );
+      if (!left) yield* undecided(target!.id);
+      verdict("task", task.id, true);
+      if (owner) yield* attempt(() => keepAccepted(store, task, "Accepted on the board"));
+      store.updateTask(task.id, { status: "done", wait: null });
       if (!left) yield* goals.together(engine.approve(target!));
       break;
     }
@@ -885,7 +901,6 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (again.status === "gate") verdict("task", again.id, false);
       else if (target.status === "review" || target.status === "done")
         verdict("goal", target.id, false);
-      if (owner) agree(store, { goalId: target.id, words: note, parts: null });
       reopenTask(store, again, note);
       store.updateGoal(target.id, {
         status: "active",
@@ -932,7 +947,6 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       }
       if (item.kind !== "look") {
         yield* engine.answer(item.id, reply, undefined, !owner);
-        if (owner && reply) store.setByOwner(item.id);
         break;
       }
       // The manager may pass on words that are neither a yes nor a no.
@@ -945,7 +959,6 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         accepted,
         !owner,
       );
-      if (owner) store.setByOwner(item.id);
       if (owner) verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted!);
       break;
     }

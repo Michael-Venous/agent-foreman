@@ -37,6 +37,7 @@ import {
   partsAnswered,
   partsText,
   quotedFrom,
+  saysWhat,
   splitParts,
 } from "./GoalAgreed.ts";
 import {
@@ -774,12 +775,11 @@ function record(
         );
         return `Recorded: “${decision.words}” Do exactly that.${left.length > 0 ? ` Still for the owner to decide: ${left.join(", ")}.` : ""}`;
       }
-      if (quotedFrom(said, report.text, item.createdAt).length === 0)
+      if (quotedFrom(said, report.text, item.createdAt, true).length === 0)
         throw new Error(
-          `${NOT_FOUND} since ${item.id} was asked that you quote. Quote their exact words in text, or wait for their answer on the board.`,
+          `${NOT_FOUND} since ${item.id} was asked that you quote. Quote at least two of their exact words in text, or all of a shorter message, or wait for their answer on the board.`,
         );
       store.closeItem(item.id, report.text);
-      store.setByOwner(item.id);
       return "Recorded. Carry on.";
     }
     case "changed": {
@@ -794,6 +794,10 @@ function record(
         return words === null ? [] : [{ part, words }];
       });
       const open = parts.filter((part) => !decided.some((d) => d.part === part));
+      if (decided.length === 0 && saysWhat(quotedFrom(said, report.text, since)))
+        throw new Error(
+          `Nothing was saved. The owner's words you quote don't name ${parts.join(", ")}. Give about the way they called it. If they didn't mean it, ask with "question" and \`parts\` before you change anything.`,
+        );
       const words = [...new Set(decided.map((d) => d.words))].join(" ");
       if (decided.length > 0) {
         agree(store, { goalId: goal.id, words, parts: decided.map((d) => d.part) });
@@ -1507,6 +1511,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (item.parts !== null && !reply)
       return yield* Effect.fail(new Error("Say in text what the owner decided."));
     const parts = item.parts === null ? null : (decided ?? partsAnswered(item.parts, reply));
+    if (item.parts !== null && parts === null)
+      return yield* Effect.fail(
+        new Error(`Say which you mean: ${item.parts.join(", ")}, or all of them.`),
+      );
     const left = item.parts?.filter((part) => !parts!.includes(part)) ?? [];
     const close = () => {
       if (parts !== null) decide(store, item, parts, reply);

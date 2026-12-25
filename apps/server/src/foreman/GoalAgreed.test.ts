@@ -336,6 +336,138 @@ describe("the manager's edits of an approved goal", () => {
   });
 });
 
+describe("found by the reviewer", () => {
+  const ask = (parts: readonly string[], text = "It can't be made as agreed.") => {
+    report({ state: "question", text, parts });
+    return open().at(-1)!.id;
+  };
+  const deviates = (part: string) =>
+    report({
+      ...{ state: "done", text: "done", version: version() },
+      deviations: [{ part, text: "a tree crash" }],
+    });
+
+  it("only a clear yes on that part lets it differ", async () => {
+    for (const [words, passes] of [
+      ["I don't want that, film 18 needs the wall crash", false],
+      ["never, make the wall crash", false],
+      ["film 18: hmm, a tree", false],
+      ["Keep all of it as we agreed.", false],
+      ["Yes to all of it, do this instead.", true],
+      ["yes keep it", true],
+      ["no problem, that's fine", true],
+    ] as const) {
+      await act({ action: "answer", itemId: ask(["Film 18"]), text: words }, "owner");
+      const task = films();
+      const reply = deviates("Film 18");
+      expect([words, reply.startsWith("Recorded")]).toEqual([words, passes]);
+      if (passes) store.updateTask(task.id, { status: "working" });
+      else for (const i of open()) store.closeItem(i.id, null);
+    }
+  });
+
+  it("each part gets its own answer, and one that points at none is asked again", async () => {
+    const id = ask(["Films 24 and 25"]);
+    const reply = (text: string) => act({ action: "answer", itemId: id, text }, "owner");
+    await expect(reply("the second one is fine")).rejects.toThrow(/Say which/);
+    await reply("24 is all good, not the others yet");
+    expect(open()).toMatchObject([{ parts: ["Film 25"] }]);
+    const both = ask(["Films 26 and 27"]);
+    await act({ action: "answer", itemId: both, text: "26: no. film27: ok" }, "owner");
+    expect(open().map((i) => i.id)).toEqual([id]);
+    expect(partsAnswered(["Film 24", "Film 25"], "film25 yes")).toEqual(["Film 25"]);
+    store.closeItem(id, null);
+    expect(deviates("Film 26")).toContain("Not done yet");
+    for (const i of open()) store.closeItem(i.id, null);
+    expect(deviates("Film 27")).toContain("Recorded");
+  });
+
+  it("a plain question about a film doesn't let it differ", () => {
+    report({ state: "question", text: "Film 18: is a tree crash okay?" });
+    says("yes, ok?");
+    report({ state: "answered", text: `"yes, ok?"` });
+    expect(open()).toEqual([]);
+    expect(deviates("Film 18")).toContain("Not done yet");
+  });
+
+  it("trust or a passing mention ends no hold", () => {
+    const id = ask([], "The owner gave full permission and judgment to continue, so a tree crash.");
+    says("again, you have full permission and judgment to continue");
+    expect(() => report({ state: "answered", text: said[0]!.text, about: id })).toThrow();
+    const film = ask(["Film 18"]);
+    says("send me film 18 when the render is ready");
+    expect(() => report({ state: "answered", text: said[1]!.text, about: film })).toThrow();
+  });
+
+  it("the manager replaces neither the result nor a kept plan with other words", async () => {
+    says("Work until all 10 films are finished");
+    says("cpu performance of xeon vs the 5900x is fine");
+    const result = "Ten films with original stories and own names";
+    await expect(
+      act({ action: "save_goal", goalId, result, text: said[0]!.text }),
+    ).rejects.toThrow();
+    writeFileSync(plan, PLAN.replace("Storm hits the wall", "A blue car hits a tree"));
+    const keep = (text: string) =>
+      act({ action: "save_goal", goalId, agreed: [`${plan}#The ten`], text });
+    await expect(keep(said[1]!.text)).rejects.toThrow(/Jackson Storm/);
+    store.updateTask(films().id, { status: "gate", files: [plan] });
+    await act({ action: "save_task", goalId, title: "More" });
+    await act({ action: "accept", taskId: films().id, text: "ok" });
+    expect(store.listAgreed(goalId).at(-1)!.files[0]!.text).toContain("Storm hits the wall");
+    says("film 18 can be the blue car");
+    await keep(said[2]!.text);
+    expect(store.listAgreed(goalId).at(-1)!.files[0]!.text).toContain("A blue car");
+  });
+
+  it("an answer settles any part by whatever name, and the line it is about", async () => {
+    for (const part of ["The story", "r-1a2b3c", "4K"]) {
+      await act({ action: "answer", itemId: ask([part]), text: "fine, go ahead" }, "owner");
+      expect([part, deviates(part).slice(0, 8)]).toEqual([part, "Recorded"]);
+      store.updateTask(films().id, { status: "working" });
+    }
+    writeFileSync(plan, PLAN.replace("hits the wall", "hits a tree"));
+    await act({ action: "answer", itemId: ask(["the wall"]), text: "ok, use a tree" }, "owner");
+    expect(deviates("the wall")).toContain("Recorded");
+  });
+
+  it("understands real answers in chat", () => {
+    for (const words of [
+      "do it",
+      "do it like the second one",
+      "can you use the blue one",
+      "option 2",
+    ]) {
+      report({ state: "question", text: "Which one?" });
+      says(words);
+      expect(report({ state: "answered", text: `The owner: "${words}"` })).toContain("Recorded");
+    }
+    says("can you make film 18 a storm chase");
+    report({ state: "changed", text: said.at(-1)!.text, about: "Film 18" });
+    says("make it a bit darker please");
+    const text = said.at(-1)!.text;
+    expect(() => report({ state: "changed", text, about: "the lighting of the garage" })).toThrow(
+      /the way they called it/,
+    );
+    expect(open()).toEqual([]);
+  });
+
+  it("reads a long list at once, and lets nobody finish the goal around a hold", async () => {
+    const list = Array.from({ length: 30 }, (_, i) => i + 18).join(", ");
+    const at = performance.now();
+    expect(splitParts([`Films ${list} stories`])).toHaveLength(1);
+    expect(splitParts([`Films ${list}`])).toHaveLength(30);
+    expect(performance.now() - at).toBeLessThan(100);
+    ask(["Film 18"]);
+    const other = (await act({ action: "save_task", goalId, title: "Other", sessionId: "x" }))!;
+    store.updateTask(films().id, { status: "cancelled" });
+    store.updateTask(other.taskId!, { status: "gate" });
+    await expect(act({ action: "accept", taskId: other.taskId!, text: "ok" })).rejects.toThrow(
+      /still decides/,
+    );
+    expect(store.getTask(other.taskId!)!.status).toBe("gate");
+  });
+});
+
 it("finds whole sentences of the owner, never a part that turns them around", () => {
   says("don't change film 18. film 19 can go");
   expect(quotedFrom(said, `"change film 18"`)).toMatchObject([{ words: "don't change film 18." }]);

@@ -407,16 +407,22 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
             onSend={(text) => act({ action: "answer", itemId: item!.id, text })}
           />
           {item?.parts ? (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                void act({ action: "answer", itemId: item.id, text: "Keep it as we agreed." })
-              }
-            >
-              Keep what we agreed
-            </Button>
+            <div className="flex gap-1.5">
+              {[
+                ["Keep all as agreed", "Keep all of it as we agreed."],
+                ["Do this instead", "Yes to all of it, do this instead."],
+              ].map(([label, text]) => (
+                <Button
+                  key={label}
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void act({ action: "answer", itemId: item.id, text })}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
           ) : null}
         </>
       ) : replying ? (

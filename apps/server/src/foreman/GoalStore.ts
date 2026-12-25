@@ -245,8 +245,6 @@ export interface GoalItem {
    * name. Only the owner settles it, part by part.
    */
   readonly parts: readonly string[] | null;
-  /** When the owner answered it themselves. */
-  readonly byOwner: number | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;
@@ -397,7 +395,6 @@ const toItem = (r: Row): GoalItem => ({
   build: nullable(r.build),
   holdUntil: r.hold_until === null ? null : Number(r.hold_until),
   parts: parse<string[] | null>(r.parts_json, null),
-  byOwner: r.by_owner == null ? null : Number(r.by_owner),
   status: r.status as GoalItem["status"],
   answer: nullable(r.answer),
   createdAt: Number(r.created_at),
@@ -561,7 +558,6 @@ export class GoalStore {
     this.addColumn("goal_items", "build", "TEXT");
     this.addColumn("goal_items", "hold_until", "INTEGER");
     this.addColumn("goal_items", "parts_json", "TEXT");
-    this.addColumn("goal_items", "by_owner", "INTEGER");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
       if (this.columns("goal_tasks").includes("device"))
@@ -941,10 +937,6 @@ export class GoalStore {
     this.db
       .prepare("UPDATE goal_items SET parts_json = ? WHERE id = ?")
       .run(JSON.stringify(parts), itemId);
-  }
-
-  setByOwner(itemId: string): void {
-    this.db.prepare("UPDATE goal_items SET by_owner = ? WHERE id = ?").run(Date.now(), itemId);
   }
 
   /** Adds a version with the goal as it reads now. Files not named stay as they were kept. */

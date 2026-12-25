@@ -27,21 +27,31 @@ const sentences = (value: string) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-/** "What are they working on?" decides nothing, also without its question mark. */
+/** "What are they working on?" decides nothing, also without its question mark. "Can you…" asks for it. */
 const ASKS =
-  /\?["”’)]*$|^(what|how|why|who|which|when|where|is|are|was|were|does|did|has|(do|have|can|could|will|would|should) (i|we|you|they|it))\b/i;
+  /^(?!\W*(can|could|would|will) you\b)(.*\?["”’)]*$|(what|how|why|who|which|when|where|is|are|was|were|does|did|has|(do|have|can|could|will|would|should) (i|we|you|they))\b)/i;
 /** "Use your full judgment" is about how to work, not about what was agreed. */
 const TRUSTS =
   /\b(judge?ments?|ownership|permission|autonom\w*|up to you|your call|(you|u) (think|decide)|until (all|every)\w*)\b/i;
-/** The owner's words that turn a change down. */
-const REFUSES =
-  /^\W*(no|nope)\b|\b(original(ly|s)?|(as|we|i|was|were) (we )?(agreed|planned)|agreed (up)?on|stick (to|with)|keep (it|them|that|those|the|what))\b/i;
+const NO =
+  /\b(no(?! (problem|worries|issue))|nope|not|never|\w+n['’]?t|wrong|missing|bad|worse|needs?|has to|have to|must|should|original(ly|s)?|agreed|planned|stick|back to|instead of)\b/i;
+const YES =
+  /\b(yes|yeah|yep|sure|ok|okay|fine|good|great|perfect|love|like|approved?|go (ahead|for it)|do (it|that|this)|use|make|change|replace|swap|drop|leave|let['’]?s|want|instead|works|pick|choose|figure out)\b/i;
+/** A clear yes or no. Anything between the two is neither, and never counts as a yes. */
+function answers(words: string): "yes" | "no" | null {
+  if (NO.test(words)) return "no";
+  if (/\bkeep\b/i.test(words) && !/^\W*(yes|ok)/i.test(words)) return "no";
+  return YES.test(words) ? "yes" : null;
+}
 
 const NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve".split(" ");
 /** "24 fps", "2 hours" and "25 December" name no film 24, 2 or 25. */
 const UNITS =
   "%|(fps|frames?|hours?|hrs?|h|min(ute)?s?|sec(ond)?s?|s|ms|[kmgt]i?b|k|x|p|percent|px|cores?|gpus?|credits?|dollars?|bucks|usd|am|pm|times|days?|weeks?|months?|years?|jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)\\b";
-const NUMBER = new RegExp(`(?<![\\w$€£]|\\d[.,:])(\\d+)(?!\\w|[.,:]\\d|\\s*(?:${UNITS}))`, "g");
+const NUMBER = new RegExp(
+  `(?<!\\d|[$€£_]|\\d[.,:]|\\b[a-z]{1,2})(\\d+)(?!\\w|[.,:]\\d|\\s*(?:${UNITS}))`,
+  "gi",
+);
 
 /** Words that are in nearly every message or part, so sharing one says nothing. */
 const COMMON = new Set(
@@ -88,7 +98,7 @@ export function names(part: string, words: string): boolean {
 /** "Films 24 and 25" are two parts, so that the owner can decide on one. */
 export function splitParts(parts: readonly string[]): readonly string[] {
   const split = parts.flatMap((part) => {
-    const [, kind, list] = /^\s*(\p{L}+)\s+((?:\d+[\s,&-]*(?:and|to)?\s*)+)$/iu.exec(part) ?? [];
+    const [, kind, list] = /^\s*(\p{L}+)\s+(\d(?:[\d\s,&-]|and|to)*)$/iu.exec(part) ?? [];
     if (!kind || !list) return [part.trim()];
     const range = /^(\d+)\s*(?:-|to)\s*(\d+)\s*$/.exec(list);
     const [from, to] = [Number(range?.[1]), Number(range?.[2])];
@@ -103,12 +113,37 @@ export function splitParts(parts: readonly string[]): readonly string[] {
   return [...new Set(split.filter(Boolean))];
 }
 
-/** The parts an answer on the board is about. One that names none is about all of them. */
-export function partsAnswered(parts: readonly string[], reply: string): readonly string[] {
-  if (/\b(all|both|every\w*|others?|rest|neither|none)\b/i.test(reply)) return parts;
+/**
+ * The parts an answer on the board is about: those it names, or all of them when it clearly means
+ * them all. Null when it points at some without saying which.
+ */
+export function partsAnswered(parts: readonly string[], reply: string): readonly string[] | null {
+  if (/\b(except|besides|apart from|other than)\b/i.test(reply) && parts.length > 1) return null;
   const named = parts.filter((part) => names(part, reply));
-  return named.length > 0 ? named : parts;
+  if (named.length > 0) return named;
+  if (parts.length < 2 || /\b(all|both|everything|neither)\b/i.test(reply)) return parts;
+  const points = /\b(one|ones|first|second|third|last|others?|rest|only|some)\b/i.test(reply);
+  return points || numbersIn(reply).size > 0 || answers(reply) === null ? null : parts;
 }
+
+/** What is said about one part, up to where the words go on to another. */
+function aboutPart(part: string, words: string): string {
+  const said: string[] = [];
+  let on = false;
+  for (const clause of words.split(/(?<=[.!?,;:])\s+|\n+|\s+(?=but\b)/i)) {
+    if (names(part, clause)) on = true;
+    else if (numbersIn(clause).size > 0 || /\b(others?|rest)\b/i.test(clause)) on = false;
+    if (on) said.push(clause);
+  }
+  return said.length > 0 ? said.join(" ") : words;
+}
+
+/** The same part, though one may call it by more words than the other. */
+const samePart = (a: string, b: string) =>
+  names(a, b) ||
+  names(b, a) ||
+  (plain(a) !== "" && ` ${plain(b)} `.includes(` ${plain(a)} `)) ||
+  (plain(b) !== "" && ` ${plain(a)} `.includes(` ${plain(b)} `));
 
 export interface Found {
   readonly at: number;
@@ -117,7 +152,13 @@ export interface Found {
 }
 
 /** The owner's messages that `text` quotes, oldest first. A quote always counts as whole sentences. */
-export function quotedFrom(said: readonly Said[], text: string, since = 0): readonly Found[] {
+export function quotedFrom(
+  said: readonly Said[],
+  text: string,
+  since = 0,
+  /** "Yes, ok?" does answer a plain question. */
+  questions = false,
+): readonly Found[] {
   const quotes = [
     text,
     ...text.split("\n"),
@@ -135,7 +176,7 @@ export function quotedFrom(said: readonly Said[], text: string, since = 0): read
       .join(" ");
     const hit = new Set<string>();
     for (const quote of quotes) {
-      if (quote !== whole && quote.split(" ").length < 3) continue;
+      if (quote !== whole && quote.split(" ").length < 2) continue;
       const start = ` ${whole} `.indexOf(` ${quote} `);
       if (start < 0) continue;
       let place = 0;
@@ -145,7 +186,9 @@ export function quotedFrom(said: readonly Said[], text: string, since = 0): read
         place += words.length + 1;
       }
     }
-    const words = lines.filter((l) => hit.has(l.line) && !ASKS.test(l.line)).map((l) => l.line);
+    const words = lines
+      .filter((l) => hit.has(l.line) && (questions || !ASKS.test(l.line)))
+      .map((l) => l.line);
     return words.length > 0 ? [{ at, words: words.join(" ") }] : [];
   });
 }
@@ -177,19 +220,26 @@ export function decisionOn(
   return found.map((f) => f.words).join(" ");
 }
 
+/** The quoted words that say what to do, without trust in general. */
+const deciding = (found: readonly Found[]) =>
+  found.flatMap((f) => sentences(f.words)).filter((line) => !TRUSTS.test(line));
+
+/** Whether they ask for something without saying which part, as "make it darker" does. */
+export const saysWhat = (found: readonly Found[]) =>
+  deciding(found).some((line) => answers(line) === "yes" && numbersIn(line).size === 0);
+
 /** Whether the owner's quoted words are about what differs between two versions of a line. */
 export function coversEdit(found: readonly Found[], before: string, after: string): boolean {
-  const differs = (of: (value: string) => ReadonlySet<string>) => {
-    const [a, b] = [of(before), of(after)];
-    return new Set([...a, ...b].filter((w) => !(a.has(w) && b.has(w))));
-  };
-  const edit = differs(wordsIn);
-  const words = edit.size > 0 ? edit : wordsIn(before);
-  const numbers = new Set([...differs(numbersIn), ...numbersIn(before)]);
-  return found.some(
-    (f) =>
-      shared(numbers, numbersIn(f.words)).length > 0 ||
-      (words.size > 0 && shared(words, wordsIn(f.words)).length >= Math.min(2, words.size)),
+  const [had, has] = [wordsIn(before), wordsIn(after)];
+  const edit = new Set([...had, ...has].filter((w) => !(had.has(w) && has.has(w))));
+  const words = edit.size > 0 ? edit : had;
+  // A number that stays says nothing about the change.
+  const old = numbersIn(before);
+  const numbers = after === "" ? old : new Set([...numbersIn(after)].filter((n) => !old.has(n)));
+  return deciding(found).some(
+    (line) =>
+      shared(numbers, numbersIn(line)).length > 0 ||
+      (words.size > 0 && shared(words, wordsIn(line)).length >= Math.min(2, words.size)),
   );
 }
 
@@ -232,10 +282,7 @@ export function decide(
   agree(store, { goalId: item.goalId, words, parts: parts.length > 0 ? parts : [item.text] });
   const left = (item.parts ?? []).filter((part) => !parts.includes(part));
   if (left.length > 0) store.setParts(item.id, left);
-  else {
-    store.closeItem(item.id, words);
-    store.setByOwner(item.id);
-  }
+  else store.closeItem(item.id, words);
   return left;
 }
 
@@ -249,38 +296,30 @@ export function answerTo(
   if (parts.length === 0) {
     // Without a part by name, several of the question's own words have to come back.
     const own = new Set([...wordsIn(item.text), ...numbersIn(item.text)]);
-    const words = quotedFrom(said, text, item.createdAt)
-      .map((f) => f.words)
-      .join(" ");
+    const words = deciding(quotedFrom(said, text, item.createdAt)).join(" ");
     const hits = shared(own, new Set([...wordsIn(words), ...numbersIn(words)]));
-    return hits.length >= 3 ? { parts, words } : null;
+    return hits.length >= 3 && answers(words) !== null ? { parts, words } : null;
   }
   const found = parts.flatMap((part) => {
     const decision = decisionOn(said, text, part, item.createdAt);
-    return decision ? [{ part, words: decision }] : [];
+    // "Send me film 18 when it is ready" names it and decides nothing.
+    return decision && answers(aboutPart(part, decision)) !== null
+      ? [{ part, words: decision }]
+      : [];
   });
   return found.length === 0
     ? null
     : { parts: found.map((f) => f.part), words: [...new Set(found.map((f) => f.words))].join(" ") };
 }
 
-/** The owner's words that let this part differ, unless their latest ones turned it down. */
-export function allowed(store: GoalStore, goalId: string, part: string): string | null {
-  const about = (own: string) => names(part, own) || names(own, part);
-  const decisions = [
-    ...decisionsSince(store, goalId).flatMap((a) =>
-      a.parts?.some(about) || (!a.parts && names(part, a.words)) ? [[a.at, a.words] as const] : [],
-    ),
-    ...store
-      .listItems(goalId)
-      .flatMap((i) =>
-        i.byOwner !== null && i.parts === null && i.answer && names(part, `${i.text} ${i.answer}`)
-          ? [[i.byOwner, i.answer] as const]
-          : [],
-      ),
-  ];
-  const last = decisions.toSorted((a, b) => a[0] - b[0]).at(-1);
-  return last && !REFUSES.test(last[1]) ? last[1] : null;
+/** The owner's words that let this part differ. Their latest ones on it count, and only a clear yes. */
+export function allowed(store: GoalStore, goalId: string, part: string, after = 0): string | null {
+  const last = decisionsSince(store, goalId).findLast((v) =>
+    v.parts ? v.parts.some((own) => samePart(own, part)) : names(part, v.words),
+  );
+  return last && last.version > after && answers(aboutPart(part, last.words)) === "yes"
+    ? last.words
+    : null;
 }
 
 /** The hold as every message to its session repeats it, so no summary or restart loses it. */
@@ -370,16 +409,6 @@ function readAgreed(reference: string): string {
 export const keepFiles = (paths: readonly string[]): readonly AgreedFile[] =>
   paths.map((path) => ({ path, text: readAgreed(path) }));
 
-/** Plans the owner accepted, which can be compared word for word. */
-export const plansAmong = (files: readonly string[]) =>
-  files.filter((file) => {
-    try {
-      return /\.(md|txt)$/i.test(file) && statSync(file).size <= LONGEST;
-    } catch {
-      return false;
-    }
-  });
-
 /** Each line with the heading above it, so a story moved below another title counts as changed. */
 function linesOf(value: string) {
   let heading = "";
@@ -403,7 +432,12 @@ export function editedFiles(store: GoalStore, goalId: string): readonly Edited[]
     const kept = versions.findIndex((v) =>
       v.files.some((f) => f.path === file.path && f.text === file.text),
     );
-    const decided = versions.slice(kept + 1).flatMap((v) => v.parts ?? []);
+    const since = versions[kept]?.version ?? 0;
+    const decided = versions
+      .slice(kept + 1)
+      .flatMap((v) => v.parts ?? [])
+      .filter((part) => allowed(store, goalId, part, since) !== null);
+    if (decided.some((part) => samePart(part, basename(file.path)))) return [];
     let now: string;
     try {
       now = readAgreed(file.path);
@@ -415,7 +449,9 @@ export function editedFiles(store: GoalStore, goalId: string): readonly Edited[]
     const lines = linesOf(file.text).flatMap(({ heading, line, key }) => {
       const left = there.get(key) ?? 0;
       there.set(key, left - 1);
-      return left > 0 || decided.some((part) => names(part, heading)) ? [] : [line];
+      return left > 0 || decided.some((part) => names(part, heading) || names(part, line))
+        ? []
+        : [line];
     });
     return lines.length > 0 ? [{ path: file.path, lines }] : [];
   });
@@ -429,9 +465,49 @@ export const editedText = (edited: readonly Edited[]) =>
     )
     .join("; ");
 
-/** Files a gated task showed the owner become part of what they agreed. */
+/** What a new copy of an agreed file changes in the kept one, by heading. */
+export function fileEdits(
+  store: GoalStore,
+  goalId: string,
+  files: readonly AgreedFile[],
+): ReadonlyArray<{ readonly name: string; readonly before: string; readonly after: string }> {
+  const kept = store.listAgreed(goalId).at(-1)?.files ?? [];
+  return files.flatMap((file) => {
+    const old = kept.find((k) => k.path === file.path);
+    if (!old || old.text === file.text) return [];
+    const [before, after] = [linesOf(old.text), linesOf(file.text)];
+    const without = (lines: typeof before, others: typeof before) => {
+      const keys = new Set(others.map((l) => l.key));
+      return lines.filter((l) => !keys.has(l.key));
+    };
+    const [gone, added] = [without(before, after), without(after, before)];
+    return [...new Set(gone.map((l) => l.heading))].map((heading) => ({
+      name: `“${heading || basename(file.path)}”`,
+      before: [heading, ...gone.filter((l) => l.heading === heading).map((l) => l.line)].join(" "),
+      after: [heading, ...added.filter((l) => l.heading === heading).map((l) => l.line)].join(" "),
+    }));
+  });
+}
+
+/** Whether quoted words agree to something at all, for a plan the board doesn't keep yet. */
+export const agrees = (found: readonly Found[]) =>
+  deciding(found).some((line) => answers(line) !== null || /\bplans?\b/i.test(line));
+
+/** Whether they are about what an edit changes below one heading. */
+export const coversSection = (
+  found: readonly Found[],
+  name: string,
+  before: string,
+  after: string,
+) => deciding(found).some((line) => names(name, line)) || coversEdit(found, before, after);
+
+/** The owner accepted this work, so its version of a kept plan is the agreed one now. */
 export function keepAccepted(store: GoalStore, task: GoalTask, words: string): void {
-  const paths = plansAmong(task.files);
-  if (paths.length > 0)
-    agree(store, { goalId: task.goalId, words, parts: null, files: keepFiles(paths) });
+  const kept = store.listAgreed(task.goalId).at(-1)?.files ?? [];
+  const shown = kept.filter((f) => task.files.includes(f.path.replace(/#[^/]*$/, "")));
+  if (shown.length > 0)
+    agree(store, {
+      ...{ goalId: task.goalId, words, parts: null },
+      files: keepFiles(shown.map((f) => f.path)),
+    });
 }
