@@ -151,6 +151,8 @@ export interface GoalRuntime {
     readonly fresh?: boolean;
     readonly from?: string | null;
   }) => Effect.Effect<string, Error>;
+  /** Gives the owner's message to a running turn if it still waits for that turn to end. */
+  readonly hurry: (threadId: string, messageId: string) => Effect.Effect<void, Error>;
   /** Ends a session's turn and the work it left running. */
   readonly stop: (threadId: string, key: string, reason: string) => Effect.Effect<void, Error>;
   readonly spawn: (input: {
@@ -2934,8 +2936,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           task.status !== "gate" &&
           at > newest &&
           at > task.createdAt - JUST_BEFORE_MS
-        )
+        ) {
           yield* pauseTask(task.id, word(kind, words), chat === null);
+          if (chat !== null && message.id)
+            yield* runtime.hurry(threadId, message.id).pipe(Effect.ignore);
+        }
       } else if (kind === "before") addWord(store, task.id, word(kind, words));
       else {
         if (go && here(words) && task.pause !== null && task.pause.at < at)

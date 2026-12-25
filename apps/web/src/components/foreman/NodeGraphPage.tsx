@@ -3609,7 +3609,8 @@ export function NodeGraphPage() {
                     <span className={cn("truncate font-medium", status.textClass)}>
                       {resting ? "Paused" : status.label}
                     </span>
-                    {recency ? (
+                    {/* The pause button needs the room, and the state matters more. */}
+                    {recency && !work ? (
                       <>
                         <span className="shrink-0 text-slate-600">·</span>
                         <span className="shrink-0 tabular-nums text-[10.5px] text-slate-500">

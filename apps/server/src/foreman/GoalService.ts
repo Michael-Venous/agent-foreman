@@ -273,6 +273,26 @@ const makeRuntime = Effect.gen(function* () {
         });
         return String(result.run.id);
       }).pipe(Effect.mapError(asError)),
+    hurry: (threadId, messageId) =>
+      threads.getThreadRecords(ThreadId.make(threadId), ["runs"]).pipe(
+        Effect.flatMap((thread) => {
+          const queued = thread.runs.find(
+            (run) => run.status === "queued" && run.userMessageId === messageId,
+          );
+          const target = ThreadManagementService.latestActiveRun(thread);
+          return queued && target
+            ? threads.dispatch({
+                type: "queued-message.promote-to-steer",
+                commandId: CommandId.make(`goal-hurry:${messageId}`),
+                threadId: ThreadId.make(threadId),
+                queuedRunId: queued.id,
+                targetRunId: target.id,
+              })
+            : Effect.void;
+        }),
+        Effect.asVoid,
+        Effect.mapError(asError),
+      ),
     stop: (threadId, key, reason) =>
       threads
         .dispatch({

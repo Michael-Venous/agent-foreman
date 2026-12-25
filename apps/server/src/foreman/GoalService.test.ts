@@ -65,6 +65,7 @@ beforeEach(async () => {
         lastOwnerMessageAt: null,
       }),
     send: ({ text }) => Effect.sync(() => (sent.push(text), "run")),
+    hurry: () => Effect.void,
     stop: () => Effect.void,
     spawn: () => Effect.die("unused"),
     place: () => Effect.void,

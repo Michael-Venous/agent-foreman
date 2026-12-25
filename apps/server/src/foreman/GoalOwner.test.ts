@@ -27,6 +27,7 @@ let now: number;
 let sessions: Map<string, SessionState>;
 let sent: Array<{ threadId: string; text: string }>;
 let stopped: string[];
+let hurried: string[][];
 let said: Said[];
 let goals: Goals;
 
@@ -103,7 +104,7 @@ beforeEach(() => {
   now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
   sessions = new Map(["manager", "a", "b"].map((id) => [id, idle]));
-  [sent, stopped, said] = [[], [], []];
+  [sent, stopped, said, hurried] = [[], [], [], []];
   const heardIn = (threads: readonly string[], since = 0) =>
     said.filter((m) => threads.includes(m.thread!) && Date.parse(m.at) > since);
   goals = {
@@ -122,6 +123,7 @@ beforeEach(() => {
           });
           return `run-${sent.length}`;
         }),
+      hurry: (id, message) => Effect.sync(() => void hurried.push([id, message])),
       stop: (id) => Effect.sync(() => (stopped.push(id), end(id))),
       spawn: () => Effect.die("unused"),
       place: () => Effect.void,
@@ -312,6 +314,8 @@ describe("a pause in a session's chat", () => {
       pause: { by: "owner", thread: "a", words: "pause, i want to check the shots first" },
     });
     expect(stopped).toEqual([]);
+    // A message that was queued behind the turn under way goes in now.
+    expect(hurried).toEqual([["a", "m-0"]]);
     const before = told("a").length;
     // The other session on the goal goes on with its next task.
     report("b", "wrote it");
