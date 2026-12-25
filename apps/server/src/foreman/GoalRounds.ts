@@ -12,9 +12,14 @@ const HOUR_MS = 3_600_000;
 
 type Judged = Pick<GoalTask, "judge" | "progress">;
 
+/** Such as 6d635f4, whose first digit is no number to reach. */
+const COMMIT = /\b(?=\d*[a-f])[\da-f]{7,40}\b/g;
+
 /** The first number in a line such as "under 28 a day" or "1,500 ms". */
 export function numberIn(line: string | undefined): number | null {
-  const match = /-?(?:([1-9]\d{0,2}(?:,\d{3})+(?!\d)(?:\.\d+)?)|\d+(?:[.,]\d+)?)/.exec(line ?? "");
+  const match = /-?(?:([1-9]\d{0,2}(?:,\d{3})+(?!\d)(?:\.\d+)?)|\d+(?:[.,]\d+)?)/.exec(
+    (line ?? "").replace(COMMIT, ""),
+  );
   if (!match) return null;
   return Number(match[1] ? match[0].replaceAll(",", "") : match[0].replace(",", "."));
 }

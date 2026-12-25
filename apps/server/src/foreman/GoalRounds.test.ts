@@ -39,6 +39,9 @@ describe("judging", () => {
     expect(numberIn("under 28 a day")).toBe(28);
     expect(numberIn("0,75 s")).toBe(0.75);
     expect(numberIn("like the film")).toBeNull();
+    expect(numberIn("Any restart applies 6d635f4")).toBeNull();
+    expect(numberIn("At 63d5b15 or later, 4 of 5 pass")).toBe(4);
+    expect(numberIn("a 4K frame in 20s")).toBe(4);
     expect(lowerIsBetter({ measure: "step-ins", now: "56", target: "under 15" })).toBe(true);
     expect(lowerIsBetter({ measure: "score", now: "6.5", target: "9/10" })).toBe(false);
     expect(lowerIsBetter({ measure: "seconds", target: "2", lower: true })).toBe(true);
