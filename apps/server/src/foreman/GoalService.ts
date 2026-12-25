@@ -43,7 +43,14 @@ import {
   wants,
   type GoalDevice,
 } from "./GoalHardware.ts";
-import { editRequirements, noteReworded, latestProofs, proofLine, unmatched } from "./GoalProof.ts";
+import {
+  editRequirements,
+  latestProofs,
+  noteReworded,
+  proofLine,
+  requirementLines,
+  unmatched,
+} from "./GoalProof.ts";
 import {
   getGoalStoreForStateDir,
   type Goal,
@@ -570,9 +577,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       } as Parameters<GoalStore["updateGoal"]>[1]);
       touched = store.getGoal(saved.id);
       if (target && touched) noteReworded(store, target, touched);
-      const changed = [input.result, input.boundaries, input.doneWhen].some((v) => v !== undefined);
-      if (target && touched && changed && target.status !== "draft")
-        yield* engine.announce(touched);
+      const words = (g: Goal) => JSON.stringify([g.result, g.boundaries, requirementLines(g)]);
+      if (target && touched && words(target) !== words(touched)) engine.announce(touched);
       break;
     }
     case "save_task": {
@@ -675,7 +681,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         ((input.brief !== undefined && input.brief !== task.brief) ||
           (input.judge && JSON.stringify(input.judge) !== JSON.stringify(task.judge)))
       )
-        yield* engine.announcePart(target, store.getTask(saved.id)!);
+        engine.announcePart(store.getTask(saved.id)!);
       // A new time limit is a new chance to notice it.
       if (task && input.judge && input.judge.hours !== task.judge?.hours)
         store.setProgress(saved.id, { over: false });
@@ -787,7 +793,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       }
       const reply = input.text?.trim() ?? "";
       if (item.kind !== "look") {
-        yield* engine.answer(item.id, reply);
+        yield* engine.answer(item.id, reply, undefined, !owner);
         break;
       }
       // The manager may pass on words that are neither a yes nor a no.
@@ -798,6 +804,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         item.id,
         accepted === false ? `Not yet. ${reply}`.trim() : reply,
         accepted,
+        !owner,
       );
       if (owner) verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted!);
       break;

@@ -478,6 +478,139 @@ describe("goal engine", () => {
   });
 });
 
+describe("messages about changes", () => {
+  const news = (id: string) =>
+    sent.filter((m) => m.threadId === id && /changed your part|goal changed/.test(m.text));
+  const edit = (taskId: string, brief: string) => {
+    store.updateTask(taskId, { brief });
+    engine.announcePart(store.getTask(taskId)!);
+  };
+  const later = async () => {
+    now += MINUTE;
+    await tick();
+    await tick();
+  };
+
+  // t-779e4eee was edited hours before it started on 25 December, t-7ad6ac9d seconds before.
+  it("sends none for a change made before the task started, also from marks stored earlier", async () => {
+    const g = goal();
+    const first = task(g, "first", { threadId: "b" });
+    const cars = task(g, "ten videos", { threadId: "a", after: [first.id] });
+    // As the board stored them until 25 December.
+    store.setMeta(`changed-part:${cars.id}`, "0:1798175001074");
+    store.setMeta(`changed-goal:${cars.id}`, "0:1798170478669");
+    edit(cars.id, "make them on the rented box");
+    engine.announce(g);
+    await tick();
+    done("b");
+    await tick();
+    expect(sent.at(-1)!.text).toContain("make them on the rented box");
+    await later();
+    await later();
+    expect(news("a")).toEqual([]);
+  });
+
+  it("passes a real change on once, also one made while the session is prepared or started", async () => {
+    sessions.set("a", { ...idle, hasHistory: true, latestRunRequestedAt: now - MINUTE });
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    expect(status(film.id)).toBe("preparing");
+    edit(film.id, "the prepared plan");
+    end("a");
+    await tick();
+    expect(sent.at(-1)!.text).toContain("the prepared plan");
+    await later();
+    expect(news("a")).toEqual([]);
+    edit(film.id, "the third plan");
+    await later();
+    await later();
+    expect(news("a")).toHaveLength(1);
+    expect(news("a")[0]!.text).toContain("the third plan");
+
+    // A change that comes in while the start message is on its way isn't in that message.
+    const late = task(g, "late", { threadId: "b", brief: "old plan" });
+    const { send } = runtime;
+    const racing = makeGoalEngine(store, {
+      ...runtime,
+      send: (input) =>
+        Effect.tap(send(input), () =>
+          Effect.sync(() => input.key.includes(":start:") && edit(late.id, "new plan")),
+        ),
+    });
+    await Effect.runPromise(racing.tick);
+    expect(sent.at(-1)!.text).toContain("old plan");
+    await later();
+    await later();
+    expect(news("b")).toHaveLength(1);
+    expect(news("b")[0]!.text).toContain("new plan");
+  });
+
+  // Two saves at 03:45:26 and 03:45:31 on 25 December arrived together, each with the whole goal.
+  it("sends several saves in one go as one message with the latest text", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    for (const result of ["one card", "two cards"]) {
+      store.updateGoal(g.id, { result });
+      engine.announce(store.getGoal(g.id)!);
+      now += 5_000;
+      await tick();
+    }
+    edit(film.id, "split the frames");
+    await tick();
+    expect(news("a")).toEqual([]);
+    await later();
+    await later();
+    expect(news("a")).toHaveLength(1);
+    expect(news("a")[0]!.text).toContain("two cards");
+    expect(news("a")[0]!.text).toContain("split the frames");
+    expect(news("a")[0]!.text).not.toContain("one card");
+  });
+
+  // The wake at 05:05:55 on 25 December listed two reviews and a look that were settled.
+  it("leaves out of a wake what was settled before it is delivered", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    const ask = (text: string) => {
+      applyReport(store, "a", { state: "question", text, ask: "manager" }, now);
+      return store.listItems(g.id).findLast((i) => i.kind === "question")!.id;
+    };
+    const card = ask("Which card?");
+    ask("Which song?");
+    applyReport(store, "a", { state: "look", text: "Still 9" }, now);
+    const look = store.listItems(g.id).findLast((i) => i.kind === "look")!.id;
+    store.updateTask(film.id, { status: "stuck" });
+    const answer = (id: string, said: string) =>
+      Effect.runPromise(engine.answer(id, said, undefined, true));
+    await answer(card, "The 3090");
+    sessions.delete("a");
+    await answer(look, "The owner likes it");
+    now += 2 * MINUTE;
+    await tick();
+    const woken = sent.filter((m) => m.threadId === "manager");
+    expect(woken).toHaveLength(1);
+    expect(woken[0]!.text).toContain("Which song?");
+    expect(woken[0]!.text).not.toMatch(/Which card|likes it/);
+    expect(store.listWakes()).toEqual([]);
+
+    const [one, two] = ["Pack it", "Move it"].map((text) =>
+      store.addItem({ goalId: g.id, taskId: null, kind: "leftover", text }),
+    );
+    store.updateGoal(g.id, { status: "review", accepted: true });
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    await tick();
+    expect(store.listWakes()).toHaveLength(1);
+    end("manager");
+    store.closeItem(one!.id, "Dropped: done already");
+    now += 2 * MINUTE;
+    await tick();
+    expect(sent.at(-1)!.text).toContain(`${two!.id}: Move it`);
+    expect(sent.at(-1)!.text).not.toContain("Pack it");
+  });
+});
+
 describe("background work", () => {
   const background = (id: string, patch: Partial<SessionState> = {}) =>
     sessions.set(id, {
@@ -1403,7 +1536,7 @@ describe("measured rounds", () => {
     await Effect.runPromise(engine.answer(item!.id, "The owner says 9 is fine"));
     await work(30);
     expect(told("a")).toHaveLength(before);
-    expect(wakes()).toHaveLength(1);
+    expect(wakes()).toEqual([]);
     expect(log).toMatchObject([{ verdict: "ask owner", changed: "The owner says 9 is fine" }]);
   });
 
@@ -1449,18 +1582,17 @@ describe("measured rounds", () => {
     });
     const g = store.getGoal(store.getTask(id)!.goalId)!;
     store.updateTask(id, { brief: "a new brief" });
-    await Effect.runPromise(engine.announcePart(g, store.getTask(id)!));
-    await Effect.runPromise(engine.announce(g));
+    engine.announcePart(store.getTask(id)!);
+    engine.announce(g);
+    now += MINUTE;
     await tick();
     expect(told("a")).toHaveLength(before);
     sessions.set("a", { ...idle, idle: false, busy: "Working", latestRunStatus: "running" });
     await tick();
     await tick();
-    expect(
-      told("a")
-        .slice(before)
-        .map((t) => t.split(".")[0]),
-    ).toEqual([expect.stringContaining("changed your part"), "[Goals] The goal changed"]);
+    const news = told("a").slice(before);
+    expect(news).toHaveLength(1);
+    expect(news[0]).toMatch(/changed your part[^]*a new brief[^]*The goal changed/);
   });
 
   it("drops a review of an earlier round of the task", async () => {
@@ -1822,7 +1954,9 @@ describe("reviews before a start", () => {
     await tick();
     expect(status(film.id)).toBe("working");
     store.updateTask(film.id, { brief: "Cause first" });
-    await Effect.runPromise(engine.announcePart(g, store.getTask(film.id)!));
+    engine.announcePart(store.getTask(film.id)!);
+    now += MINUTE;
+    await tick();
     expect(log).toMatchObject([{ changed: "The manager changed the plan" }]);
   });
 

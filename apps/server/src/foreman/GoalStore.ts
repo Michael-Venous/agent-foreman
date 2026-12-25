@@ -249,6 +249,7 @@ export interface GoalWake {
   readonly id: number;
   readonly managerId: string;
   readonly text: string;
+  readonly about: readonly string[];
   readonly createdAt: number;
 }
 
@@ -531,6 +532,7 @@ export class GoalStore {
         this.db
           .exec(`UPDATE goal_tasks SET has_json = json_array(device), told_json = json_array(device)
           WHERE device IS NOT NULL AND status IN ('preparing', 'working')`);
+    this.addColumn("goal_wakes", "about_json", "TEXT NOT NULL DEFAULT '[]'");
     this.keepOldProof();
   }
 
@@ -901,10 +903,13 @@ export class GoalStore {
       .run(answer, itemId);
   }
 
-  addWake(managerId: string, message: string): void {
+  /** `about` names the items to settle and stuck tasks it lists. Once all are settled it is dropped. */
+  addWake(managerId: string, message: string, about: readonly string[] = []): void {
     this.db
-      .prepare("INSERT INTO goal_wakes (manager_id, text, created_at) VALUES (?, ?, ?)")
-      .run(managerId, message, Date.now());
+      .prepare(
+        "INSERT INTO goal_wakes (manager_id, text, about_json, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(managerId, message, JSON.stringify(about), Date.now());
   }
 
   listWakes(): readonly GoalWake[] {
@@ -912,6 +917,7 @@ export class GoalStore {
       id: Number(r.id),
       managerId: text(r.manager_id),
       text: text(r.text),
+      about: parse<string[]>(r.about_json, []),
       createdAt: Number(r.created_at),
     }));
   }

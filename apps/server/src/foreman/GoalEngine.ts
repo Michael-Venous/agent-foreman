@@ -131,6 +131,8 @@ export interface GoalRuntime {
 }
 
 const QUIET_MS = 60_000;
+/** The manager often saves a goal in several steps. */
+const CHANGE_QUIET_MS = 30_000;
 /** A turn that only started a waiter often continues by itself. */
 const BACKGROUND_MS = 2 * 60_000;
 const WAKE_DELAY_MS = 60_000;
@@ -156,9 +158,14 @@ export const FINISHED = new Set<GoalTask["status"]>(["done", "cancelled"]);
 export const managerOf = (store: GoalStore, goal: Pick<Goal, "managerId">) =>
   goal.managerId ?? store.getMeta("manager");
 
-export function wakeManager(store: GoalStore, goal: Goal, message: string): void {
+export function wakeManager(
+  store: GoalStore,
+  goal: Goal,
+  message: string,
+  about: readonly string[] = [],
+): void {
   const manager = managerOf(store, goal);
-  if (manager) store.addWake(manager, `${goal.title} (${goal.id}): ${message}`);
+  if (manager) store.addWake(manager, `${goal.title} (${goal.id}): ${message}`, about);
 }
 
 /** Everything a task or goal waits for: its own list and that of the goal around it. */
@@ -225,6 +232,9 @@ export function resolveContext(store: GoalStore, task: GoalTask): Exclude<GoalTa
     ? "keep"
     : "clear";
 }
+
+/** Starts a loose end in a wake, which is left out once it is settled. */
+const LISTED = "\n  - ";
 
 const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join("\n");
 
@@ -562,11 +572,8 @@ export function applyReport(
       return "The owner will decide. Carry on with your task.";
     case "question":
       if (report.ask === "manager") {
-        wakeManager(
-          store,
-          goal,
-          `“${task.title}” (${task.id}) asks ${add("question", true).id}: ${report.text}`,
-        );
+        const { id } = add("question", true);
+        wakeManager(store, goal, `“${task.title}” (${task.id}) asks ${id}: ${report.text}`, [id]);
       } else add("question");
       return "Asked. The answer arrives as a message. Do what doesn't depend on it, then end your turn.";
     case "changed":
@@ -646,7 +653,12 @@ export function applyReport(
       if (work && failures < 2) reopenTask(store, work, `A fresh check found: ${report.text}`);
       else {
         if (work) store.updateTask(work.id, { status: "stuck", wait: "Failed its check twice" });
-        wakeManager(store, goal, `failed its check twice. Latest: ${report.text}`);
+        wakeManager(
+          store,
+          goal,
+          `failed its check twice. Latest: ${report.text}`,
+          work ? [work.id] : [],
+        );
       }
       return "Recorded.";
     }
@@ -692,7 +704,7 @@ export const openTasks = (view: GoalView) => view.tasks.filter((t) => !FINISHED.
 export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   const block = (task: GoalTask, goal: Goal, reason: string) => {
     store.updateTask(task.id, { status: "stuck", wait: reason });
-    wakeManager(store, goal, `“${task.title}” (${task.id}) is stuck: ${reason}`);
+    wakeManager(store, goal, `“${task.title}” (${task.id}) is stuck: ${reason}`, [task.id]);
   };
 
   const setWait = (task: GoalTask, wait: string | null) => {
@@ -717,7 +729,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       ),
     );
 
-  const begin = Effect.fnUntraced(function* (goal: Goal, task: GoalTask, fresh: boolean) {
+  const begin = Effect.fnUntraced(function* (view: Goal, old: GoalTask, fresh: boolean) {
+    // The text has every change up to now, so only later ones are passed on after it.
+    const goal = store.getGoal(view.id) ?? view;
+    const task = store.getTask(old.id) ?? old;
+    for (const what of ["part", "goal"] as const) store.setMeta(changedKey(task.id, what), "");
     const threadId = task.threadId!;
     const full = fresh || store.lastGoalOfThread(threadId) !== goal.id || task.kind === "check";
     const run = yield* attempt(
@@ -1083,7 +1099,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       files: [],
       forManager: true,
     });
-    wakeManager(store, goal, `${message(item.id)}\n\n${said}`);
+    wakeManager(store, goal, `${message(item.id)}\n\n${said}`, [item.id]);
     return item.id;
   };
 
@@ -1196,7 +1212,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   });
 
   /** Sends an answer to the session that asked. */
-  const answer = Effect.fnUntraced(function* (itemId: string, reply: string, accepted?: boolean) {
+  const answer = Effect.fnUntraced(function* (
+    itemId: string,
+    reply: string,
+    accepted?: boolean,
+    /** The manager passes it on, so it isn't woken to hear it. */
+    fromManager = false,
+  ) {
     const item = store.getItem(itemId);
     const task = item?.taskId ? store.getTask(item.taskId) : null;
     if (!item || item.status === "closed")
@@ -1208,7 +1230,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const words = reply || (accepted || item.holdUntil !== null ? "accepted. Carry on." : "");
     const goal = store.getGoal(item.goalId);
     const tellManager = Effect.sync(() => {
-      if (goal && reply)
+      if (goal && reply && !fromManager)
         wakeManager(store, goal, `the owner on ${item.kind} “${item.text}”: ${reply}`);
     });
     if (
@@ -1242,7 +1264,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   const settle = Effect.fnUntraced(function* (view: GoalView) {
     const reopen = (item: GoalItem, why: string) => {
       store.setFix(item.id, null);
-      wakeManager(store, view, `the work for ${item.id} ${why}. Still open: ${item.text}`);
+      wakeManager(store, view, `the work for ${item.id} ${why}. Still open: ${item.text}`, [
+        item.id,
+      ]);
     };
     for (const { id, status, progress } of view.tasks) {
       if (progress.unanswered === null || (progress.due && !FINISHED.has(status))) continue;
@@ -1290,7 +1314,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   });
 
   const deliverWakes = Effect.gen(function* () {
-    const wakes = store.listWakes();
+    const settled = (id: string) =>
+      id.startsWith("t-")
+        ? store.getTask(id)?.status !== "stuck"
+        : store.getItem(id)?.status !== "open";
+    const wakes = store.listWakes().flatMap((wake) => {
+      const over = wake.about.filter(settled);
+      if (over.length === 0) return [wake];
+      if (over.length === wake.about.length) {
+        store.clearWakes([wake.id]);
+        return [];
+      }
+      const [head, ...lines] = wake.text.split(LISTED);
+      const left = lines.filter((line) => !over.some((id) => line.startsWith(`${id}:`)));
+      return [{ ...wake, text: [head, ...left].join(LISTED) }];
+    });
     for (const manager of new Set(wakes.map((w) => w.managerId))) {
       const mine = wakes.filter((w) => w.managerId === manager);
       if (runtime.now() - mine[0]!.createdAt < WAKE_DELAY_MS) continue;
@@ -1324,7 +1362,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   /** Wakes the manager the first time something is noticed, and again only after it was solved. */
   const report = (found: {
-    readonly notices: ReadonlyArray<Notice & { readonly also?: readonly string[] }>;
+    readonly notices: ReadonlyArray<
+      Notice & { readonly also?: readonly string[]; readonly about?: readonly string[] }
+    >;
     readonly clear: readonly string[];
   }) => {
     const before = store.getMeta("notices") ?? "{}";
@@ -1340,7 +1380,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     for (const notice of found.notices) {
       if (!manager || known.has(notice.key)) continue;
       for (const key of [notice.key, ...(notice.also ?? [])]) known.set(key, runtime.now());
-      store.addWake(manager, notice.text);
+      store.addWake(manager, notice.text, notice.about);
     }
     const after = JSON.stringify(Object.fromEntries(known));
     if (after !== before) store.setMeta("notices", after);
@@ -1793,38 +1833,47 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   });
 
+  /** Notes a change to what a task was told. Several in one go are sent as one, in their last form. */
+  const noteChange = (task: GoalTask, what: "part" | "goal") => {
+    if (!FINISHED.has(task.status))
+      store.setMeta(changedKey(task.id, what), `${task.round}:${runtime.now()}`);
+  };
+
   /** Passes on changes to work under way, once its session can be reached. */
-  const tellChanges = Effect.fnUntraced(function* (goal: Goal, taskId: string) {
+  const tellChanges = Effect.fnUntraced(function* (taskId: string) {
+    const changes = (["part", "goal"] as const).flatMap((what) => {
+      const mark = store.getMeta(changedKey(taskId, what));
+      return mark ? [{ what, mark, at: Number(mark.split(":")[1]) }] : [];
+    });
     const task = store.getTask(taskId)!;
-    if (task.status !== "working" || task.threadId === null) return;
-    for (const what of ["part", "goal"] as const) {
+    if (changes.length === 0 || task.status !== "working" || task.threadId === null) return;
+    if (changes.some(({ at }) => runtime.now() - at < CHANGE_QUIET_MS)) return;
+    if (!reachable(yield* runtime.session(task.threadId))) return;
+    const goal = store.getGoal(task.goalId)!;
+    const now = store.getTask(taskId)!;
+    const parts = changes.map(({ what }) =>
+      what === "part"
+        ? `The manager changed your part of “${goal.title}”. It now reads:\n\n${changedPart(now)}`
+        : `The goal changed. It now reads:\n\n${goalText(goal).join("\n\n")}`,
+    );
+    const told = yield* runtime
+      .send({
+        threadId: task.threadId,
+        key: `goal-change:${taskId}:${changes.map((c) => `${c.what}:${c.mark}`).join(":")}`,
+        text: `[Goals] ${parts.join("\n\n")}\n\nAdjust and carry on.`,
+        mode: "auto",
+        from: managerOf(store, goal),
+      })
+      .pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+    if (!told) return;
+    for (const { what, mark } of changes) {
       const key = changedKey(taskId, what);
-      const change = store.getMeta(key);
-      if (!change) continue;
-      // It started over since, with the new text.
-      const outdated = !change.startsWith(`${task.round}:`);
-      if (!outdated && !reachable(yield* runtime.session(task.threadId))) return;
-      const told =
-        outdated ||
-        (yield* runtime
-          .send({
-            threadId: task.threadId,
-            key: `goal-${what}:${taskId}:${change}`,
-            text: `[Goals] ${
-              what === "part"
-                ? `The manager changed your part of “${goal.title}”. It now reads:\n\n${changedPart(task)}`
-                : `The goal changed. It now reads:\n\n${goalText(goal).join("\n\n")}`
-            }\n\nAdjust and carry on.`,
-            mode: "auto",
-            from: what === "part" ? managerOf(store, goal) : null,
-          })
-          .pipe(
-            Effect.as(true),
-            Effect.catch(() => Effect.succeed(false)),
-          ));
-      if (!told) continue;
-      store.setMeta(key, "");
-      const itemId = what === "part" && !outdated ? task.progress.start?.itemId : null;
+      // One made during the sending is still to be told.
+      if (store.getMeta(key) === mark) store.setMeta(key, "");
+      const itemId = what === "part" ? now.progress.start?.itemId : null;
       const item = itemId ? store.getItem(itemId) : null;
       if (item?.status === "open") yield* settleReview(item, "The manager changed the plan");
     }
@@ -1863,9 +1912,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         {
           key: `loose:${view.id}:${open.map((i) => i.id).join()}`,
           also: open.map((i) => `loose:${view.id}:${i.id}`),
-          text: `${view.title} (${view.id}) passed, but these loose ends keep it open. Give each to a task (save_task with its itemId, or answer with itemId and the taskId that has it), or drop it with the reason (answer with itemId and text):\n${open
-            .map((i) => `  - ${i.id}: ${i.text}`)
-            .join("\n")}`,
+          about: open.map((i) => i.id),
+          text: `${view.title} (${view.id}) passed, but these loose ends keep it open. Give each to a task (save_task with its itemId, or answer with itemId and the taskId that has it), or drop it with the reason (answer with itemId and text):${open
+            .map((i) => `${LISTED}${i.id}: ${i.text}`)
+            .join("")}`,
         },
       ];
     });
@@ -1985,7 +2035,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       for (const task of view.tasks)
         if (STARTED.has(task.status)) {
           yield* follow(view, task);
-          yield* tellChanges(view, task.id);
+          yield* tellChanges(task.id);
           yield* watch(view, task.id);
         }
     }
@@ -2000,18 +2050,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     tick,
     answer,
     finish,
-    /** Tells a session at work that the manager changed its part. */
-    announcePart: (goal: Goal, task: GoalTask) => {
-      store.setMeta(changedKey(task.id, "part"), `${task.round}:${task.updatedAt}`);
-      return tellChanges(goal, task.id);
+    /** Its session is told that the manager changed its part, if it knows the old one. */
+    announcePart: (task: GoalTask) => noteChange(task, "part"),
+    /** The same for the goal's text, for all its sessions. */
+    announce: (goal: Goal) => {
+      for (const task of store.listTasks(goal.id)) noteChange(task, "goal");
     },
-    /** Tells sessions already at work that the goal changed. Later tasks read it when they start. */
-    announce: Effect.fnUntraced(function* (goal: Goal) {
-      for (const task of store.listTasks(goal.id)) {
-        store.setMeta(changedKey(task.id, "goal"), `${task.round}:${goal.updatedAt}`);
-        yield* tellChanges(goal, task.id);
-      }
-    }),
   };
 };
 export type GoalEngine = ReturnType<typeof makeGoalEngine>;

@@ -30,6 +30,7 @@ let store: GoalStore;
 let goals: Goals;
 let kicks = 0;
 let sent: string[] = [];
+let ahead = 0;
 
 const act = (input: GoalActionInput, actor: GoalActor = owner) =>
   Effect.runPromise(goalAction(goals, input, actor));
@@ -43,11 +44,12 @@ const verdicts = () => {
 
 beforeEach(async () => {
   sent = [];
+  ahead = 0;
   dir = mkdtempSync(join(tmpdir(), "goal-service-"));
   store = new GoalStore(join(dir, "goals.sqlite"));
   store.setMeta("manager", "manager");
   const engine = makeGoalEngine(store, {
-    now: () => Date.now(),
+    now: () => Date.now() + ahead,
     bootedAt: 0,
     session: () =>
       Effect.succeed({
@@ -449,8 +451,14 @@ describe("goal actions", () => {
     expect(sent).toEqual([]);
     store.updateTask(taskId, { status: "working", startedAt: 1 });
     store.setProgress(taskId, { over: true });
+    await act({ action: "approve", goalId });
+    const later = () => Effect.runPromise(((ahead += 60_000), goals.engine.tick));
     await act({ action: "save_task", taskId, brief: "Do it well" });
+    await later();
     await act({ action: "save_task", taskId, brief: "Do it well" });
+    // The same words again are no change.
+    await act({ action: "save_goal", goalId, result: "Live", doneWhen: ["a", "b"] });
+    await later();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("Do it well");
     await act({
@@ -458,6 +466,7 @@ describe("goal actions", () => {
       taskId,
       judge: { measure: "seconds", target: "5", now: "40", hours: 2 },
     });
+    await later();
     expect(sent[1]).toContain("target: 5");
     expect(store.getTask(taskId)!.progress.over).toBe(false);
     applyReport(store, "worker", { state: "round", text: "first", value: 12 });
