@@ -40,7 +40,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
-import { heldReminder } from "../foreman/GoalAgreed.ts";
+import { boardReminder } from "../foreman/GoalOwner.ts";
 import { getPrimaryGoals, goalsReminder } from "../foreman/GoalService.ts";
 import { getPrimaryNodeGraphStore } from "../foreman/NodeGraphStore.ts";
 import { buildNodeGraphTeamRoster } from "../foreman/NodeGraphTeamContext.ts";
@@ -2758,7 +2758,7 @@ export const layer: Layer.Layer<
           const held =
             compact || slashCommand || bare
               ? ""
-              : heldReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id));
+              : boardReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id));
           const context = [delivery.context, sideChatContext, restartNote, teamRosterContext, held]
             .filter((part) => part !== "")
             .join("\n\n");
@@ -2986,7 +2986,7 @@ export const layer: Layer.Layer<
       );
       const managesGoals =
         goalsReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) !== "" ||
-        heldReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) !== "";
+        boardReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) !== "";
       const deliverySession = carriesPendingContext || managesGoals
         ? makeDeliverySession(session, startWithHandoffs)
         : session;

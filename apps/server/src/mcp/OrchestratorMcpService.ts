@@ -138,6 +138,7 @@ import {
   threadLinkFor,
 } from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
+import { getPrimaryGoals, passOwnerWords } from "../foreman/GoalService.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import {
   interactionModeRank,
@@ -4048,6 +4049,14 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      const passed = parent
+        ? yield* passOwnerWords(
+            getPrimaryGoals(),
+            String(parent.thread.id),
+            String(input.threadId),
+            input.message,
+          )
+        : null;
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
@@ -4063,7 +4072,7 @@ const make = Effect.gen(function* () {
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
-          text: input.message,
+          text: passed?.text ?? input.message,
           attachments: [],
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
@@ -4084,6 +4093,7 @@ const make = Effect.gen(function* () {
                   ),
           ),
         );
+      yield* passed?.after ?? Effect.void;
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),

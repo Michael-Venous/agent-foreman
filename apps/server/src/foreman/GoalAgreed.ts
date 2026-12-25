@@ -13,7 +13,7 @@ import type { AgreedFile, Goal, GoalItem, GoalStore, GoalTask } from "./GoalStor
 // Finding the owner's words ---------------------------------------------------------------------
 
 /** Lower case, one space, and no punctuation outside numbers, so that a copied quote still fits. */
-const plain = (value: string) =>
+export const plain = (value: string) =>
   value
     .toLowerCase()
     .replace(/[^\p{L}\p{N}$€£%.,:]+/gu, " ")
@@ -21,19 +21,19 @@ const plain = (value: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-const sentences = (value: string) =>
+export const sentences = (value: string) =>
   value
     .split(/(?<=[.!?]["”’)]*)\s+|\n+/)
     .map((line) => line.trim())
     .filter(Boolean);
 
 /** "What are they working on?" decides nothing, also without its question mark. "Can you…" asks for it. */
-const ASKS =
+export const ASKS =
   /^(?!\W*(can|could|would|will) you\b)(.*\?["”’)]*$|(what|how|why|who|which|when|where|is|are|was|were|does|did|has|(do|have|can|could|will|would|should) (i|we|you|they))\b)/i;
 /** "Use your full judgment" is about how to work, not about what was agreed. */
 const TRUSTS =
   /\b(judge?ments?|ownership|permission|autonom\w*|up to you|your call|(you|u) (think|decide)|until (all|every)\w*)\b/i;
-const NO =
+export const NO =
   /\b(no(?! (problem|worries|issue))|nope|not|never|\w+n['’]?t|wrong|missing|bad|worse|needs?|has to|have to|must|should|original(ly|s)?|agreed|planned|stick|back to|instead of)\b/i;
 const YES =
   /\b(yes|yeah|yep|sure|ok|okay|fine|good|great|perfect|love|like|approved?|go (ahead|for it)|do (it|that|this)|use|make|change|replace|swap|drop|leave|let['’]?s|want|instead|works|pick|choose|figure out)\b/i;
@@ -68,21 +68,21 @@ const COMMON = new Set(
 const stem = (word: string) =>
   word.length > 3 ? word.replace(/ies$/, "y").replace(/(?<!s)s$/, "") : word;
 
-const numbersIn = (value: string) =>
+export const numbersIn = (value: string) =>
   new Set([
     ...[...value.matchAll(NUMBER)].map((m) => String(Number(m[1]))),
     ...plain(value)
       .split(" ")
       .flatMap((w) => (NUMBERS.indexOf(w) > 1 ? [String(NUMBERS.indexOf(w))] : [])),
   ]);
-const wordsIn = (value: string) =>
+export const wordsIn = (value: string) =>
   new Set(
     plain(value.replace(/['’]/g, ""))
       .split(" ")
       .map(stem)
       .filter((w) => /^\p{L}{2,}/u.test(w) && !COMMON.has(w) && !NUMBERS.includes(w)),
   );
-const shared = (a: ReadonlySet<string>, b: ReadonlySet<string>) => [...a].filter((w) => b.has(w));
+export const shared = (a: ReadonlySet<string>, b: ReadonlySet<string>) => [...a].filter((w) => b.has(w));
 
 /** Whether these words are about that part: its number, or most of what it is called. */
 export function names(part: string, words: string): boolean {
@@ -386,7 +386,7 @@ export function heldReminder(store: GoalStore | null, threadId: string): string 
 // Agreed text in files --------------------------------------------------------------------------
 
 const LONGEST = 300_000;
-const cut = (value: string, length: number) =>
+export const cut = (value: string, length: number) =>
   value.length > length ? `${value.slice(0, length).trimEnd()}…` : value;
 
 const HEADING = /^(#{1,6})\s+(.*)$/;

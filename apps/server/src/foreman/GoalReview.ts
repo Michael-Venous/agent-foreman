@@ -75,7 +75,7 @@ const WHY: Record<Reason, string> = {
   unknown: `It hasn't started, and nobody said how long it takes. If it is clearly under ${LONG_HOURS} hours of work, answer "go" at once without looking further.`,
 };
 
-const stamp = (at: number) =>
+export const stamp = (at: number) =>
   `${new Date(at).toLocaleDateString("sv-SE")} ${new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
 
 /** What the board knows about a task that hasn't started. */
@@ -93,6 +93,10 @@ export const stallSheet = (rounds: string, told: string, now: number) =>
   ].join("\n\n");
 
 export interface Said {
+  /** The message and the chat it is in, with a link to that chat. */
+  readonly id?: string;
+  readonly thread?: string;
+  readonly link?: string;
   readonly at: string;
   readonly where: string;
   readonly text: string;
@@ -105,26 +109,31 @@ export function ownerWords(
   stateDir: string,
   threads: readonly string[],
   count = 25,
+  since = 0,
 ): readonly Said[] {
   const db = new DatabaseSync(join(stateDir, "statev2.sqlite"), { readOnly: true });
   try {
     const rows = threads.flatMap((id) =>
       db
         .prepare(
-          `SELECT m.created_at AS at, json_extract(t.payload_json,'$.title') AS place,
+          `SELECT m.message_id AS id, m.created_at AS at, json_extract(t.payload_json,'$.title') AS place,
             json_extract(m.payload_json,'$.text') AS body
           FROM orchestration_v2_projection_messages m
           JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
           WHERE m.thread_id = ? AND m.role = 'user'
             AND json_extract(m.payload_json,'$.createdBy') = 'user'
             AND json_extract(m.payload_json,'$.senderThreadId') IS NULL
-            AND body NOT LIKE '[%' AND body NOT LIKE 'Background command%' AND trim(body) != ''
+            AND m.created_at > ? AND body NOT LIKE '[%' AND body NOT LIKE 'Background command%' AND trim(body) != ''
           ORDER BY m.created_at DESC LIMIT ?`,
         )
-        .all(id, count),
+        .all(id, new Date(since).toISOString(), count)
+        .map((r) => ({ ...r, thread: id })),
     );
     return rows
-      .map((r) => ({ at: String(r.at), where: String(r.place), text: String(r.body) }))
+      .map((r: Record<string, unknown>) => ({
+        ...{ id: String(r.id), thread: String(r.thread) },
+        ...{ at: String(r.at), where: String(r.place), text: String(r.body) },
+      }))
       .toSorted((a, b) => a.at.localeCompare(b.at))
       .slice(-count);
   } finally {

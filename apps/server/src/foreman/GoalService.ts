@@ -11,6 +11,7 @@ import {
   backgroundWorkHoldsCompletion,
   monitorHoldsWakeCompletion,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { ServerConfig } from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -27,6 +29,7 @@ import {
   STARTED,
   approveGoal,
   expectPause,
+  lastAccepted,
   lastWorkTask,
   openGates,
   looseEnds,
@@ -60,6 +63,7 @@ import {
   type GoalStore,
   type GoalTask,
   type GoalView,
+  type OwnerWord,
 } from "./GoalStore.ts";
 import {
   agree,
@@ -68,12 +72,12 @@ import {
   coversEdit,
   coversSection,
   fileEdits,
-  keepAccepted,
   keepFiles,
   openHolds,
   partsText,
   quotedFrom,
 } from "./GoalAgreed.ts";
+import { ownerMark, ownerQuotes, wordText } from "./GoalOwner.ts";
 import {
   folderFor,
   logChanged,
@@ -83,6 +87,7 @@ import {
   reviewLog,
   reviewText,
   runReview,
+  stamp,
   type Said,
 } from "./GoalReview.ts";
 import { judgeLine, standing } from "./GoalRounds.ts";
@@ -188,8 +193,20 @@ export function freeSpot(graph: T3NodeGraphStore, under: string): { x: number; y
   return null;
 }
 
+/** The owner's messages, each with a link to its chat. */
+const makeSaid = Effect.gen(function* () {
+  const { stateDir } = yield* ServerConfig;
+  const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
+  return (chats: readonly string[], since = 0): readonly Said[] =>
+    ownerWords(stateDir, chats, 200, since).map((m) => ({
+      ...m,
+      link: formatThreadLink({ environmentId, threadId: ThreadId.make(m.thread!) }, m.where),
+    }));
+});
+
 const makeRuntime = Effect.gen(function* () {
   const config = yield* ServerConfig;
+  const said = yield* makeSaid;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const graph = getNodeGraphStoreForStateDir(config.stateDir);
   const store = getGoalStoreForStateDir(config.stateDir);
@@ -211,6 +228,7 @@ const makeRuntime = Effect.gen(function* () {
 
   const runtime: GoalRuntime = {
     now: () => Date.now(),
+    said,
     bootedAt: Date.now(),
     session: (threadId) =>
       shellOf(threadId).pipe(
@@ -341,7 +359,7 @@ export interface Goals {
   readonly together: <A, E>(changes: Effect.Effect<A, E>) => Effect.Effect<A, E>;
   readonly sessionNames: Effect.Effect<ReadonlyMap<string, string>>;
   /** What the owner wrote in these chats, oldest first. */
-  readonly said: (threads: readonly string[]) => readonly Said[];
+  readonly said: (threads: readonly string[], since?: number) => readonly Said[];
   /** Finds a session by ID or title, so agents can name one the way the owner does. */
   readonly findSession: (reference: string) => Effect.Effect<string, Error>;
   /** Deletes the finished sessions on a list the owner approved, and repeats daily from then on. */
@@ -595,6 +613,13 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           `The owner still decides ${holds.map((i) => `${i.id}: ${partsText(i)}`).join("; ")}. Answer those first with their exact words.`,
         );
   };
+  /** Quotes in the manager's text that code finds in the owner's messages, or doesn't. */
+  const quotes = (goalId: string) =>
+    Effect.map(said(goalId), (all) => ownerQuotes(all, input.text ?? "", Date.now()));
+  const unknown = (missed: readonly string[]) =>
+    !owner && missed.length > 0 && /\bowner\b/i.test(input.text ?? "")
+      ? `Code finds no message where the owner said ${missed.map((q) => `“${cut(q, 80)}”`).join(", ")}, so the session gets it as your words.`
+      : null;
   let touched = target;
   let taskId = task?.id ?? null;
   let note: string | null = null;
@@ -835,6 +860,45 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     }
     case "pause":
     case "resume": {
+      if (task) {
+        const pause = input.action === "pause";
+        if (FINISHED.has(task.status) || task.status === "gate")
+          return yield* refuse("It has finished already.");
+        if (pause === (task.pause !== null))
+          return yield* refuse(pause ? "It is already paused." : "It isn't paused.");
+        const words = input.text?.trim() ?? "";
+        const quoted = owner ? null : yield* quotes(task.goalId);
+        const last = quoted?.found.toSorted(
+          (a, b) => Date.parse(a.message.at) - Date.parse(b.message.at),
+        ).at(-1);
+        const at = last ? Date.parse(last.message.at) : 0;
+        if (!owner && !pause && task.pause!.by === "owner" && at <= task.pause!.at)
+          return yield* refuse(
+            `The owner paused it: ${wordText(task.pause!)}. Only newer words of theirs lift that. Quote them in text.`,
+          );
+        const word: OwnerWord = last
+          ? {
+              ...{ kind: pause ? "pause" : "go", words: last.quotes.join(" "), at, by: "owner" },
+              ...{ thread: last.message.thread ?? null, link: last.message.link ?? null },
+            }
+          : {
+              kind: pause ? "pause" : "go",
+              words: words || (pause ? "Paused on the board" : "Continued on the board"),
+              ...{ at: Date.now(), by: owner ? "owner" : "manager", thread: null, link: null },
+            };
+        yield* goals.together(
+          pause
+            ? engine.pauseTask(
+                task.id,
+                word,
+                input.letFinish !== true,
+                owner ? null : actor.threadId,
+              )
+            : Effect.sync(() => engine.continueTask(task.id, word, false)),
+        );
+        note = quoted && unknown(quoted.missed);
+        break;
+      }
       if (!target) return yield* refuse("Choose a goal.");
       const pause = input.action === "pause";
       if (pause ? !["active", "draft"].includes(target.status) : target.status !== "paused")
@@ -867,18 +931,10 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
       yield* undecided(task.goalId, task.id);
       // With the last work approved, so is the goal.
-      const others = store
-        .listTasks(target!.id)
-        .filter((t) => t.kind === "work" && t.id !== task.id && t.status !== "cancelled");
-      const left = others.some(
-        // The check, if there is one, still has to see work that the owner didn't.
-        (t) => t.status !== "done" || (target!.check && !t.ownerGate),
+      if (lastAccepted(store, target!, task)) yield* undecided(target!.id);
+      yield* goals.together(
+        engine.accept(task, input.text?.trim() ?? "", owner ? "owner" : "manager"),
       );
-      if (!left) yield* undecided(target!.id);
-      verdict("task", task.id, true);
-      if (owner) yield* attempt(() => keepAccepted(store, task, "Accepted on the board"));
-      store.updateTask(task.id, { status: "done", wait: null });
-      if (!left) yield* goals.together(engine.approve(target!));
       break;
     }
     case "finish": {
@@ -901,7 +957,16 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (again.status === "gate") verdict("task", again.id, false);
       else if (target.status === "review" || target.status === "done")
         verdict("goal", target.id, false);
-      reopenTask(store, again, note);
+      const quoted = owner ? null : yield* quotes(target.id);
+      reopenTask(
+        store,
+        again,
+        [
+          owner ? `The owner, on the board at ${stamp(Date.now())}: ${note}` : note,
+          ...ownerMark(quoted?.found ?? []),
+        ].join("\n\n"),
+      );
+      if (owner) store.updateTask(again.id, { pause: null });
       store.updateGoal(target.id, {
         status: "active",
         checkFailures: 0,
@@ -942,11 +1007,17 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
           return yield* refuse(
             `Only the owner decides this, on the board or in chat. Code finds no message of theirs since ${item.id} was asked that you quote and that decides ${partsText(item)}.`,
           );
-        yield* engine.answer(item.id, decision.words, undefined, true, decision.parts);
+        yield* engine.answer(item.id, decision.words, undefined, "manager", decision.parts);
         break;
       }
+      const by = owner ? "owner" : "manager";
+      const quoted = owner ? null : yield* quotes(item.goalId);
       if (item.kind !== "look") {
-        yield* engine.answer(item.id, reply, undefined, !owner);
+        yield* engine.answer(item.id, reply, undefined, by);
+        // The owner's words also lift the pause or the step that they are about.
+        const asker = item.taskId ? store.getTask(item.taskId)?.threadId : null;
+        if (asker && quoted?.found.length) yield* engine.passedOn(asker, quoted.found);
+        note ??= quoted && unknown(quoted.missed);
         break;
       }
       // The manager may pass on words that are neither a yes nor a no.
@@ -957,8 +1028,9 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         item.id,
         accepted === false ? `Not yet. ${reply}`.trim() : reply,
         accepted,
-        !owner,
+        by,
       );
+      note ??= quoted && unknown(quoted.missed);
       if (owner) verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted!);
       break;
     }
@@ -1063,8 +1135,9 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
     ...(task.model ? [`${task.model.instanceId}/${task.model.model}`] : []),
     ...(task.after.length > 0 ? [`after ${task.after.join(", ")}`] : []),
   ];
-  const wait =
-    task.held !== null && !STARTED.has(task.status) ? `On hold: ${task.held}` : task.wait;
+  const wait = task.pause
+    ? `Paused: ${wordText(task.pause)}`
+    : task.held !== null && !STARTED.has(task.status) ? `On hold: ${task.held}` : task.wait;
   return `${task.id} [${task.status}] ${task.title} @ ${session}${facts.map((f) => ` · ${f}`).join("")}${
     wait ? ` — ${wait}` : ""
   }`;
@@ -1115,6 +1188,14 @@ export function describeGoals(
             ...(full && t.brief && !FINISHED.has(t.status)
               ? [`    Brief: ${t.brief.replaceAll("\n", "\n    ")}`]
               : []),
+            ...(FINISHED.has(t.status)
+              ? []
+              : t.words
+                  .filter((w) => w.kind === "before" || (full && w.kind === "decision"))
+                  .map(
+                    (w) =>
+                      `    ${w.kind === "before" ? "Waits for the owner first" : "The owner"}: ${wordText(w)}`,
+                  )),
             ...(full && t.judge ? [`    Judged on: ${judgeLine(t.judge)}`] : []),
             ...(full && t.progress.verdict ? [`    Reviewer: ${t.progress.verdict}`] : []),
             ...(full && t.note ? [`    Change requested: ${t.note}`] : []),
@@ -1122,7 +1203,8 @@ export function describeGoals(
         ...view.items
           .filter((i) => i.status === "open" && i.kind !== "extra")
           .map(
-            (i) => `  ${i.id} ${i.kind === "leftover" ? "loose end" : i.kind}: ${cut(i.text, 400)}`,
+            (i) =>
+              `  ${i.id} ${i.kind === "leftover" ? `loose end${i.fixId ? ` (with ${i.fixId})` : ""}` : i.kind}: ${cut(i.text, 400)}`,
           ),
       ];
       return lines.join("\n");
@@ -1152,6 +1234,25 @@ export function describeChange(store: GoalStore, change: Change, names: Names = 
     change.note ? `\n  ${change.note}` : ""
   }`;
 }
+
+/** Marks the owner's own words in what one session sends another, and lets the board take them over. */
+export const passOwnerWords = Effect.fn("foreman.passOwnerWords")(function* (
+  goals: Goals | null,
+  from: string,
+  to: string,
+  message: string,
+) {
+  if (!goals || !/["“]/.test(message)) return { text: message, after: Effect.void };
+  const said = yield* Effect.try({ try: () => goals.said([from]), catch: () => null }).pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const { found } = ownerQuotes(said, message, Date.now());
+  return {
+    text: [message, ...ownerMark(found)].join("\n\n"),
+    after:
+      found.length > 0 ? goals.together(goals.engine.passedOn(to, found)) : Effect.void,
+  };
+});
 
 /** One line for the manager's turns; the board itself is read only when needed. */
 export function goalsReminder(store: GoalStore | null, threadId: string): string {
@@ -1225,7 +1326,7 @@ export const layer = Layer.effect(
         Effect.map((listed) => new Map(listed.map((t) => [String(t.id), t.title]))),
         Effect.catch(() => Effect.succeed(new Map<string, string>())),
       ),
-      said: (chats) => ownerWords(config.stateDir, chats, 200),
+      said: yield* makeSaid,
       findSession: (reference) =>
         threads.listProjectThreads({ includeSubagents: false }).pipe(
           Effect.mapError((cause) => new Error(String(cause))),

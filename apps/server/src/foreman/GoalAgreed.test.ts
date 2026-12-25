@@ -51,6 +51,7 @@ let goalId: string;
 
 const runtime: GoalRuntime = {
   now: () => now,
+  said: (_, since = 0) => said.filter((m) => Date.parse(m.at) > since),
   get bootedAt() {
     return bootedAt;
   },

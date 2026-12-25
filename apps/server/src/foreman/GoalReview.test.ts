@@ -132,7 +132,7 @@ it("says why the reviewer failed instead of repeating its command", async () => 
 
 it("reads the owner's own words and starts in the project the task names", () => {
   const db = new DatabaseSync(join(dir, "statev2.sqlite"));
-  db.exec(`CREATE TABLE orchestration_v2_projection_messages (thread_id, role, created_at, payload_json);
+  db.exec(`CREATE TABLE orchestration_v2_projection_messages (message_id, thread_id, role, created_at, payload_json);
     CREATE TABLE orchestration_v2_projection_threads (thread_id, project_id, payload_json);
     CREATE TABLE projection_projects (project_id, workspace_root);`);
   const code = join(dir, "Documents/code");
@@ -146,14 +146,17 @@ it("reads the owner's own words and starts in the project the task names", () =>
   thread.run("w", "water", '{"title":"sea"}');
   const say = (id: string, at: string, text: string, more: object = {}) =>
     db
-      .prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, 'user', ?, ?)")
-      .run(id, at, JSON.stringify({ text, createdBy: "user", ...more }));
+      .prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?)")
+      .run(at, id, at, JSON.stringify({ text, createdBy: "user", ...more }));
   say("a", "2026-12-24T10:00:00Z", "make it blue");
   say("a", "2026-12-24T11:00:00Z", "[Goals] carry on", { createdBy: "agent" });
   say("a", "2026-12-24T12:00:00Z", "from a session", { senderThreadId: "b" });
   say("m", "2026-12-24T09:00:00Z", "elsewhere");
   db.close();
   expect(ownerWords(dir, ["a"]).map((s) => [s.where, s.text])).toEqual([["film", "make it blue"]]);
+  expect(ownerWords(dir, ["a", "m"], 9, Date.parse("2026-12-24T09:30:00Z"))).toMatchObject([
+    { id: "2026-12-24T10:00:00Z", thread: "a", text: "make it blue" },
+  ]);
   expect(folderFor(dir, "w", "about fumaris", dir)).toBe(join(code, "aquaris"));
   expect(folderFor(dir, "a", "fumaris and Aquaris and Fumaris", dir)).toBe(join(code, "fumaris"));
   expect(folderFor(dir, "a", "nothing named", dir)).toBe(join(dir, "Assistant"));

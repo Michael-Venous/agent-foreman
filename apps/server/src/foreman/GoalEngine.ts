@@ -33,6 +33,7 @@ import {
   editedFiles,
   editedText,
   heldText,
+  keepAccepted,
   openHolds,
   partsAnswered,
   partsText,
@@ -53,6 +54,7 @@ import {
 import {
   planSheet,
   stallSheet,
+  stamp,
   verdictOf,
   withoutVerdict,
   type Reason,
@@ -60,6 +62,26 @@ import {
   type ReviewRow,
   type Said,
 } from "./GoalReview.ts";
+import {
+  APPROVED_ON_BOARD,
+  addWord,
+  approves,
+  canAnswer,
+  isNamed,
+  leftTo,
+  liftSteps,
+  namedTask,
+  ownerMark,
+  ownerQuotes,
+  refuses,
+  sameThing,
+  saysMore,
+  settles,
+  wordText,
+  wordsLines,
+  type Quoted,
+} from "./GoalOwner.ts";
+import { hear } from "./GoalWords.ts";
 import {
   bestOf,
   halfway,
@@ -78,6 +100,7 @@ import type {
   GoalTask,
   GoalTaskContext,
   GoalView,
+  OwnerWord,
 } from "./GoalStore.ts";
 
 /**
@@ -111,6 +134,8 @@ const reachable = (session: SessionState) =>
 
 export interface GoalRuntime {
   readonly now: () => number;
+  /** What the owner wrote in these chats after `since`, oldest first. */
+  readonly said: (threads: readonly string[], since?: number) => readonly Said[];
   /** When the server started, to tell turns its restart stopped from ones the owner stopped. */
   readonly bootedAt: number;
   readonly session: (threadId: string) => Effect.Effect<SessionState>;
@@ -158,6 +183,10 @@ const PAUSED = "Paused";
 /** A turn that only started a waiter often continues by itself. */
 const BACKGROUND_MS = 2 * 60_000;
 const WAKE_DELAY_MS = 60_000;
+/** The owner may still be reading or typing, so nothing nudges a session they talk with. */
+const TALK_MS = 10 * 60_000;
+/** A task often starts right after the words in its chat that it is about. */
+const JUST_BEFORE_MS = 10 * 60_000;
 const RESTART_MS = 3 * 60_000;
 const FRESH_MANAGER_MS = 6 * 3_600_000;
 const NOTICE_KEPT_MS = 7 * 86_400_000;
@@ -289,9 +318,13 @@ const judged = (task: GoalTask, judge: GoalJudge) => {
   return `Judged on: ${judgeLine(judge)}.${stands ? ` So far: ${stands}.` : ""} Report each measured round with goal_report "round" and its proof, and the final number with "done".`;
 };
 
-const changedPart = (task: GoalTask) =>
+const changedPart = (store: GoalStore, task: GoalTask) =>
   [
     ...(task.brief ? [`Your part: ${task.brief}`] : []),
+    ...wordsLines(task),
+    ...(leftTo(store, task.id).length > 0
+      ? [`Left for this task by earlier work:\n${list(leftTo(store, task.id).map((i) => i.text))}`]
+      : []),
     ...(task.judge ? [judged(task, task.judge)] : []),
   ].join("\n\n");
 
@@ -347,7 +380,7 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
         ? [`The goal is done when:\n${requirementLines(goal).join("\n")}`]
         : []),
     ...agreedText(store, goal.id),
-    ...(changedPart(task) ? [changedPart(task)] : []),
+    ...(changedPart(store, task) ? [changedPart(store, task)] : []),
     ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
     ...(full && others.length > 0
       ? [`Other sessions handle, so leave it to them:\n${list(others.map((t) => t.title))}`]
@@ -403,6 +436,14 @@ export interface GoalReport {
   readonly version?: number | undefined;
   readonly deviations?: ReadonlyArray<{ readonly part: string; readonly text: string }> | undefined;
 }
+
+/** Whether the owner's OK on this task is the last one its goal needs. */
+export const lastAccepted = (store: GoalStore, goal: Goal, task: GoalTask) =>
+  store
+    .listTasks(goal.id)
+    .filter((t) => t.kind === "work" && t.id !== task.id && t.status !== "cancelled")
+    // The check, if there is one, still has to see work that the owner didn't.
+    .every((t) => t.status === "done" && (!goal.check || t.ownerGate));
 
 export const lastWorkTask = (store: GoalStore, goalId: string) =>
   store
@@ -467,12 +508,15 @@ const pausedKey = (taskId: string) => `paused:${taskId}`;
 const restKey = (taskId: string) => `rest:${taskId}`;
 /** Answers that came in meanwhile. */
 const newsKey = (taskId: string) => `news:${taskId}`;
+const HEARS_SINCE = "hears-since";
 /** When the owner last wrote in a session's chat while a question of it was open. */
 const spokeKey = (taskId: string) => `spoke:${taskId}`;
 
 /** The board sends this task's session nothing now. The owner can still chat with it. */
 export const atRest = (store: GoalStore, task: GoalTask) =>
-  store.getGoal(task.goalId)?.status === "paused" || toResume(store, task);
+  store.getGoal(task.goalId)?.status === "paused" ||
+  task.pause !== null ||
+  toResume(store, task);
 
 /** Its session still has to hear that the goal goes on. */
 const toResume = (store: GoalStore, { id, status, round }: GoalTask) =>
@@ -498,6 +542,29 @@ const openQuestions = (store: GoalStore, task: GoalTask) =>
   store
     .listItems(task.goalId)
     .filter((i) => i.taskId === task.id && i.kind === "question" && i.status === "open");
+
+/** A pause or an open step outlives the task it was said in: its session's next task has it then. */
+function passOn(store: GoalStore, task: GoalTask): void {
+  const steps = task.words.filter((w) => w.kind === "before");
+  if (task.threadId === null || (task.pause === null && steps.length === 0)) return;
+  const next = store
+    .tasksOfThread(task.threadId)
+    .find((t) => t.id !== task.id && t.status === "waiting" && t.kind === "work");
+  if (next)
+    store.updateTask(next.id, { pause: next.pause ?? task.pause, words: [...steps, ...next.words] });
+  store.updateTask(task.id, { pause: null, words: task.words.filter((w) => w.kind !== "before") });
+}
+
+/** The newest question of this session that a new one replaces, by its id or because it says so. */
+function replaced(store: GoalStore, threadId: string, report: GoalReport): GoalItem | null {
+  const open = store.questionsOfThread(threadId).filter((i) => i.parts === null);
+  const about = report.about?.trim();
+  if (about) return open.find((i) => i.id === about) ?? null;
+  const says = /\breplaces?\b|\binstead of my\b/i.test(report.text);
+  const named = open.find((i) => report.text.includes(i.id));
+  if (named && says) return named;
+  return (says && open.findLast((i) => sameThing(i.text, report.text) >= 2)) || null;
+}
 
 /** The manager knows that this task's session waits for its device, so it isn't woken for it. */
 export function expectPause(store: GoalStore, taskId: string, now = Date.now()): void {
@@ -588,12 +655,19 @@ export function applyReport(
   /** What the owner wrote in this session's chat and the manager's. */
   said: readonly Said[] = [],
 ): string {
-  const task = store.taskForThread(threadId);
+  // The owner may answer in a chat whose own work is already done, or hasn't started.
+  const asked =
+    report.state === "answered"
+      ? (store.questionsOfThread(threadId).find((i) => i.id === report.about?.trim()) ??
+        store.questionsOfThread(threadId).at(-1))
+      : null;
+  const task =
+    (asked?.taskId && store.getTask(asked.taskId)) || store.taskForThread(threadId) || null;
   const goal = task && store.getGoal(task.goalId);
   if (!task || !goal) throw new Error("This session has no goal task.");
   const reply = record(store, threadId, task, goal, report, now, said);
   if (["done", "pass", "fail"].includes(report.state)) return reply;
-  if (goal.status !== "paused") {
+  if (goal.status !== "paused" && task.pause === null) {
     if (["question", "answered", "changed"].includes(report.state)) return reply;
     const edited = editedFiles(store, goal.id);
     return [
@@ -606,7 +680,7 @@ export function applyReport(
       ...heldText(store, goal.id),
     ].join("\n\n");
   }
-  return `${reply.split(". ")[0]!.replace(/\.$/, "")}. This goal is paused, so do only what the owner asks here and end your turn. You get a message when the goal goes on.`;
+  return `${reply.split(". ")[0]!.replace(/\.$/, "")}. This work is paused, so do only what the owner asks here and end your turn. You get a message when it goes on.`;
 }
 
 function record(
@@ -662,6 +736,7 @@ function record(
     for (const item of store.listItems(goal.id))
       if (item.taskId === task.id && item.kind === "question" && item.status === "open")
         if (item.parts === null) store.closeItem(item.id, null);
+    passOn(store, task);
   }
 
   switch (report.state) {
@@ -746,13 +821,15 @@ function record(
       return "The owner will decide. Carry on with your task.";
     case "question": {
       if (report.parts) return hold(store, task, report.text, splitParts(report.parts), files);
+      const old = replaced(store, threadId, report);
       const { id } = add("question", report.ask === "manager");
+      if (old) store.closeItem(old.id, `Replaced by ${id}`);
       if (report.ask === "manager")
         wakeManager(store, goal, `“${task.title}” (${task.id}) asks ${id}: ${report.text}`, [id]);
       return `Asked as ${id}. The answer arrives as a message. If the owner answers in this chat instead, use goal_report "answered" with their exact words in quotes. Do what doesn't depend on it, then end your turn.`;
     }
     case "answered": {
-      const open = openQuestions(store, task);
+      const open = store.questionsOfThread(threadId);
       const about = report.about?.trim();
       const item = about ? open.find((i) => i.id === about) : open.length === 1 ? open[0] : null;
       if (!item)
@@ -775,11 +852,20 @@ function record(
         );
         return `Recorded: “${decision.words}” Do exactly that.${left.length > 0 ? ` Still for the owner to decide: ${left.join(", ")}.` : ""}`;
       }
-      if (quotedFrom(said, report.text, item.createdAt, true).length === 0)
+      const words = quotedFrom(said, report.text, item.createdAt, true)
+        .map((f) => f.words)
+        .join(" ");
+      if (words === "")
         throw new Error(
           `${NOT_FOUND} since ${item.id} was asked that you quote. Quote at least two of their exact words in text, or all of a shorter message, or wait for their answer on the board.`,
         );
+      if (!canAnswer(item, words, hear(words)))
+        throw new Error(
+          `Nothing was saved, and it stays open: “${words.slice(0, 200)}” doesn't answer ${item.id}. If it changes what you would ask, ask again with "question" and ${item.id} in about.`,
+        );
       store.closeItem(item.id, report.text);
+      if (!/^\W*(?:no|nope|don['’]?t|not)\b/i.test(words))
+        liftSteps(store, task.id, `${item.text} ${words}`, now);
       return "Recorded. Carry on.";
     }
     case "changed": {
@@ -953,7 +1039,7 @@ const asksOwner = (view: GoalView) =>
 
 /** Work a goal left behind that nobody has yet, and nobody decided to drop. */
 export const looseEnds = (view: GoalView) =>
-  view.items.filter((i) => i.kind === "leftover" && i.status === "open");
+  view.items.filter((i) => i.kind === "leftover" && i.status === "open" && i.fixId === null);
 
 export const openTasks = (view: GoalView) => view.tasks.filter((t) => !FINISHED.has(t.status));
 
@@ -985,6 +1071,28 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       ),
     );
 
+  const chatsOf = (goal: Goal) => [
+    ...new Set(
+      [managerOf(store, goal), ...store.listTasks(goal.id).map((t) => t.threadId)].filter(
+        (id) => id !== null,
+      ),
+    ),
+  ];
+  /** Says which of a manager's words are the owner's, when code finds them in a message of theirs. */
+  const marked = (goal: Goal, text: string): readonly string[] =>
+    /["“]/.test(text)
+      ? ownerMark(ownerQuotes(runtime.said(chatsOf(goal)), text, runtime.now()).found)
+      : [];
+
+  /** The owner is in this chat now, or was until its last turn, which they started. */
+  const talking = (session: SessionState) => {
+    const spoke = session.lastOwnerMessageAt;
+    if (spoke === null) return false;
+    const theirs = spoke >= (session.latestRunRequestedAt ?? 0) - 5_000;
+    const last = theirs ? Math.max(spoke, session.latestRunCompletedAt ?? 0) : spoke;
+    return runtime.now() - last < TALK_MS;
+  };
+
   const begin = Effect.fnUntraced(function* (view: Goal, old: GoalTask, fresh: boolean) {
     // The text has every change up to now, so only later ones are passed on after it.
     const goal = store.getGoal(view.id) ?? view;
@@ -1001,7 +1109,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       runtime.send({
         threadId,
         key: key(task, `start:${task.nudges}`),
-        text: [taskPrompt(store, goal, task, full), ...news].join("\n\n"),
+        text: [
+          taskPrompt(store, goal, task, full),
+          ...marked(goal, `${task.brief}\n${task.note ?? ""}`),
+          ...news,
+        ].join("\n\n"),
         mode: "queue",
         fresh,
         from: managerOf(store, goal),
@@ -1052,6 +1164,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
     const context = resolveContext(store, task);
     if (context === "keep" || !session.hasHistory) return yield* begin(goal, task, false);
+    if (context === "clear" && talking(session)) return setWait(task, "Talking with you");
     const savedAt = Number(store.getMeta(`saved:${task.threadId}`) ?? 0);
     const saved = savedAt >= (session.latestRunRequestedAt ?? 0);
     // Something of its own still runs, so it gets a turn to end that before it is cleared.
@@ -1109,6 +1222,34 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   /** Waiting tasks that had all they need while their session was in a turn, at the last look. */
   let inTurn: ReadonlySet<string> = new Set();
 
+  /** Asks a session once whether what the owner wrote since then answers its open question. */
+  const askOnce = Effect.fnUntraced(function* (
+    goal: Goal,
+    task: GoalTask,
+    open: readonly GoalItem[],
+    session: SessionState,
+  ) {
+    const spokeAt = session.lastOwnerMessageAt ?? 0;
+    const since = open.filter((i) => i.createdAt < spokeAt);
+    if (since.length === 0 || !session.idle || !reachable(session) || talking(session)) return;
+    if (store.getMeta(spokeKey(task.id)) === String(spokeAt)) return;
+    // Only the session can tell an answer in its chat from another remark.
+    yield* runtime
+      .send({
+        threadId: task.threadId!,
+        key: `goal-spoke:${task.id}:${spokeAt}`,
+        text: `[Goals] The owner wrote here since you asked:\n${list(
+          since.map((i) => `${i.id}: ${i.text.slice(0, 160)}`),
+        )}\n\nIf they answered it, send goal_report "answered" with their exact words in quotes in text and the id in about, and carry on. If their words leave it unclear, ask once more with "question" and the id in about. If they wrote about something else, change nothing and stop; it stays open.`,
+        mode: "queue",
+        from: managerOf(store, goal),
+      })
+      .pipe(
+        Effect.andThen(Effect.sync(() => store.setMeta(spokeKey(task.id), String(spokeAt)))),
+        Effect.ignore,
+      );
+  });
+
   const follow = Effect.fnUntraced(function* (goal: Goal, task: GoalTask) {
     const session = yield* runtime.session(task.threadId!);
     if (!session.exists) return block(task, goal, "its session was deleted or archived");
@@ -1141,27 +1282,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (open.length > 0 && !restarted) {
       const fix = open.map((i) => i.fixId && store.getTask(i.fixId)).find(Boolean);
       setWait(task, fix ? `Waiting for “${fix.title}”` : "Waiting for an answer");
-      const spokeAt = session.lastOwnerMessageAt ?? 0;
-      const quiet = runtime.now() - (session.latestRunCompletedAt ?? 0) >= QUIET_MS;
-      const since = open.filter((i) => i.createdAt < spokeAt);
-      if (since.length === 0 || !quiet || !reachable(session)) return;
-      if (store.getMeta(spokeKey(task.id)) === String(spokeAt)) return;
-      // Only the session can tell an answer in its chat from another remark.
-      yield* runtime
-        .send({
-          threadId: task.threadId!,
-          key: `goal-spoke:${task.id}:${spokeAt}`,
-          text: `[Goals] The owner wrote here since you asked:\n${list(
-            since.map((i) => `${i.id}: ${i.text.slice(0, 160)}`),
-          )}\n\nIf they answered it, send goal_report "answered" with their exact words in quotes in text and the id in about, and carry on. If they wrote about something else, change nothing and stop; it stays open.`,
-          mode: "queue",
-          from: managerOf(store, goal),
-        })
-        .pipe(
-          Effect.andThen(Effect.sync(() => store.setMeta(spokeKey(task.id), String(spokeAt)))),
-          Effect.ignore,
-        );
-      return;
+      return yield* askOnce(goal, task, open, session);
     }
     if (restarted) {
       const run = yield* attempt(
@@ -1215,6 +1336,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
     if (announced) return setWait(task, task.announced ?? "Waiting for what its session announced");
     if (runtime.now() - (session.latestRunCompletedAt ?? 0) < QUIET_MS) return;
+    if (talking(session)) return setWait(task, "Talking with you");
     if (task.nudges > 0) return block(task, goal, "it ended without reporting a result");
     const run = yield* attempt(
       task,
@@ -1250,6 +1372,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const asked = key(task, "background");
     if (
       !askedAbout.has(asked) &&
+      !talking(session) &&
       runtime.now() - (session.latestRunCompletedAt ?? 0) >= BACKGROUND_MS
     ) {
       askedAbout.add(asked);
@@ -1495,8 +1618,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     itemId: string,
     reply: string,
     accepted?: boolean,
-    /** The manager passes it on, so it isn't woken to hear it. */
-    fromManager = false,
+    /** Whose words these are. The board speaks when finished work settles a question. */
+    by: "owner" | "manager" | "board" = "owner",
     /** The parts it decides, when code found the owner's words on them. */
     decided?: readonly string[],
   ) {
@@ -1523,8 +1646,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const words = reply || (accepted || item.holdUntil !== null ? "accepted. Carry on." : "");
     const goal = store.getGoal(item.goalId);
     const tellManager = Effect.sync(() => {
-      if (goal && reply && !fromManager)
-        wakeManager(store, goal, `the owner on ${item.kind} “${item.text}”: ${reply}`);
+      if (goal && reply && by !== "manager")
+        wakeManager(
+          store,
+          goal,
+          `${by === "owner" ? "the owner on" : "settled,"} ${item.kind} “${item.text}”: ${reply}`,
+        );
     });
     if (
       goal &&
@@ -1541,10 +1668,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const news = `${
         parts?.length
           ? `The owner decided on ${parts.join(", ")}, asked in`
-          : item.kind === "question"
-            ? "Answer to your question"
-            : `About your ${item.kind}`
-      } “${item.text.slice(0, 160)}”: ${words}${left.length > 0 ? `\n\nStill for the owner to decide, so build no replacement: ${left.join(", ")}.` : ""}`;
+          : `${
+              by === "owner"
+                ? `The owner, on the board at ${stamp(runtime.now())}, to`
+                : by === "manager"
+                  ? "The manager, to"
+                  : "Settled:"
+            } your ${item.kind}`
+      } “${item.text.slice(0, 160)}”: ${[
+        words,
+        ...(goal && by === "manager" ? marked(goal, reply) : []),
+      ].join("\n\n")}${left.length > 0 ? `\n\nStill for the owner to decide, so build no replacement: ${left.join(", ")}.` : ""}`;
       if (atRest(store, task)) {
         store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), news]));
         if (task.status === "stuck") rest(task);
@@ -1562,6 +1696,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       store.updateTask(task.id, { nudges: 0 });
     } else yield* tellManager;
     close();
+    if (task && item.kind === "question" && by === "owner" && !/^\W*(?:no|not|don['’]?t)\b/i.test(reply))
+      liftSteps(store, task.id, item.text, runtime.now());
   });
 
   /** Continues a blocked session once the work it needed is done. */
@@ -1607,10 +1743,20 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             .pipe(Effect.ignore);
         continue;
       }
-      if (item.fixId === null) continue;
+      const asker = item.taskId ? store.getTask(item.taskId) : null;
+      if (item.kind === "question" && item.taskId && (!asker || asker.status === "cancelled")) {
+        store.closeItem(item.id, "Its task was dropped");
+        continue;
+      }
+      if (item.fixId === null || item.kind === "leftover") continue;
       const fix = store.getTask(item.fixId);
       if (fix?.status === "done")
-        yield* answer(item.id, `“${fix.title}” is done. ${fix.summary ?? ""}`.trim()).pipe(
+        yield* answer(
+          item.id,
+          `“${fix.title}” is done. ${fix.summary ?? ""}`.trim(),
+          undefined,
+          "board",
+        ).pipe(
           Effect.catch(() => Effect.sync(() => reopen(item, "could not be passed on"))),
         );
       else if (!fix || fix.status === "cancelled") reopen(item, "was removed");
@@ -1699,7 +1845,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     store
       .listItems(task.goalId)
       .flatMap((i) =>
-        i.taskId === task.id && i.status === "open" && i.fixId !== null
+        i.taskId === task.id && i.kind !== "leftover" && i.status === "open" && i.fixId !== null
           ? [store.getTask(i.fixId)]
           : [],
       )
@@ -1781,7 +1927,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const hardware = yield* runtime.hardware();
     const views = store.listGoals({ finished: 0 });
     const active = views.filter((v) => v.status === "active");
-    const running = active.flatMap((v) => v.tasks).filter((t) => STARTED.has(t.status));
+    const running = active
+      .flatMap((v) => v.tasks)
+      .filter((t) => STARTED.has(t.status) && t.pause === null);
     const { lenders, borrowers } = loans(running);
     // Work under way in a paused goal still fills the memory. A task that waits for its device
     // doesn't: it would keep memory from the work that has the device, and wait for it for ever.
@@ -1833,10 +1981,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       turn?: string;
     }> = [];
     const busy = new Set(
-      views.flatMap((v) => v.tasks).flatMap((t) => (STARTED.has(t.status) ? [t.threadId] : [])),
+      views
+        .flatMap((v) => v.tasks)
+        // "Pause" in a session's chat is for that session, so it doesn't start other work instead.
+        .flatMap((t) =>
+          STARTED.has(t.status) || (t.pause?.thread && t.pause.thread === t.threadId)
+            ? [t.threadId]
+            : [],
+        ),
     );
     for (const view of active)
       for (const task of view.tasks) {
+        if (task.pause !== null) {
+          if (task.status === "waiting") setWait(task, PAUSED);
+          continue;
+        }
         if (STARTED.has(task.status)) {
           const now = store.getTask(task.id)!;
           if (now.devices === null || lenders.has(now.id) || satisfied(now)) continue;
@@ -1964,7 +2123,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
     for (const { id } of active.flatMap((v) => v.tasks)) {
       const task = store.getTask(id)!;
-      if (toResume(store, task)) yield* resume(plan, task);
+      if (task.pause === null && toResume(store, task)) yield* resume(plan, task);
     }
     for (const { id } of running) {
       const task = store.getTask(id)!;
@@ -2047,10 +2206,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         threadId,
         key: `goal-resumed:${task.id}:${store.getMeta(restKey(task.id))}:${task.nudges}`,
         text: [
-          `[Goals] “${goal.title}” was paused and goes on now. Continue “${task.title}” from where it stood. If the owner told you something newer in this chat, that counts first.`,
+          `[Goals] “${task.title}” was paused and goes on now. Continue from where it stood. If the owner told you something newer in this chat, that counts first.`,
           ...(words!.mark ? goalText(goal) : []),
-          ...(changedPart(task) ? [changedPart(task)] : []),
+          ...(changedPart(store, task) ? [changedPart(store, task)] : []),
           ...(task.note ? [`Change requested: ${task.note}`] : []),
+          ...marked(goal, `${task.brief}\n${task.note ?? ""}`),
           ...agreedText(store, goal.id),
           ...(working && hardwareLine(task) ? [hardwareLine(task)!] : []),
           ...news,
@@ -2183,7 +2343,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const back = review?.about === about ? review : undefined;
     if (review && !back) return;
     if (!back && nextStep(task) === null) return;
-    if (!reachable(yield* runtime.session(task.threadId))) return;
+    const session = yield* runtime.session(task.threadId);
+    if (!reachable(session) || talking(session)) return;
     if (back?.result) {
       const { result } = back;
       // A new best that came in meanwhile is the better answer.
@@ -2267,14 +2428,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const now = store.getTask(taskId)!;
     const parts = changes.map(({ what }) =>
       what === "part"
-        ? `The manager changed your part of “${goal.title}”. It now reads:\n\n${changedPart(now)}`
+        ? `Your part of “${goal.title}” changed. It now reads:\n\n${changedPart(store, now)}`
         : `The goal changed. It now reads:\n\n${[...goalText(goal), ...agreedText(store, goal.id)].join("\n\n")}`,
     );
     const told = yield* runtime
       .send({
         threadId: task.threadId,
         key: `goal-change:${taskId}:${changes.map((c) => `${c.what}:${c.mark}`).join(":")}`,
-        text: `[Goals] ${parts.join("\n\n")}\n\nAdjust and carry on.`,
+        text: `[Goals] ${[
+          ...parts,
+          ...(changes.some((c) => c.what === "part") ? marked(goal, now.brief) : []),
+        ].join("\n\n")}\n\nAdjust and carry on.`,
         mode: "auto",
         from: managerOf(store, goal),
       })
@@ -2458,6 +2622,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     return running;
   });
 
+  /** Kept so that no session asks for it again. */
+  const approvedNow = (taskId: string) =>
+    addWord(store, taskId, {
+      ...{ kind: "go", words: APPROVED_ON_BOARD, at: runtime.now() },
+      ...{ by: "owner", thread: null, link: null },
+    });
+
   /**
    * The owner's word that a goal is done. Nothing in it runs or starts any more, and what only
    * waited for this approval goes to the session that did the work.
@@ -2472,6 +2643,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     /** What each session is told, by session. */
     const letters = new Map<string, GoalItem[]>();
     for (const { id, kind, status, threadId, startedAt } of store.listTasks(goal.id)) {
+      if (kind === "work" && startedAt !== null && status !== "cancelled") approvedNow(id);
       if (!FINISHED.has(status)) {
         const worked = kind === "work" && startedAt !== null;
         store.updateTask(id, { status: worked ? "done" : "cancelled", wait: null });
@@ -2487,6 +2659,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
     for (const item of store.listItems(goal.id)) {
       if (item.status !== "open" || item.kind === "idea") continue;
+      const later = item.kind === "leftover" && item.fixId ? store.getTask(item.fixId) : null;
+      if (later && later.goalId !== goal.id && !FINISHED.has(later.status)) continue;
       if (item.kind === "review") yield* settleReview(item, "The owner approved the goal first");
       else if (item.kind !== "leftover")
         store.closeItem(
@@ -2554,10 +2728,270 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   });
 
+  /** The owner's OK on finished work, which lets the next step start or ends the goal. */
+  const accept = Effect.fnUntraced(function* (task: GoalTask, words: string, by: "owner" | "manager") {
+    const goal = store.getGoal(task.goalId)!;
+    store.addVerdict({ kind: "task", subject: task.id, accepted: true, by, text: words });
+    if (by === "owner")
+      yield* Effect.try({
+        try: () => keepAccepted(store, task, words || "Accepted on the board"),
+        catch: (error) => error as Error,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() =>
+            wakeManager(
+              store,
+              goal,
+              `the owner accepted “${task.title}” (${task.id}), but its agreed text could not be kept: ${error.message}`,
+            ),
+          ),
+        ),
+      );
+    store.updateTask(task.id, { status: "done", wait: null });
+    approvedNow(task.id);
+    if (lastAccepted(store, goal, task)) yield* approve(goal);
+  });
+
+  /** Rests one task; the others of its goal go on. A turn that the owner is in isn't stopped. */
+  const pauseTask = Effect.fnUntraced(function* (
+    taskId: string,
+    word: OwnerWord,
+    stop: boolean,
+    by: string | null = null,
+  ) {
+    const task = store.getTask(taskId)!;
+    const { id, threadId, status } = task;
+    if (status === "working" || status === "stuck") rest(task);
+    store.updateTask(id, {
+      ...{ pause: word, has: [], told: [], wait: PAUSED },
+      ...(status === "preparing"
+        ? { status: "waiting" as const, round: task.round + 1, prepRunId: null }
+        : {}),
+    });
+    if (!stop || threadId === null || threadId === by || !STARTED.has(status)) return;
+    const session = yield* runtime.session(threadId);
+    if (session.exists && !session.idle && !session.frozen)
+      yield* runtime
+        .stop(threadId, `goal-pause:${id}:${runtime.now()}`, `“${task.title}” was paused`)
+        .pipe(Effect.ignore);
+  });
+
+  /** Lets a paused task go on. Its session is told, unless the owner just said it in its chat. */
+  const continueTask = (taskId: string, word: OwnerWord, heard: boolean) => {
+    const task = store.getTask(taskId)!;
+    store.updateTask(taskId, { pause: null, wait: null });
+    addWord(store, taskId, word);
+    if (!heard)
+      return store.setMeta(
+        newsKey(taskId),
+        JSON.stringify([...newsOf(store, taskId), `This lets it go on: ${wordText(word)}`]),
+      );
+    const changed = (["part", "goal"] as const).some((what) =>
+      store.getMeta(changedKey(taskId, what)),
+    );
+    if (newsOf(store, taskId).length === 0 && !changed && store.getGoal(task.goalId)!.status !== "paused")
+      store.setMeta(restKey(taskId), "");
+  };
+
+  /** The task that words in a session's chat are about. */
+  const taskInChat = (threadId: string) => {
+    const open = store
+      .tasksOfThread(threadId)
+      .filter((t) => !["draft", "done"].includes(store.getGoal(t.goalId)!.status));
+    const rank = (t: GoalTask) => store.getGoal(t.goalId)!.rank;
+    return (
+      open.find((t) => STARTED.has(t.status)) ??
+      open.find((t) => t.status === "stuck") ??
+      open.filter((t) => t.status === "waiting").toSorted((a, b) => rank(a) - rank(b))[0] ??
+      open.find((t) => t.status === "gate") ??
+      null
+    );
+  };
+
+  /** "Approved" in the chat of the session that made it, when it can only mean one thing. */
+  const acceptInChat = Effect.fnUntraced(function* (threadId: string, text: string) {
+    const own = store.tasksOfThread(threadId);
+    const gates = own.filter((t) => t.status === "gate");
+    if (gates.length > 0) {
+      const [task] = gates;
+      const goal = store.getGoal(task!.goalId)!;
+      const clear = gates.length === 1 && openHolds(store, goal.id).length === 0;
+      if (clear && approves(text, `${task!.title} ${goal.title}`))
+        yield* accept(task!, text, "owner");
+      return;
+    }
+    const goals = store.listGoals({ finished: 0 }).filter((view) => {
+      const work = view.tasks.filter((t) => t.kind === "work" && t.status !== "cancelled");
+      return (
+        view.status === "review" &&
+        needsOwner(view) &&
+        openHolds(store, view.id).length === 0 &&
+        work.length > 0 &&
+        work.every((t) => t.threadId === threadId) &&
+        approves(text, [view.title, ...work.map((t) => t.title)].join(" "))
+      );
+    });
+    if (goals.length === 1) {
+      store.addVerdict({
+        ...{ kind: "goal", subject: goals[0]!.id, accepted: true, by: "owner", text },
+      });
+      return yield* approve(goals[0]!);
+    }
+    const looks = own
+      .filter((t) => store.getGoal(t.goalId)?.status !== "done")
+      .flatMap((t) =>
+        store
+          .listItems(t.goalId)
+          .filter((i) => i.taskId === t.id && i.kind === "look" && i.status === "open"),
+      );
+    if (looks.length === 1 && approves(text, looks[0]!.text)) {
+      const [look] = looks;
+      store.closeItem(look!.id, text);
+      store.addVerdict({
+        ...{ kind: "look", subject: `${look!.taskId}:${look!.about ?? ""}` },
+        ...{ accepted: true, by: "owner", text },
+      });
+    }
+  });
+
+  /**
+   * Takes over what the owner said to a session, or what the manager passes on in their exact words.
+   * What is unclear changes nothing.
+   */
+  const takeIn = Effect.fnUntraced(function* (
+    threadId: string,
+    message: Said,
+    /** Null when it was said elsewhere and passed on. */
+    chat: readonly Said[] | null,
+  ) {
+    const at = Date.parse(message.at);
+    const { text } = message;
+    const titles = store.tasksOfThread(threadId).flatMap((t) => {
+      const goal = store.getGoal(t.goalId)!;
+      return goal.status === "done" ? [] : [t.title, goal.title];
+    });
+    const heard = hear(text, isNamed(titles));
+    if (heard.length === 0) return;
+    const word = (kind: OwnerWord["kind"], words: string): OwnerWord => ({
+      ...{ kind, words: words.slice(0, 300), at, by: "owner" },
+      ...{ thread: message.thread ?? threadId, link: message.link ?? null },
+    });
+
+    const open = store
+      .questionsOfThread(threadId)
+      .filter((i) => i.parts === null && !i.forManager && i.fixId === null && i.createdAt < at);
+    let settled = false;
+    for (const item of open) {
+      const first =
+        chat !== null &&
+        !chat.some((m) => Date.parse(m.at) > item.createdAt && Date.parse(m.at) < at);
+      if (!settles(item, heard, text, first, open.length === 1)) continue;
+      settled = true;
+      store.closeItem(item.id, `“${text.slice(0, 300)}” (the owner, ${stamp(at)})`);
+      if (item.taskId && !refuses(heard)) liftSteps(store, item.taskId, item.text, at);
+    }
+
+    const said: string[] = [];
+    for (const { kind, words } of heard) {
+      const task = taskInChat(threadId);
+      if (!task) break;
+      const newest = Math.max(
+        task.pause?.at ?? 0,
+        ...task.words.filter((w) => w.kind === "go").map((w) => w.at),
+      );
+      if (kind === "pause") {
+        if (task.status !== "gate" && at > newest && at > task.createdAt - JUST_BEFORE_MS)
+          yield* pauseTask(task.id, word(kind, words), chat === null);
+      } else if (kind === "before") addWord(store, task.id, word(kind, words));
+      else {
+        if (kind === "go" && task.pause !== null && task.pause.at < at)
+          continueTask(task.id, word(kind, words), chat !== null);
+        if (kind === "go") liftSteps(store, task.id, words, at);
+        if (!said.includes(words) && (kind === "decision" || settled) && saysMore(words))
+          said.push(words);
+      }
+    }
+    if (chat !== null && !settled) yield* acceptInChat(threadId, text);
+    const task = taskInChat(threadId);
+    if (!task || said.length === 0) return;
+    const decision = word("decision", said.join(" "));
+    addWord(store, task.id, decision);
+    if (chat === null) return;
+    // The manager only hears what may change work that this session doesn't do.
+    const others = store
+      .listGoals({ finished: 0 })
+      .flatMap((g) => g.tasks)
+      .filter(
+        (t) =>
+          t.threadId !== threadId &&
+          t.kind === "work" &&
+          !FINISHED.has(t.status) &&
+          sameThing(t.title, decision.words) >= (t.goalId === task.goalId ? 2 : 3),
+      );
+    if (others.length > 0)
+      wakeManager(
+        store,
+        store.getGoal(task.goalId)!,
+        `the owner said in the chat of “${task.title}” (${task.id}): ${wordText(decision)}. Its session and the board have it. It may also change ${others
+          .map((t) => `“${t.title}” (${t.id})`)
+          .join(", ")}.`,
+      );
+  });
+
+  /** Reads what the owner wrote in the sessions' chats since the last look. */
+  const listen = Effect.gen(function* () {
+    // Nothing said before the board listened counts now.
+    if (store.getMeta(HEARS_SINCE) === null) store.setMeta(HEARS_SINCE, String(runtime.now()));
+    const began = Number(store.getMeta(HEARS_SINCE));
+    for (const threadId of store.threadsInUse()) {
+      if (threadId === store.getMeta("manager")) continue;
+      const spoke = (yield* runtime.session(threadId)).lastOwnerMessageAt;
+      const key = `heard:${threadId}`;
+      const last = Number(store.getMeta(key) ?? 0);
+      if (spoke === null || spoke <= Math.max(last, began)) continue;
+      const known = Math.min(...store.tasksOfThread(threadId).map((t) => t.createdAt));
+      const since = Math.max(began, last, known - JUST_BEFORE_MS);
+      const chat = runtime.said([threadId], known - JUST_BEFORE_MS);
+      const fresh = chat.filter((m) => Date.parse(m.at) > since);
+      for (const message of fresh) {
+        yield* takeIn(threadId, message, chat);
+        store.setMeta(key, String(Date.parse(message.at)));
+      }
+      // Its text can come a moment later than its time. Some messages are none of the owner's words.
+      if (fresh.length === 0 && runtime.now() - spoke > 5 * 60_000) store.setMeta(key, String(spoke));
+    }
+  });
+
+  /** Gives a loose end to the later task it names. It leaves the list when that one is done. */
+  const sortLeftovers = () => {
+    const tasks = store.listGoals({ finished: 0 }).flatMap((g) => g.tasks);
+    for (const item of store.openLeftovers()) {
+      const has = item.fixId ? store.getTask(item.fixId) : null;
+      if (has?.status === "done") store.closeItem(item.id, `Done with “${has.title}”`);
+      else if (item.fixId && (!has || has.status === "cancelled")) {
+        store.setFix(item.id, null);
+        const goal = store.getGoal(item.goalId)!;
+        wakeManager(
+          store,
+          goal,
+          `the task that had loose end ${item.id} was dropped. Give it to another (answer with itemId and the taskId), or drop it with the reason: ${item.text}`,
+          [item.id],
+        );
+      } else if (!has) {
+        const later = namedTask(tasks, item);
+        if (!later) continue;
+        store.setFix(item.id, later.id);
+        noteChange(later, "part");
+      }
+    }
+  };
+
   const tick = Effect.gen(function* () {
     paused.clear();
     inWork.clear();
     awake.clear();
+    yield* listen;
+    sortLeftovers();
     yield* continueAfterJobs;
     for (const [id, review] of reviews) {
       if (review.result === null) continue;
@@ -2593,11 +3027,19 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       for (const task of view.tasks)
         if (atRest(store, task)) {
           // `schedule` tells it to go on, once its devices are known.
-          if ((yield* runtime.session(task.threadId!)).working) awake.add(task.id);
+          if (task.threadId === null) continue;
+          const session = yield* runtime.session(task.threadId);
+          if (session.working) awake.add(task.id);
+          if (task.pause === null || task.status !== "working") continue;
+          setWait(task, session.idle || session.background ? PAUSED : (session.busy ?? PAUSED));
         } else if (STARTED.has(task.status)) {
           yield* follow(view, task);
           yield* tellChanges(task.id);
           yield* watch(view, task.id);
+        } else if (task.status === "waiting" && task.threadId !== null) {
+          const open = openQuestions(store, task);
+          if (open.length > 0)
+            yield* askOnce(view, task, open, yield* runtime.session(task.threadId));
         }
     }
     const views = store.listGoals({ finished: 0 }).filter((v) => v.status === "active");
@@ -2613,6 +3055,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     finish,
     pause,
     approve,
+    accept,
+    pauseTask,
+    continueTask,
+    /** What the manager or another session passes on in the owner's own words. */
+    passedOn: (threadId: string, found: readonly Quoted[]) =>
+      Effect.forEach(
+        found,
+        ({ message, quotes }) =>
+          takeIn(threadId, { ...message, text: quotes.join(".\n") }, null),
+        { discard: true },
+      ),
     /** Its session is told that the manager changed its part, if it knows the old one. */
     announcePart: (task: GoalTask) => noteChange(task, "part"),
     /** The same for the goal's text, for all its sessions. */

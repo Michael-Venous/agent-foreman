@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { GoalDevice } from "./GoalHardware.ts";
+import type { WordKind } from "./GoalWords.ts";
 
 /** draft: being planned. active: approved by the owner. review: checked and waiting for the owner. */
 export type GoalStatus = "draft" | "active" | "paused" | "review" | "done";
@@ -167,6 +168,18 @@ export const noProgress: GoalProgress = {
   unanswered: null,
 };
 
+/** Something the owner said that counts for a task, or a pause. */
+export interface OwnerWord {
+  readonly kind: WordKind;
+  readonly words: string;
+  readonly at: number;
+  readonly by: "owner" | "manager";
+  /** The chat they said it in, or null for a button. */
+  readonly thread: string | null;
+  readonly link: string | null;
+}
+const WORDS_KEPT = 10;
+
 export interface GoalTask {
   readonly id: string;
   readonly goalId: string;
@@ -199,6 +212,10 @@ export interface GoalTask {
   readonly told: readonly string[];
   /** Why the manager holds it back. */
   readonly held: string | null;
+  /** Set while this task alone is paused; the rest of its goal goes on. */
+  readonly pause: OwnerWord | null;
+  /** Steps that wait for the owner, and what they decided in chat. Oldest first. */
+  readonly words: readonly OwnerWord[];
   readonly status: GoalTaskStatus;
   /** Why it has not started or moved, shown on the board. */
   readonly wait: string | null;
@@ -363,6 +380,8 @@ const toTask = (r: Row): GoalTask => ({
   has: parse<GoalDevice[]>(r.has_json, []),
   told: parse<string[]>(r.told_json, []),
   held: nullable(r.held),
+  pause: parse<OwnerWord | null>(r.pause_json, null),
+  words: parse<OwnerWord[]>(r.words_json, []),
   status: r.status as GoalTaskStatus,
   wait: nullable(r.wait),
   note: nullable(r.note),
@@ -458,6 +477,8 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
   has: ["has_json", (v) => JSON.stringify(v)],
   told: ["told_json", (v) => JSON.stringify(v)],
   held: ["held", (v) => v],
+  pause: ["pause_json", (v) => (v === null ? null : JSON.stringify(v))],
+  words: ["words_json", (v: readonly OwnerWord[]) => JSON.stringify(v.slice(-WORDS_KEPT))],
   status: ["status", (v) => v],
   wait: ["wait", (v) => v],
   note: ["note", (v) => v],
@@ -544,6 +565,8 @@ export class GoalStore {
     this.addColumn("goal_tasks", "heavy", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("goal_tasks", "held", "TEXT");
     this.addColumn("goal_tasks", "dropped_json", "TEXT");
+    this.addColumn("goal_tasks", "pause_json", "TEXT");
+    this.addColumn("goal_tasks", "words_json", "TEXT NOT NULL DEFAULT '[]'");
     this.addColumn("goal_tasks", "all_devices", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("goal_tasks", "shared", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("goal_tasks", "told_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -725,6 +748,55 @@ export class GoalStore {
     return row ? toTask(row) : null;
   }
 
+  /** All tasks this session has or had, oldest first. */
+  tasksOfThread(threadId: string): readonly GoalTask[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM goal_tasks WHERE thread_id = ? ORDER BY created_at, rowid")
+        .all(threadId) as Row[]
+    ).map(toTask);
+  }
+
+  /** What this session asked and nobody answered yet, whatever became of its task. */
+  questionsOfThread(threadId: string): readonly GoalItem[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT i.* FROM goal_items i JOIN goal_tasks t ON t.id = i.task_id
+           WHERE t.thread_id = ? AND i.kind = 'question' AND i.status = 'open'
+           ORDER BY i.created_at, i.rowid`,
+        )
+        .all(threadId) as Row[]
+    ).map(toItem);
+  }
+
+  /** Work left behind by any goal, the finished ones included. */
+  openLeftovers(): readonly GoalItem[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM goal_items WHERE kind = 'leftover' AND status = 'open'
+           ORDER BY created_at, rowid`,
+        )
+        .all() as Row[]
+    ).map(toItem);
+  }
+
+  /** Sessions with a part in a goal that isn't done, or with an open question. */
+  threadsInUse(): readonly string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT DISTINCT t.thread_id FROM goal_tasks t JOIN goals g ON g.id = t.goal_id
+           WHERE t.thread_id IS NOT NULL AND (
+             (g.status NOT IN ('done', 'draft') AND t.status != 'cancelled')
+             OR EXISTS (SELECT 1 FROM goal_items i
+               WHERE i.task_id = t.id AND i.kind = 'question' AND i.status = 'open'))`,
+        )
+        .all() as Row[]
+    ).map((r) => text(r.thread_id));
+  }
+
   lastGoalOfThread(threadId: string): string | null {
     const row = this.db
       .prepare(
@@ -789,6 +861,7 @@ export class GoalStore {
       taskId,
       {
         ...(stops ? { has: [], told: [] } : {}),
+        ...(stops && patch.status !== "waiting" && patch.status !== "stuck" ? { pause: null } : {}),
         ...(dropped ? { devices: dropped, dropped: null } : {}),
         ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
       },

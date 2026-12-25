@@ -52,6 +52,7 @@ beforeEach(async () => {
   const engine = makeGoalEngine(store, {
     now: () => Date.now() + ahead,
     bootedAt: 0,
+    said: () => [],
     session: () =>
       Effect.succeed({
         exists: true,
@@ -420,7 +421,10 @@ describe("goal actions", () => {
     expect(verdicts()).toEqual([[goalId, "goal", 1, "owner", ""]]);
     await act({ action: "redo", goalId, text: "brighter" });
     expect(store.getGoal(goalId)).toMatchObject({ status: "active", finishedAt: null });
-    expect(only().tasks[0]).toMatchObject({ status: "waiting", note: "brighter" });
+    expect(only().tasks[0]).toMatchObject({
+      status: "waiting",
+      note: expect.stringMatching(/^The owner, on the board at .*: brighter$/),
+    });
   });
 
   it("keeps the device of tasks at work when the server moves to the new board", () => {

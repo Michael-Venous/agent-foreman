@@ -72,6 +72,8 @@ const says = (text: string) => {
 
 const runtime: GoalRuntime = {
   now: () => now,
+  said: (threads, since = 0) =>
+    said.filter((m) => threads.includes(m.thread ?? "a") && Date.parse(m.at) > since),
   get bootedAt() {
     return bootedAt;
   },
@@ -775,6 +777,8 @@ describe("a paused goal, found in review", () => {
     chat("a");
     await act({ action: "resume", goalId: g.id });
     await tick();
+    expect(sent).toHaveLength(1);
+    await minutes(11);
     expect(sent).toHaveLength(2);
     expect(sent[1]!.fresh).toBe(false);
     expect(sent[1]!.text).toContain("about to be cleared");
@@ -793,7 +797,10 @@ describe("a question and the session's own chat", () => {
     chat("a");
     await tick();
     expect(told("a")).toHaveLength(1);
+    // The owner may still be talking with it.
     await minutes(5);
+    expect(told("a")).toHaveLength(1);
+    await minutes(6);
     expect(told("a")).toHaveLength(2);
     expect(told("a")[1]).toMatch(/wrote here since you asked[^]*May I rent it/);
     // It was about something else, so nothing more is asked about that message.
@@ -803,7 +810,7 @@ describe("a question and the session's own chat", () => {
     expect(store.getItem(id)!.status).toBe("open");
 
     chat("a");
-    await minutes(2);
+    await minutes(11);
     expect(told("a")).toHaveLength(3);
     applyReport(store, "a", { state: "question", text: "Which song?" }, now);
     says("Yes, up to $5");
@@ -1021,7 +1028,7 @@ describe("the independent check", () => {
 
 describe("messages about changes", () => {
   const news = (id: string) =>
-    sent.filter((m) => m.threadId === id && /changed your part|goal changed/.test(m.text));
+    sent.filter((m) => m.threadId === id && /Your part of “[^”]+” changed|goal changed/.test(m.text));
   const edit = (taskId: string, brief: string) => {
     store.updateTask(taskId, { brief });
     engine.announcePart(store.getTask(taskId)!);
@@ -1124,7 +1131,7 @@ describe("messages about changes", () => {
     const look = store.listItems(g.id).findLast((i) => i.kind === "look")!.id;
     store.updateTask(film.id, { status: "stuck" });
     const answer = (id: string, said: string) =>
-      Effect.runPromise(engine.answer(id, said, undefined, true));
+      Effect.runPromise(engine.answer(id, said, undefined, "manager"));
     await answer(card, "The 3090");
     sessions.delete("a");
     await answer(look, "The owner likes it");
@@ -2131,7 +2138,7 @@ describe("measured rounds", () => {
     await tick();
     const news = told("a").slice(before);
     expect(news).toHaveLength(1);
-    expect(news[0]).toMatch(/changed your part[^]*a new brief[^]*The goal changed/);
+    expect(news[0]).toMatch(/Your part of “[^”]+” changed[^]*a new brief[^]*The goal changed/);
   });
 
   it("drops a review of an earlier round of the task", async () => {
