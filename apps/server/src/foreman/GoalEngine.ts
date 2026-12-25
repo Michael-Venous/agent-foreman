@@ -23,10 +23,12 @@ import {
 } from "./GoalHardware.ts";
 import {
   checkEvidence,
+  checkWording,
   latestProofs,
   proofLine,
   recordEvidence,
   requirementLines,
+  unsaved,
   type Evidence,
 } from "./GoalProof.ts";
 import {
@@ -302,7 +304,9 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
       : [PROOF, `Report with goal_report when done.`]),
     ...(goal.check || goal.doneWhen.length === 0
       ? []
-      : [`Nobody checks this goal after you, so say \`met\` for each requirement too.`]),
+      : [
+          `Nobody checks this goal after you, so say \`met\` for each requirement your part covers.`,
+        ]),
   ].join("\n\n");
 }
 
@@ -386,8 +390,13 @@ export function applyReport(
         checking ? 'Report "failing", "pass" or "fail".' : `"${report.state}" is for checkers.`,
       );
 
-  if ((report.state === "done" || report.state === "pass") && task.status === "done")
-    return "Already recorded.";
+  if ((report.state === "done" || report.state === "pass") && task.status === "done") {
+    const more = unsaved(store, goal, task, report.evidence);
+    if (more.length === 0) return "Already recorded.";
+    checkEvidence(goal, "done", more);
+    recordEvidence(store, goal, task, "done", more, now);
+    return "Already recorded. The new proof is added.";
+  }
   // Asked for outright, so that forgetting to look can't pass for finding nothing.
   if (report.state === "pass" && report.leftovers === undefined)
     throw new Error(
@@ -396,14 +405,17 @@ export function applyReport(
   if (report.state === "done" && judge && files.length === 0 && report.value === undefined)
     throw new Error(`Give the final value or files that show it. Judged on: ${judgeLine(judge)}`);
   const final = ["done", "pass", "fail"].includes(report.state);
-  if (final) checkEvidence(goal, report.state, report.evidence);
+  if (final) {
+    checkEvidence(goal, report.state, report.evidence);
+    checkWording(store, goal, task, report.evidence);
+  }
   if (report.state === "done" || report.state === "pass")
     for (const text of report.leftovers ?? [])
       if (text.trim())
         store.addItem({ goalId: goal.id, taskId: task.id, kind: "leftover", text: text.trim() });
 
   if (final) {
-    recordEvidence(store, goal, task, report.evidence, now);
+    recordEvidence(store, goal, task, report.state, report.evidence, now);
     for (const item of store.listItems(goal.id))
       if (item.taskId === task.id && item.kind === "question" && item.status === "open")
         store.closeItem(item.id, null);

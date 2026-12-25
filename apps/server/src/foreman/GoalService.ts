@@ -43,7 +43,7 @@ import {
   wants,
   type GoalDevice,
 } from "./GoalHardware.ts";
-import { editRequirements, latestProofs, proofLine, unmatched } from "./GoalProof.ts";
+import { editRequirements, noteReworded, latestProofs, proofLine, unmatched } from "./GoalProof.ts";
 import {
   getGoalStoreForStateDir,
   type Goal,
@@ -545,6 +545,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         doneWhen: edited?.doneWhen,
       } as Parameters<GoalStore["updateGoal"]>[1]);
       touched = store.getGoal(saved.id);
+      if (target && touched) noteReworded(store, target, touched);
       const changed = [input.result, input.boundaries, input.doneWhen].some((v) => v !== undefined);
       if (target && touched && changed && target.status !== "draft")
         yield* engine.announce(touched);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { applyReport, needsOwner, taskPrompt } from "./GoalEngine.ts";
-import { editRequirements, latestProofs, unmatched } from "./GoalProof.ts";
+import { editRequirements, latestProofs, noteReworded, unmatched } from "./GoalProof.ts";
 import { GoalStore, criterion } from "./GoalStore.ts";
 
 let dir: string;
@@ -253,4 +253,82 @@ it("carries old goals over once, with their proof unmatched and nothing met with
   ]);
   expect(once.updatedAt).toBe(7);
   expect(read()).toEqual(once);
+});
+
+describe("what a fresh review found", () => {
+  const passed = (lines: readonly string[]) => {
+    const g = goal(lines);
+    start(g.id, "check", "check");
+    const evidence = g.doneWhen.map((c) => ({
+      ...{ item: c.id, text: `${c.text} ok`, proof: "log", met: true },
+    }));
+    report("check", { state: "pass", evidence });
+    return view(g.id);
+  };
+  const edit = (g: ReturnType<typeof view>, lines: readonly string[]) =>
+    editRequirements(g, g.proofs, lines);
+
+  it("opens what a failed check does not confirm, also when it passed before", () => {
+    const g = passed(["Fast", "Small"]);
+    start(g.id, "again", "check");
+    const small = { item: g.doneWhen[1]!.id, text: "Small", proof: "log 2", met: true };
+    report("again", { state: "fail", evidence: [small] });
+    expect(view(g.id).doneWhen.map((c) => c.met)).toEqual([false, true]);
+  });
+
+  it("follows the words when the page's boxes are swapped or a line is put on top", () => {
+    const g = passed(["Fast", "Small"]);
+    const [fast, small] = g.doneWhen;
+    const swapped = edit(g, [`${fast!.id}: Small`, `${small!.id}: Fast`]);
+    expect(swapped.doneWhen).toEqual([small, fast]);
+    const above = edit(g, [`${fast!.id}: Works offline`, "Fast", `${small!.id}: Small`]);
+    expect(above.doneWhen.slice(1)).toEqual([fast, small]);
+    expect(above.doneWhen[0]).toMatchObject({ text: "Works offline", met: false });
+    expect(above.doneWhen[0]!.id).not.toBe(fast!.id);
+  });
+
+  it("reads an id alone, or a line copied from a prompt", () => {
+    const g = passed(["Fast"]);
+    const { id } = g.doneWhen[0]!;
+    for (const line of [id, `${id}:`, `- ${id}: Fast`, `\`${id}\`: Fast`, `${id} Fast`])
+      expect(edit(g, [line]).doneWhen, line).toEqual(g.doneWhen);
+  });
+
+  it("keeps proof that follows in a second report, once", () => {
+    const g = goal(["Fast"], false);
+    const item = g.doneWhen[0]!.id;
+    start(g.id, "a");
+    report("a", { state: "done" });
+    const evidence = [{ item, text: "8 ms", proof: "log", met: true }];
+    expect(report("a", { state: "done", evidence })).toContain("proof is added");
+    expect(report("a", { state: "done", evidence })).toBe("Already recorded.");
+    expect(view(g.id).doneWhen[0]!.met).toBe(true);
+    expect(view(g.id).proofs).toHaveLength(1);
+  });
+
+  it("asks once whether proof fits words that changed while its task ran", () => {
+    const g = goal(["Fast", "Small"]);
+    start(g.id, "check", "check");
+    const { doneWhen } = editRequirements(
+      g,
+      [],
+      [`${g.doneWhen[0]!.id}: Fast on all three GPUs`, g.doneWhen[1]!.id],
+    );
+    store.updateGoal(g.id, { doneWhen });
+    noteReworded(store, g, store.getGoal(g.id)!);
+    const evidence = doneWhen.map((c) => ({ item: c.id, text: "ok", proof: "log", met: true }));
+    expect(() => report("check", { state: "pass", evidence })).toThrow("Fast on all three GPUs");
+    expect(view(g.id).proofs).toEqual([]);
+    report("check", { state: "pass", evidence });
+    expect(view(g.id).doneWhen.every((c) => c.met)).toBe(true);
+  });
+
+  it("takes a leading decimal point or another unit for a new demand", () => {
+    const g = passed(["Under .5 s at < 5 mW"]);
+    const { id } = g.doneWhen[0]!;
+    const met = (text: string) => edit(g, [`${id}: ${text}`]).doneWhen[0]!.met;
+    expect(met("under .5 s at < 5 mW.")).toBe(true);
+    expect(met("Under 5 s at < 5 mW")).toBe(false);
+    expect(met("Under .5 s at < 5 MW")).toBe(false);
+  });
 });
