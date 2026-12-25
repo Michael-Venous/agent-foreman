@@ -1,6 +1,7 @@
 import { GoalsButton, TaskPause } from "./Goals";
-import { goalAction, useLiveGoals } from "./goalsStore";
+import { goalAction, pickGoal, useGraphFrames, useLiveGoals } from "./goalsStore";
 import { taskOfSession } from "./goalStatus";
+import { goalTree, threadNodes } from "./goalFolders";
 import { layoutGoals } from "./goalMap";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
 import { SystemsButton } from "./Systems";
@@ -585,9 +586,15 @@ export function NodeGraphPage() {
   );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
-  const { board: goalBoard, open: goalsOpen } = useLiveGoals();
+  const {
+    board: goalBoard,
+    open: goalsOpen,
+    folders: openFolders,
+    picked: pickedGoal,
+  } = useLiveGoals();
   const goals = useMemo(() => goalBoard?.goals ?? [], [goalBoard]);
-  const [goalPanel, setGoalPanel] = useState<GoalPanelState | null>(null);
+  /** A session being added to a goal, or a new goal for one. */
+  const [goalForm, setGoalForm] = useState<GoalPanelState | null>(null);
   const [goalDrag, setGoalDrag] = useState<GoalDrag | null>(null);
   const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
   const isPopout = isNodesPopoutWindow();
@@ -821,45 +828,68 @@ export function NodeGraphPage() {
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
 
-  const nodeOfThread = useMemo(() => {
-    const nodes = new Map<string, string>();
-    for (const [nodeId, legacy] of Object.entries(snapshot?.legacyMeta ?? {}))
-      if (legacy.threadId && positions[nodeId] && !positions[legacy.threadId])
-        nodes.set(legacy.threadId, nodeId);
-    return (threadId: string) => nodes.get(threadId) ?? threadId;
-  }, [positions, snapshot]);
+  const nodeOfThread = useMemo(
+    () => threadNodes(new Set(Object.keys(positions)), snapshot?.legacyMeta ?? {}),
+    [positions, snapshot],
+  );
   const threadOfNode = (nodeId: string) => snapshot?.legacyMeta[nodeId]?.threadId ?? nodeId;
   const managerId = goalBoard?.managerId ?? null;
   const managerNode = managerId ? nodeOfThread(managerId) : null;
-  const goalDots = useMemo(
+  useGraphFrames(snapshot);
+  const folders = useMemo(
+    () => goalTree(goals, annotations, nodeOfThread),
+    [annotations, goals, nodeOfThread],
+  );
+  const goalMap = useMemo(
     () =>
       layoutGoals({
-        goals,
+        tree: folders,
+        open: openFolders,
+        picked: pickedGoal,
         managerId,
         positions,
         annotations,
+        junctions,
         nodeOf: nodeOfThread,
         moving: goalDrag,
       }),
-    [annotations, goalDrag, goals, managerId, nodeOfThread, positions],
+    [
+      annotations,
+      folders,
+      goalDrag,
+      junctions,
+      managerId,
+      nodeOfThread,
+      openFolders,
+      pickedGoal,
+      positions,
+    ],
   );
+  const goalDots = goalMap.dots;
+  // The goals panel shows a picked goal itself when it is open.
+  const goalPanel: GoalPanelState | null =
+    goalForm ?? (pickedGoal && !goalsOpen ? { goalId: pickedGoal } : null);
   const openDot = goalPanel?.goalId ? goalDots.find((d) => d.goal.id === goalPanel.goalId) : null;
   const goalPanelAt = openDot ?? (goalPanel?.goalId === null ? goalPanel.at : null);
+  const goalPanelShown = Boolean(goalPanelAt);
   const activeGoals = useMemo(
     () =>
-      [goalPanel?.goalId, goalDrag?.goalId, goalDrag?.over?.kind === "goal" && goalDrag.over.id]
-        .filter((id): id is string => Boolean(id)),
-    [goalDrag, goalPanel],
+      [pickedGoal, goalDrag?.goalId, goalDrag?.over?.kind === "goal" && goalDrag.over.id].filter(
+        (id): id is string => Boolean(id),
+      ),
+    [goalDrag, pickedGoal],
   );
   const toggleGoal = useCallback(
-    (goalId: string) =>
-      setGoalPanel((old) => (old?.goalId === goalId ? null : { goalId })),
-    [],
+    (goalId: string) => {
+      setGoalForm(null);
+      pickGoal(goalId === pickedGoal ? null : goalId);
+    },
+    [pickedGoal],
   );
-  /** An unfinished form stays open; reading a goal ends with a click beside it. */
-  const closeGoalPanel = () => {
-    if (!document.querySelector("[data-goal-panel] :is(form, textarea)")) setGoalPanel(null);
-  };
+  const closeGoalPanel = useCallback(() => {
+    setGoalForm(null);
+    if (!goalsOpen) pickGoal(null);
+  }, [goalsOpen]);
 
   const ownerByChild = useMemo(() => {
     const map = new Map<string, NodeEdge>();
@@ -1501,8 +1531,8 @@ export function NodeGraphPage() {
         setSelectedLegacyNode(null);
         return;
       }
-      if (goalPanel) {
-        setGoalPanel(null);
+      if (goalPanelShown) {
+        closeGoalPanel();
         return;
       }
       if (canvasAddMenu) {
@@ -1534,7 +1564,8 @@ export function NodeGraphPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     addPanelOpen,
-    goalPanel,
+    closeGoalPanel,
+    goalPanelShown,
     canvasAddMenu,
     captureVisualSnapshot,
     closeModal,
@@ -1635,7 +1666,10 @@ export function NodeGraphPage() {
     const target = event.target as Element;
     if (!event.currentTarget.contains(target)) return;
     lastPointerTypeRef.current = event.pointerType || "mouse";
-    if (target.closest("[data-graph-ui]")) {
+    if (
+      target.closest("[data-graph-ui]") ||
+      (event.button === 0 && target.closest("[data-goal-folder]"))
+    ) {
       lastCanvasTouchTapRef.current = null;
       return;
     }
@@ -1647,7 +1681,13 @@ export function NodeGraphPage() {
     setCanvasAddMenu(null);
     setGridMenuOpen(false);
     const goalDotId = target.closest("[data-goal-dot]")?.getAttribute("data-goal-dot") ?? null;
-    if (!goalDotId) closeGoalPanel();
+    // An unfinished form stays open; reading a goal ends with a click beside it.
+    if (
+      !goalDotId &&
+      goalPanelShown &&
+      !document.querySelector("[data-goal-panel] :is(form, textarea)")
+    )
+      closeGoalPanel();
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
     // 2-finger pinch zoom on touch
@@ -2138,13 +2178,13 @@ export function NodeGraphPage() {
         (d) => d.goal.id !== g.goalId && Math.hypot(d.x - at.x, d.y - at.y) <= Math.max(16, 18 / k),
       );
       const hit = other ? null : nodeAtPoint(at);
-      const known = goalDots.find((d) => d.goal.id === g.goalId)?.branches ?? [];
+      const known = goalDots.find((d) => d.goal.id === g.goalId)?.sessions ?? [];
       g.drag = {
         goalId: g.goalId,
         ...at,
         over: other
           ? { kind: "goal", id: other.goal.id }
-          : hit && hit !== managerNode && !known.some((b) => b.nodeId === hit)
+          : hit && hit !== managerNode && !known.includes(hit)
             ? { kind: "card", id: hit }
             : null,
       };
@@ -2497,7 +2537,8 @@ export function NodeGraphPage() {
       }
       if (drag.over?.kind === "card") {
         setGoalDrag(null);
-        setGoalPanel({
+        pickGoal(g.goalId);
+        setGoalForm({
           goalId: g.goalId,
           session: threadOfNode(drag.over.id),
         });
@@ -2520,7 +2561,7 @@ export function NodeGraphPage() {
       }
       void goalAction({ action: "save_goal", ...change })
         .then(() => {
-          if (target) setGoalPanel({ goalId: target.id });
+          if (target) pickGoal(target.id);
         })
         .catch((err) => setError(err instanceof Error ? err.message : String(err)))
         .finally(() => setGoalDrag(null));
@@ -2533,7 +2574,7 @@ export function NodeGraphPage() {
       const at = toGraph(event.clientX, event.clientY);
       const target = portAt(at, "input");
       if (target && target !== g.from)
-        setGoalPanel({ goalId: null, session: threadOfNode(target), at });
+        setGoalForm({ goalId: null, session: threadOfNode(target), at });
       return;
     }
 
@@ -3392,7 +3433,7 @@ export function NodeGraphPage() {
                 />
               );
             })}
-            <GoalLines dots={goalDots} />
+            <GoalLines lines={goalMap.lines} />
             {linkPreview
               ? (() => {
                   const start = portPoint(linkPreview.fixed, "output");
@@ -3698,7 +3739,8 @@ export function NodeGraphPage() {
           })}
 
           <GoalDots
-            dots={goalDots}
+            map={goalMap}
+            tree={folders}
             goals={goals}
             names={viewport.scale >= 0.45}
             active={activeGoals}
@@ -3723,7 +3765,7 @@ export function NodeGraphPage() {
               width: canvasRef.current?.clientWidth || 900,
               height: canvasRef.current?.clientHeight || 600,
             }}
-            onClose={() => setGoalPanel(null)}
+            onClose={closeGoalPanel}
           />
         ) : null}
 

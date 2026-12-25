@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
-import { requestJson } from "./nodeGraphApi";
+import { folderPath, goalTree, threadNodes, type GoalTree } from "./goalFolders";
+import { nodeGraphApi, requestJson, type NodeGraphSnapshot } from "./nodeGraphApi";
 
 export type GoalStatus = "draft" | "active" | "paused" | "review" | "done";
 export type GoalTaskStatus =
@@ -152,8 +153,18 @@ export interface GoalBoard {
   };
 }
 
-interface State {
+/** What the goals panel and the graph have open. Both show the same. */
+interface Opened {
+  /** Folders, by frame. */
+  readonly folders: ReadonlySet<string>;
+  /** The goal being read. */
+  readonly picked: string | null;
+}
+
+interface State extends Opened {
   readonly open: boolean;
+  /** The goals in the owner's frames. Null until the graph was read. */
+  readonly tree: GoalTree | null;
   readonly board: GoalBoard | null;
   readonly error: string | null;
 }
@@ -167,7 +178,26 @@ const readOpen = () => {
   }
 };
 
-let state: State = { open: typeof window !== "undefined" && readOpen(), board: null, error: null };
+const OPENED_KEY = "t3:goal-folders";
+const readOpened = (): Opened => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(OPENED_KEY) ?? "{}") as {
+      folders?: string[];
+      picked?: string | null;
+    };
+    return { folders: new Set(saved.folders), picked: saved.picked ?? null };
+  } catch {
+    return { folders: new Set(), picked: null };
+  }
+};
+
+let state: State = {
+  ...(typeof window === "undefined" ? { folders: new Set<string>(), picked: null } : readOpened()),
+  open: typeof window !== "undefined" && readOpen(),
+  tree: null,
+  board: null,
+  error: null,
+};
 const listeners = new Set<() => void>();
 let timer: number | undefined;
 /** Open views that draw goals live, besides the board itself. */
@@ -178,12 +208,91 @@ const set = (patch: Partial<State>) => {
   state = { ...state, ...patch };
   for (const listener of listeners) listener();
 };
+type Frames = Pick<NodeGraphSnapshot, "nodes" | "annotations" | "legacyMeta">;
+let frames: Frames | null = null;
+let rawFrames = "";
+/** Open graphs. They hand over their frames, so the panel doesn't read them again. */
+let graphs = 0;
+const treeOf = (board: GoalBoard | null) =>
+  board && frames
+    ? goalTree(
+        board.goals,
+        frames.annotations,
+        threadNodes(new Set(frames.nodes.map((n) => n.nodeId)), frames.legacyMeta),
+      )
+    : null;
+
+/** Takes the frames and cards of the graph on screen. */
+export function receiveFrames(graph: Frames) {
+  const next = JSON.stringify([
+    graph.nodes.map((n) => n.nodeId),
+    graph.annotations.filter((a) => a.kind === "frame"),
+    graph.legacyMeta,
+  ]);
+  if (next === rawFrames) return;
+  rawFrames = next;
+  frames = graph;
+  set({ tree: treeOf(state.board) });
+}
+
+async function refreshFrames() {
+  if (graphs > 0 || !state.open) return;
+  try {
+    const graph = await nodeGraphApi.get();
+    if (graphs === 0) receiveFrames(graph);
+  } catch {
+    // The last frames stay. Without any, all goals show at the top until the next read.
+    if (!frames) receiveFrames({ nodes: [], annotations: [], legacyMeta: {} });
+  }
+}
+
+/** The graph on screen decides which frames the panel shows. */
+export function useGraphFrames(graph: Frames | null) {
+  useEffect(() => {
+    graphs++;
+    return () => void graphs--;
+  }, []);
+  useEffect(() => {
+    if (graph) receiveFrames(graph);
+  }, [graph]);
+}
+
+const setOpened = (opened: Opened) => {
+  try {
+    localStorage.setItem(
+      OPENED_KEY,
+      JSON.stringify({ folders: [...opened.folders], picked: opened.picked }),
+    );
+  } catch {
+    // It still opens; it just won't be remembered.
+  }
+  set(opened);
+};
+
+/** Opens a goal and the folders above it, or closes it. */
+export function pickGoal(goalId: string | null) {
+  const above = goalId && state.tree ? folderPath(state.tree, goalId) : [];
+  setOpened({ picked: goalId, folders: new Set([...state.folders, ...above.map((f) => f.id)]) });
+}
+
+/** Opens or closes a folder. A goal that is read in it closes with it. */
+export function toggleFolder(id: string) {
+  const folders = new Set(state.folders);
+  if (!folders.delete(id)) folders.add(id);
+  const hidden =
+    state.picked !== null &&
+    state.tree !== null &&
+    !folders.has(id) &&
+    folderPath(state.tree, state.picked).some((f) => f.id === id);
+  setOpened({ folders, picked: hidden ? null : state.picked });
+}
+
 /** An unchanged board keeps its identity, so an open board does not redraw on every read. */
 const receive = (board: GoalBoard) => {
   const next = JSON.stringify(board);
   if (next === raw && state.error === null) return;
   raw = next;
-  set({ board, error: null });
+  set({ board, tree: treeOf(board), error: null });
 };
 
 export async function refreshGoals() {
@@ -199,7 +308,7 @@ function schedule() {
   window.clearTimeout(timer);
   timer = window.setTimeout(
     async () => {
-      if (!document.hidden) await refreshGoals();
+      if (!document.hidden) await Promise.all([refreshGoals(), refreshFrames()]);
       if (listeners.size > 0) schedule();
     },
     state.open || watching > 0 ? 4_000 : 20_000,
@@ -207,21 +316,30 @@ function schedule() {
 }
 
 const onVisible = () => {
-  if (!document.hidden) void refreshGoals();
+  if (document.hidden) return;
+  void refreshGoals();
+  void refreshFrames();
+};
+/** Another window, such as the graph in its own, opened or closed something. */
+const onStorage = (event: StorageEvent) => {
+  if (event.key === OPENED_KEY) set(readOpened());
 };
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
     void refreshGoals();
+    void refreshFrames();
     schedule();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("storage", onStorage);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("storage", onStorage);
     }
   };
 }
@@ -253,6 +371,7 @@ export function setGoalsOpen(open: boolean) {
   set({ open });
   if (open) {
     void refreshGoals();
+    void refreshFrames();
     schedule();
   }
 }

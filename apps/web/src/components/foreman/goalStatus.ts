@@ -213,6 +213,17 @@ export function goalProgress(goal: Goal): { readonly done: number; readonly tota
   return { done: work.filter((t) => t.status === "done").length, total: work.length };
 }
 
+/** Goals that have to finish before this one, or one of its tasks, can start. */
+export function goalsBefore(goal: Goal, goals: readonly Goal[]): readonly Goal[] {
+  const refs = new Set([...goal.after, ...liveTasks(goal).flatMap((t) => t.after)]);
+  return goals.filter(
+    (g) =>
+      g.id !== goal.id &&
+      g.status !== "done" &&
+      (refs.has(g.id) || g.tasks.some((t) => refs.has(t.id) && t.status !== "done")),
+  );
+}
+
 export const ORDER: Record<GoalTone, number> = {
   attention: 0,
   problem: 1,
@@ -221,22 +232,6 @@ export const ORDER: Record<GoalTone, number> = {
   draft: 4,
   done: 5,
 };
-
-/** Goals in reading order: what runs, what is planned, what is finished. */
-export function goalSections(goals: readonly Goal[]) {
-  const of = (test: (goal: Goal) => boolean) => goals.filter(test);
-  const tone = (goal: Goal) => goalStatus(goal).tone;
-  return [
-    {
-      name: "In progress",
-      goals: of((g) => g.status !== "draft" && g.status !== "done").toSorted(
-        (a, b) => ORDER[tone(a)] - ORDER[tone(b)] || a.rank - b.rank,
-      ),
-    },
-    { name: "Drafts", goals: of((g) => g.status === "draft") },
-    { name: "Done", goals: of((g) => g.status === "done") },
-  ].filter((section) => section.goals.length > 0);
-}
 
 /** What a session is working on now, or was paused in, or waits to start, for its node. */
 export function taskOfSession(

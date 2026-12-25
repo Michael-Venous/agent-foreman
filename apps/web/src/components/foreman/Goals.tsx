@@ -15,7 +15,7 @@ import {
   TargetIcon,
   XIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { cn } from "~/lib/utils";
@@ -26,10 +26,13 @@ import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import { folderText, waitsElsewhere, type GoalFolder } from "./goalFolders";
 import {
   goalAction,
+  pickGoal,
   setGoalsOpen,
   startCleanup,
+  toggleFolder,
   useGoals,
   type CleanupResult,
   type Goal,
@@ -42,7 +45,7 @@ import {
   canPause,
   goalNow,
   goalProgress,
-  goalSections,
+  goalsBefore,
   goalStatus,
   heldSteps,
   liveTasks,
@@ -58,7 +61,6 @@ import {
   type GoalTone,
   type OwnerNeed,
 } from "./goalStatus";
-import { goalsBefore } from "./goalMap";
 import { requestJson } from "./nodeGraphApi";
 import { openThreadInOwnerWindow } from "./nodesPopoutBridge";
 
@@ -906,15 +908,21 @@ function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
 /** Goals that have to finish first. Waits set on a single task are changed with that task. */
 function Before({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
   const { busy, error, act } = useAction();
+  const { tree } = useGoals();
   const before = goalsBefore(goal, goals);
   if (before.length === 0) return null;
+  const elsewhere = new Map(
+    (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => [w.goal.id, w.text]),
+  );
   return (
     <Field label="Starts after">
       <ul className="space-y-1">
         {before.map((g) => (
           <li key={g.id} className="flex items-center gap-2 text-sm">
             <span className={cn("size-2 shrink-0 rounded-full", TONES[goalStatus(g).tone].dot)} />
-            <span className="min-w-0 flex-1 truncate">{g.title}</span>
+            <span className="min-w-0 flex-1 truncate" title={elsewhere.get(g.id) ?? g.title}>
+              {elsewhere.get(g.id) ?? g.title}
+            </span>
             {goal.after.includes(g.id) ? (
               <Button
                 size="icon-xs"
@@ -1122,14 +1130,25 @@ export function GoalDetails({
 
 function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
   const { tone, label } = goalStatus(goal);
-  const [open, setOpen] = useState(false);
+  const { picked, tree } = useGoals();
+  const open = picked === goal.id;
+  const card = useRef<HTMLElement>(null);
+  // It may have been picked on the graph.
+  useEffect(() => {
+    if (open) card.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
   const { done, total } = goalProgress(goal);
+  const now = plain(goalNow(goal));
+  const waits = (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
   return (
-    <article className="rounded-xl border border-border bg-card text-card-foreground">
+    <article
+      ref={card}
+      className="scroll-my-3 rounded-xl border border-border bg-card text-card-foreground"
+    >
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => pickGoal(open ? null : goal.id)}
         className="flex w-full items-start gap-2 rounded-xl p-3 text-left hover:bg-accent/40"
       >
         <ChevronRightIcon
@@ -1146,11 +1165,14 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
               {label}
             </span>
           </span>
-          {open ? null : (
-            <span className="line-clamp-2 text-xs text-muted-foreground">
-              {plain(goalNow(goal))}
-            </span>
-          )}
+          {open ? null : <span className="line-clamp-2 text-xs text-muted-foreground">{now}</span>}
+          {open
+            ? null
+            : waits.map((text) => (
+                <span key={text} className="block text-xs text-muted-foreground">
+                  {text}
+                </span>
+              ))}
           {total > 0 && goal.status !== "done" ? (
             <span className="flex items-center gap-2">
               <span className="flex h-1 flex-1 gap-0.5" aria-hidden>
@@ -1175,6 +1197,54 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
         </div>
       ) : null}
     </article>
+  );
+}
+
+/** One of the owner's frames, with the frames and goals in it. */
+function Folder({ folder, goals }: { folder: GoalFolder; goals: readonly Goal[] }) {
+  const open = useGoals().folders.has(folder.id);
+  return (
+    <section>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`${folder.name}, ${folderText(folder)}`}
+        onClick={() => toggleFolder(folder.id)}
+        className="flex w-full items-center gap-2 rounded-lg px-1 py-1.5 text-left hover:bg-accent/40"
+      >
+        <ChevronRightIcon
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground transition-transform",
+            open && "rotate-90",
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{folder.name}</span>
+        {folder.needs > 0 ? (
+          <span className="rounded-full bg-amber-500/20 px-1.5 text-[11px] font-medium text-amber-500">
+            {folder.needs} to check
+          </span>
+        ) : null}
+        {folder.working > 0 ? (
+          <span className={cn("flex items-center gap-1.5 text-xs", TONES.working.text)}>
+            <span className={cn("size-2 rounded-full", TONES.working.dot)} />
+            {folder.working} working
+          </span>
+        ) : null}
+        <span className="w-13 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+          {folder.count} {folder.count === 1 ? "goal" : "goals"}
+        </span>
+      </button>
+      {open ? (
+        <div className="mt-1 mb-2 ml-3 space-y-2 border-l border-border pl-3">
+          {folder.folders.map((child) => (
+            <Folder key={child.id} folder={child} goals={goals} />
+          ))}
+          {folder.goals.map((goal) => (
+            <GoalCard key={goal.id} goal={goal} goals={goals} />
+          ))}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -1306,12 +1376,13 @@ function BoardSettings({ board }: { board: GoalBoard }) {
 }
 
 export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
-  const { open, board, error } = useGoals();
+  const { open, board, tree, error } = useGoals();
   const start = useAction();
   const [adding, setAdding] = useState(false);
   if (!open) return null;
   const goals = board?.goals ?? [];
   const drafts = goals.filter((g) => g.status === "draft");
+  const finished = goals.filter((g) => g.status === "done");
   const checks = toCheck(goals);
   const panel = (
     <aside
@@ -1367,44 +1438,47 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
             </ul>
           </section>
         ) : null}
-        {goalSections(goals).map((section) => {
-          const cards = section.goals.map((goal) => (
-            <GoalCard key={goal.id} goal={goal} goals={goals} />
-          ));
-          return section.name === "Done" ? (
-            <details key={section.name} className="space-y-2">
-              <summary className="cursor-pointer px-1 text-xs font-medium text-muted-foreground">
-                Done · {section.goals.length}
-              </summary>
-              <div className="mt-2 space-y-2">{cards}</div>
-            </details>
-          ) : (
-            <section key={section.name} className="space-y-2">
-              <div className="flex items-center justify-between px-1">
-                <h3 className="text-xs font-medium text-muted-foreground">
-                  {section.name} · {section.goals.length}
-                </h3>
-                {section.name === "Drafts" && drafts.length > 1 ? (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={start.busy}
-                    onClick={() =>
-                      void start.run(async () => {
-                        for (const goal of drafts)
-                          await goalAction({ action: "approve", goalId: goal.id });
-                      })
-                    }
-                  >
-                    Start all
-                  </Button>
-                ) : null}
-              </div>
-              {cards}
-            </section>
-          );
-        })}
+        {tree && tree.folders.length + tree.loose.length > 0 ? (
+          <section aria-label="Open goals" className="space-y-1">
+            {tree.folders.map((folder) => (
+              <Folder key={folder.id} folder={folder} goals={goals} />
+            ))}
+            <div className="space-y-2 pt-1">
+              {tree.loose.map((goal) => (
+                <GoalCard key={goal.id} goal={goal} goals={goals} />
+              ))}
+            </div>
+            {drafts.length > 1 ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={start.busy}
+                title={drafts.map((g) => g.title).join("\n")}
+                onClick={() =>
+                  void start.run(async () => {
+                    for (const goal of drafts)
+                      await goalAction({ action: "approve", goalId: goal.id });
+                  })
+                }
+              >
+                Start all {drafts.length} drafts
+              </Button>
+            ) : null}
+          </section>
+        ) : null}
         <Failure text={start.error} />
+        {finished.length > 0 ? (
+          <details>
+            <summary className="cursor-pointer px-1 text-xs font-medium text-muted-foreground">
+              Done · {finished.length}
+            </summary>
+            <div className="mt-2 space-y-2">
+              {finished.map((goal) => (
+                <GoalCard key={goal.id} goal={goal} goals={goals} />
+              ))}
+            </div>
+          </details>
+        ) : null}
         {board ? (
           <div className="space-y-2">
             <Cleanup board={board} />

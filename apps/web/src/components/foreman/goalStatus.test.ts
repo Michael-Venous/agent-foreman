@@ -7,7 +7,7 @@ import {
   pauseText,
   pausedTasks,
   taskOfSession,
-  goalSections,
+  goalsBefore,
   goalStatus,
   looseEnds,
   ownerNeeds,
@@ -101,16 +101,12 @@ describe("goal status", () => {
     expect(goalNow(waiting)).toBe("Build: Waiting for “fix”");
   });
 
-  it("puts what needs the owner first and leaves out empty sections", () => {
-    const sections = goalSections([
-      goal({ id: "a", status: "draft" }),
-      goal({ id: "b", status: "review" }),
-      goal({ id: "c", tasks: [task()] }),
-    ]);
-    expect(sections.map((s) => [s.name, s.goals.map((g) => g.id)])).toEqual([
-      ["In progress", ["b", "c"]],
-      ["Drafts", ["a"]],
-    ]);
+  it("knows which goals come first, by goal or by task", () => {
+    const first = goal({ id: "first", tasks: [task()] });
+    const goals = [first, goal({ id: "done", status: "done" })];
+    expect(goalsBefore(goal({ id: "x", after: ["first", "done"] }), goals)).toEqual([first]);
+    const later = goal({ id: "x", tasks: [task({ id: "u", after: ["t"] })] });
+    expect(goalsBefore(later, goals)).toEqual([first]);
   });
 
   it("asks nothing of the owner while only the manager has loose ends to settle", () => {
@@ -118,7 +114,6 @@ describe("goal status", () => {
     expect(looseEnds(loose)).toHaveLength(1);
     expect(ownerNeeds(loose)).toEqual([]);
     expect(goalStatus(loose)).toEqual({ tone: "waiting", label: "Settling loose ends" });
-    expect(goalSections([loose]).map((s) => s.name)).toEqual(["In progress"]);
   });
 
   it("lists every claim once, what holds up work first, also from closed goals", () => {

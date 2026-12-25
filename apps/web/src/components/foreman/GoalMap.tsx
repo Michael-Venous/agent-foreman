@@ -5,9 +5,10 @@ import { cn } from "~/lib/utils";
 
 import { Button } from "../ui/button";
 import { GoalDetails, GoalForm, TONES } from "./Goals";
-import { GOAL_COLOR, goalsBefore, type GoalDot } from "./goalMap";
-import { goalAction, type Goal } from "./goalsStore";
-import type { GoalTone } from "./goalStatus";
+import { folderText, waitsElsewhere, type GoalTree } from "./goalFolders";
+import { GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
+import { goalAction, toggleFolder, type Goal } from "./goalsStore";
+import { goalsBefore, ownerNeeds, type GoalTone } from "./goalStatus";
 import type { GraphPoint } from "@t3tools/shared/nodeFrames";
 
 const DASH: Partial<Record<GoalTone, string>> = {
@@ -16,15 +17,16 @@ const DASH: Partial<Record<GoalTone, string>> = {
   draft: "1 6",
 };
 
-function Line({ d, tone, halo = false }: { d: string; tone: GoalTone; halo?: boolean }) {
-  return (
-    <>
-      {/* Lets the line stand out where it crosses cards. */}
-      {halo ? <path d={d} stroke="#0a0d12" strokeWidth={6} /> : null}
+function Lines({ lines, over }: { lines: readonly GoalLine[]; over: boolean }) {
+  return lines
+    .filter((line) => line.over === over)
+    .map(({ key, d, tone }) => (
       <path
+        key={key}
         d={d}
         stroke={GOAL_COLOR[tone]}
-        strokeWidth={2}
+        // Several share the gap between two columns of cards.
+        strokeWidth={over ? 1.6 : 2}
         strokeLinecap="round"
         strokeDasharray={DASH[tone]}
         opacity={tone === "waiting" ? 0.75 : tone === "draft" ? 0.6 : 1}
@@ -34,52 +36,48 @@ function Line({ d, tone, halo = false }: { d: string; tone: GoalTone; halo?: boo
             : undefined
         }
       />
-    </>
-  );
+    ));
 }
 
 const LAYER = "pointer-events-none absolute top-0 left-0 overflow-visible";
 
-/** The part of each line that runs behind the cards. */
-export const GoalLines = memo(function GoalLines({ dots }: { dots: readonly GoalDot[] }) {
+/** The lines that run behind the cards. */
+export const GoalLines = memo(function GoalLines({ lines }: { lines: readonly GoalLine[] }) {
   return (
     <g fill="none">
-      {dots.map((dot) => (
-        <g key={dot.goal.id}>
-          {dot.trunk ? <Line d={dot.trunk} tone={dot.tone} /> : null}
-          {dot.branches.map((b) => (
-            <Line key={b.nodeId} d={b.curve} tone={b.tone} />
-          ))}
-        </g>
-      ))}
+      <Lines lines={lines} over={false} />
     </g>
   );
 });
 
-/** Lines between packed cards, and the dots, which stay on top. */
+/** The dot on what holds something the owner has to check. */
+const NEEDS = "absolute size-2 rounded-full bg-amber-500 shadow-[0_0_0_2px_#0a0d12]";
+/** Zoomed out, junctions grow away from the goals below them, and goals grow half as much. */
+const FOLDER_SIZE = { scale: "var(--port-scale, 1)", transformOrigin: "50% 90%" } as CSSProperties;
+const GOAL_SIZE = { scale: "calc(0.5 + var(--port-scale, 1) / 2)" } as CSSProperties;
+
+/** The folders' junctions, the goals, and the lines in the gaps between cards. */
 export const GoalDots = memo(function GoalDots(props: {
-  readonly dots: readonly GoalDot[];
+  readonly map: GoalMapLayout;
+  readonly tree: GoalTree;
   readonly goals: readonly Goal[];
   readonly names: boolean;
   /** The goal that is open, dragged or a drop target. */
   readonly active: readonly string[];
   readonly onToggle: (goalId: string) => void;
 }) {
-  const { dots, goals, active } = props;
+  const { map, tree, goals, active } = props;
+  const { dots } = map;
   return (
     <>
       <svg width={1} height={1} fill="none" className={LAYER} style={{ zIndex: 3 }}>
-        {dots.flatMap((dot) =>
-          dot.branches.map((b) =>
-            b.seam ? <Line key={`${dot.goal.id}:${b.nodeId}`} d={b.seam} tone={b.tone} halo /> : null,
-          ),
-        )}
-        {/* What an open goal waits for. */}
+        <Lines lines={map.lines} over />
+        {/* What an open goal waits for in its own folder. For another folder the goal says so. */}
         {dots
           .filter((dot) => active.includes(dot.goal.id))
           .flatMap((dot) =>
             goalsBefore(dot.goal, goals).flatMap((before) => {
-              const from = dots.find((d) => d.goal.id === before.id);
+              const from = dots.find((d) => d.goal.id === before.id && d.home === dot.home);
               if (!from) return [];
               const lift = Math.min(from.y, dot.y) - 34;
               return (
@@ -95,9 +93,41 @@ export const GoalDots = memo(function GoalDots(props: {
             }),
           )}
       </svg>
+      {map.folders.map(({ folder, open, x, y }) => (
+        <button
+          key={folder.id}
+          type="button"
+          data-goal-folder={folder.id}
+          aria-expanded={open}
+          aria-label={`${folder.name}, ${folderText(folder)}`}
+          title={`${folder.name}: ${folderText(folder)}`}
+          onClick={() => toggleFolder(folder.id)}
+          style={
+            {
+              ...FOLDER_SIZE,
+              left: x - 11,
+              top: y - 11,
+              zIndex: 6,
+              "--goal": GOAL_COLOR[folder.tone],
+            } as CSSProperties
+          }
+          className="group/folder absolute flex size-[22px] cursor-pointer items-center justify-center rounded-full outline-none"
+        >
+          <span
+            className={cn(
+              "flex size-[18px] items-center justify-center rounded-full border-2 border-(--goal) text-[10px] leading-none font-bold tabular-nums transition-transform group-hover/folder:scale-115 group-focus-visible/folder:ring-2 group-focus-visible/folder:ring-blue-400",
+              open ? "bg-(--goal) text-[#0a0d12]" : "bg-[#0a0d12] text-slate-200",
+            )}
+          >
+            {folder.count}
+          </span>
+          {folder.needs > 0 ? <span className={cn(NEEDS, "top-0 right-0")} /> : null}
+        </button>
+      ))}
       {dots.map((dot) => {
         const on = active.includes(dot.goal.id);
-        const name = `${dot.goal.title}: ${dot.label}`;
+        const waits = waitsElsewhere(tree, dot.goal, goals).map((w) => w.text);
+        const name = [`${dot.goal.title}: ${dot.label}`, ...waits].join(". ");
         return (
           <div
             key={dot.goal.id}
@@ -114,28 +144,37 @@ export const GoalDots = memo(function GoalDots(props: {
             }}
             style={
               {
-                left: dot.x - 14,
-                top: dot.y - 14,
-                zIndex: 5,
+                left: dot.x - 11,
+                top: dot.y - 11,
                 "--goal": GOAL_COLOR[dot.tone],
               } as CSSProperties
             }
-            className="group/goal absolute flex size-7 cursor-pointer touch-none items-center justify-center rounded-full outline-none"
+            // A name that is cut short shows in full, above its neighbours, while pointed at.
+            className="group/goal absolute z-[5] flex size-[22px] cursor-pointer touch-none items-center justify-center rounded-full outline-none hover:z-[7] focus-visible:z-[7]"
           >
             <span
-              style={{ scale: "var(--port-scale, 1)" } as CSSProperties}
+              style={GOAL_SIZE}
               className={cn(
-                "size-3.5 rounded-full border-[3px] border-(--goal) bg-[#0a0d12] shadow-[0_0_0_3px_#0a0d12] transition-transform group-hover/goal:scale-125 group-focus-visible/goal:ring-2 group-focus-visible/goal:ring-blue-400",
+                "relative size-3.5 rounded-full border-[3px] border-(--goal) bg-[#0a0d12] shadow-[0_0_0_2px_#0a0d12] transition-transform group-hover/goal:scale-125 group-focus-visible/goal:ring-2 group-focus-visible/goal:ring-blue-400",
                 dot.tone === "draft" ? "border-2 border-dashed" : null,
                 on ? "scale-125 bg-(--goal)" : null,
               )}
-            />
+            >
+              {ownerNeeds(dot.goal).length > 0 && dot.tone !== "attention" ? (
+                <span className={cn(NEEDS, "-top-1.5 -right-1.5")} />
+              ) : null}
+            </span>
             {props.names && dot.labelWidth > 0 ? (
               <span
-                style={{ maxWidth: dot.labelWidth }}
-                className="absolute left-[25px] truncate rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-4 font-medium text-slate-200"
+                style={{ "--room": `${dot.labelWidth}px` } as CSSProperties}
+                className={cn(
+                  "absolute left-[22px] max-w-(--room) truncate rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-4 font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
+                  on
+                    ? "text-white underline decoration-(--goal) underline-offset-2"
+                    : "text-slate-200",
+                )}
               >
-                {dot.goal.title}
+                {dot.name}
               </span>
             ) : null}
           </div>
@@ -251,4 +290,3 @@ export function GoalPanel(props: {
     </div>
   );
 }
-
