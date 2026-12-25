@@ -89,6 +89,7 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
   if (goal.status === "draft") return [];
   const needs: OwnerNeed[] = [];
   const open = goal.status !== "done";
+  const passed = goal.status === "review" && !goal.accepted;
   const add = (kind: OwnerNeed["kind"], text: string, task: GoalTask | null, item?: GoalItem) =>
     needs.push({
       key: item?.id ?? task?.id ?? goal.id,
@@ -109,11 +110,12 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
   }
   if (open)
     for (const task of goal.tasks) {
+      // Once the check has passed, the owner approves the goal as a whole.
+      if (task.status === "gate" && passed) continue;
       if (task.status === "gate") add("gate", task.summary ?? `“${task.title}” is ready`, task);
       else if (running(task) && task.wait && OWNER_WAITS.has(task.wait))
         add("session", task.wait, task);
     }
-  const passed = goal.status === "review" && !goal.accepted;
   if (passed || (!open && goal.seen === false)) {
     const work = liveTasks(goal).filter((t) => t.kind === "work");
     needs.push({

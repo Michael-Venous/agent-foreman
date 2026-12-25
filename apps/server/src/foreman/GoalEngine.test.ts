@@ -651,6 +651,110 @@ describe("a paused goal", () => {
   });
 });
 
+describe("a paused goal, found in review", () => {
+  it("tells a stuck session to go on, with the answer it got meanwhile", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    applyReport(store, "a", { state: "question", text: "Which card?" }, now);
+    store.updateTask(film.id, { status: "stuck", wait: "It ended" });
+    await act({ action: "pause", goalId: g.id });
+    expect(stopped).toHaveLength(1);
+    await act({ action: "answer", itemId: store.listItems(g.id)[0]!.id, text: "3090" }, "manager");
+    await minutes(3);
+    expect(told("a")).toHaveLength(1);
+    await act({ action: "resume", goalId: g.id });
+    await minutes(3);
+    expect(told("a")).toHaveLength(2);
+    expect(told("a")[1]).toMatch(/goes on now[^]*3090/);
+    expect(store.getTask(film.id)).toMatchObject({ status: "stuck", wait: "It ended" });
+  });
+
+  it("leaves nothing behind that holds back later messages", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    task(g, "cut", { threadId: "b" });
+    await tick();
+    await act({ action: "pause", goalId: g.id, letFinish: true });
+    done("a");
+    await act({ action: "resume", goalId: g.id });
+    await minutes(2);
+    store.addJobWait("a", ["j1"]);
+    await minutes(1);
+    expect(told("a").at(-1)).toContain("j1: done");
+    end("a");
+    await act({ action: "redo", taskId: film.id, text: "Brighter" });
+    await minutes(1);
+    expect(told("a").at(-1)).toContain("Brighter");
+    const count = told("a").length;
+    await minutes(3);
+    expect(told("a")).toHaveLength(count);
+  });
+
+  it("passes on what comes in while it sends the message to go on", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", brief: "old plan" });
+    await tick();
+    applyReport(store, "a", { state: "question", text: "Which card?" }, now);
+    await act({ action: "pause", goalId: g.id });
+    await act({ action: "resume", goalId: g.id });
+    const [question] = store.listItems(g.id);
+    const { send } = runtime;
+    const racing = makeGoalEngine(store, {
+      ...runtime,
+      send: (input) =>
+        Effect.tap(send(input), () =>
+          input.key.startsWith("goal-resumed")
+            ? Effect.promise(async () => {
+                await act({ action: "save_task", taskId: film.id, brief: "new plan" });
+                await act({ action: "answer", itemId: question!.id, text: "The 3090" });
+              })
+            : Effect.void,
+        ),
+    });
+    await Effect.runPromise(racing.tick);
+    expect(told("a").at(-1)).toContain("old plan");
+    await minutes(3);
+    const later = told("a").slice(2).join("\n");
+    expect(later).toContain("new plan");
+    expect(later).toContain("The 3090");
+    const count = told("a").length;
+    await minutes(3);
+    expect(told("a")).toHaveLength(count);
+  });
+
+  it("never loads the memory twice, also after waiting a while", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", heavy: true });
+    await tick();
+    await act({ action: "pause", goalId: g.id });
+    task(goal("Other"), "other", { threadId: "b", heavy: true });
+    await tick();
+    await act({ action: "resume", goalId: g.id });
+    await minutes(4);
+    expect(told("a")).toHaveLength(1);
+    expect(store.getTask(film.id)!.wait).toContain("memory");
+    done("b");
+    await minutes(1);
+    expect(told("a")).toHaveLength(2);
+  });
+
+  it("asks for notes again before it clears what the owner said meanwhile", async () => {
+    sessions.set("a", { ...idle, hasHistory: true, latestRunRequestedAt: now - MINUTE });
+    const g = goal();
+    task(g, "film", { threadId: "a" });
+    await tick();
+    await act({ action: "pause", goalId: g.id, letFinish: true });
+    end("a");
+    chat("a");
+    await act({ action: "resume", goalId: g.id });
+    await tick();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.fresh).toBe(false);
+    expect(sent[1]!.text).toContain("about to be cleared");
+  });
+});
+
 describe("a question and the session's own chat", () => {
   it("stays open until its session says that the owner answered it", async () => {
     const g = goal();
@@ -768,6 +872,18 @@ describe("the owner's approval", () => {
     expect(open(g, "question")).toEqual([]);
   });
 
+  it("lets other goals go on that waited for work it made needless", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    const cut = task(g, "cut", { threadId: "a", after: [film.id] });
+    const other = task(goal("Other"), "other", { threadId: "b", after: [cut.id] });
+    await tick();
+    expect(status(other.id)).toBe("waiting");
+    await act({ action: "finish", goalId: g.id });
+    await tick();
+    expect(status(other.id)).toBe("working");
+  });
+
   it("gives loose ends to the manager when the session can't take them", async () => {
     const g = goal();
     const film = task(g, "film", { threadId: "a" });
@@ -805,6 +921,39 @@ describe("the owner's approval", () => {
 });
 
 describe("the independent check", () => {
+  it("still sees work that ended after an approved step", async () => {
+    const g = goal("Launch", true);
+    const design = task(g, "design", { threadId: "a", ownerGate: true });
+    task(g, "build", { threadId: "b" });
+    await tick();
+    done("a");
+    done("b");
+    await tick();
+    await act({ action: "accept", taskId: design.id });
+    await tick();
+    expect(store.getGoal(g.id)!.status).toBe("active");
+    expect(store.listTasks(g.id).at(-1)!.kind).toBe("check");
+  });
+
+  it("keeps the owner's OK in place when work is added after it passed", async () => {
+    const g = goal("Launch", true);
+    const film = task(g, "film", { threadId: "a", ownerGate: true });
+    const publish = task(goal("Publish"), "publish", { threadId: "c", after: [film.id] });
+    await tick();
+    done("a");
+    await tick();
+    const { threadId } = store.listTasks(g.id).find((t) => t.kind === "check")!;
+    const passed = { state: "pass", text: "Fine", leftovers: ["Tidy up"] } as const;
+    applyReport(store, threadId!, { ...passed, evidence: met(threadId!) }, now);
+    const itemId = store.listItems(g.id).find((i) => i.kind === "leftover")!.id;
+    await act({ action: "save_task", goalId: g.id, title: "Tidy", sessionId: "b", itemId });
+    await minutes(2);
+    expect(status(publish.id)).toBe("waiting");
+    expect(store.getTask(publish.id)!.wait).toBe("Waiting for your OK on “film”");
+    await act({ action: "accept", taskId: film.id });
+    expect(store.getGoal(g.id)!.status).toBe("active");
+  });
+
   it("runs only when the owner turned it on, and then before their approval", async () => {
     const plain = store.createGoal({ title: "Plain", result: "It works" });
     expect(plain.check).toBe(false);

@@ -26,6 +26,7 @@ import {
   approveGoal,
   expectPause,
   lastWorkTask,
+  openGates,
   looseEnds,
   makeGoalEngine,
   openTasks,
@@ -670,6 +671,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         if (refs.some((ref) => blocked.has(ref)) || waitsOn(store, refs, blocked))
           return yield* refuse("This work waits for the task that asked.");
       }
+      // Work goes on after what was to be the last, so the owner is asked about that one now.
+      if (!task) openGates(store, target.id);
       const saved = task ?? store.createTask(target.id, { title: input.title!.trim() });
       store.updateTask(saved.id, {
         title: input.title?.trim() || undefined,
@@ -762,9 +765,13 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       verdict("task", task.id, true);
       store.updateTask(task.id, { status: "done", wait: null });
       // With the last work approved, so is the goal.
-      const left = store
+      const others = store
         .listTasks(target!.id)
-        .some((t) => t.kind === "work" && !FINISHED.has(t.status));
+        .filter((t) => t.kind === "work" && t.id !== task.id && t.status !== "cancelled");
+      const left = others.some(
+        // The check, if there is one, still has to see work that the owner didn't.
+        (t) => t.status !== "done" || (target!.check && !t.ownerGate),
+      );
       if (!left) yield* goals.together(engine.approve(target!));
       break;
     }
