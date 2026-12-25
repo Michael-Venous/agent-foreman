@@ -105,7 +105,7 @@ import { judgeLine, standing } from "./GoalRounds.ts";
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
 import { getNodeGraphStoreForStateDir } from "./NodeGraphStore.ts";
-import { hardwareState, readComputer } from "./SessionBrief.ts";
+import { hardwareState, readComputer, renderOverdue } from "./SessionBrief.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, runCleanup } from "./SessionCleanup.ts";
 
 const RUNNING = new Set<OrchestrationV2ThreadShell["status"]>([
@@ -1435,9 +1435,10 @@ export const layer = Layer.effect(
         Effect.promise(() =>
           Promise.all(
             // The others are reached over SSH, so ask them less often.
-            (minute++ % 5 === 0 ? ["main", "render", "mac", "laptop"] : ["main"]).map((host) =>
-              readComputer(host).catch(() => undefined),
-            ),
+            (minute++ % 5 === 0
+              ? ["main", "render", "mac", "laptop"]
+              : ["main", ...(renderOverdue() ? ["render"] : [])]
+            ).map((host) => readComputer(host).catch(() => undefined)),
           ),
         ),
       ).pipe(Effect.andThen(Effect.sleep("1 minute"))),

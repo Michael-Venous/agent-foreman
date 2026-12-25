@@ -13,8 +13,9 @@ import {
   type GoalRuntime,
   type SessionState,
 } from "./GoalEngine.ts";
-import { goalDevices } from "./GoalHardware.ts";
+import { goalDevices, type HardwareState } from "./GoalHardware.ts";
 import { goalAction, type GoalActionInput } from "./GoalService.ts";
+import { hungRows, type DeviceJob } from "./HungJobs.ts";
 import type { PlaceHints } from "./NodePlacement.ts";
 import { needsReview, type ReviewRow, type Said } from "./GoalReview.ts";
 import { GoalStore, criterion, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
@@ -37,11 +38,16 @@ let now: number;
 let sessions: Map<string, SessionState>;
 let sent: Array<{ threadId: string; text: string; fresh: boolean; key: string }>;
 let retired: string[];
+let revised: Array<[string, string | null]>;
 let stopped: Array<[string, string]>;
 let placed: Array<[string, PlaceHints]>;
 let failSends: boolean;
 let bootedAt: number;
-let devices: Map<string, { held: boolean; user: string | null; queue: string[] }>;
+type Device = { held: boolean; user: string | null; queue: string[] } & Pick<
+  HardwareState["devices"] extends ReadonlyMap<string, infer D> ? D : never,
+  "job" | "use"
+>;
+let devices: Map<string, Device>;
 let computers: Map<string, { at: number; memory: number | null; disk: number | null }>;
 let sheets: string[];
 let verdict: string | Error;
@@ -94,7 +100,11 @@ const runtime: GoalRuntime = {
       return Effect.succeed(`run-${sent.length}`);
     }),
   queued: () => Effect.succeed([]),
-  revise: () => Effect.succeed(false),
+  revise: (_, key, text) =>
+    Effect.sync(() => {
+      revised.push([key, text]);
+      return false;
+    }),
   hurry: () => Effect.void,
   stop: (id, _key, reason) =>
     Effect.sync(() => {
@@ -168,6 +178,7 @@ beforeEach(() => {
   sessions = new Map(["manager", "a", "b", "c"].map((id) => [id, idle]));
   sent = [];
   retired = [];
+  revised = [];
   stopped = [];
   placed = [];
   failSends = false;
@@ -2764,5 +2775,221 @@ describe("facts and waits", () => {
     engine = makeGoalEngine(store, runtime);
     await wait(60);
     expect(wakes()).toHaveLength(1);
+  });
+});
+
+/**
+ * 25 December 2026: a job of 5 minutes began at 16:45:02, printed its last line at 16:47:19 and held
+ * the 3090 at 0% until 17:36, while a release check and another goal's task waited.
+ */
+describe("jobs that hang", () => {
+  const SECOND = 1000;
+  const TICK = 10 * SECOND;
+  const sleeping = { ...idle, idle: false, background: true, busy: "Waiting for “film frames”" };
+  let began: number;
+  let quiet: number;
+  let hung: DeviceJob;
+  const on = (patch: Partial<Device>, device = "3090") =>
+    devices.set(device, { ...devices.get(device)!, ...patch });
+  const start = (patch: Partial<DeviceJob> = {}, device = "3090") => {
+    began = now;
+    quiet = began + 137 * SECOND;
+    hung = {
+      lease: "2311747-31594839-1798235102.28",
+      id: "5a7d433ad297b740",
+      label: "film frames",
+      session: "fumaris unreal",
+      startedAt: began,
+      estimate: 5 * MINUTE,
+      output: () => ({ at: quiet, line: "PASS film, 1 frame", log: "/jobs/5a7d/output.log" }),
+      ...patch,
+    };
+    on({ user: "c", job: hung }, device);
+  };
+  /** Runs the board every 10 seconds, with the card as `read` says, until someone is told. */
+  const minutesUntil = async (
+    told: () => boolean,
+    limit = 50,
+    read: (at: number) => Partial<Device> = (at) => ({
+      use: { at, percent: at < quiet ? 97 : 0 },
+    }),
+    device = "3090",
+  ) => {
+    for (const end = now + limit * MINUTE; now < end; now += TICK) {
+      on(read(now), device);
+      await tick();
+      if (told()) return (now - quiet) / MINUTE;
+    }
+    return null;
+  };
+  const toC = () => sent.filter((s) => s.threadId === "c" && s.text.includes("may hang"));
+  const toManager = () =>
+    sent.filter((s) => s.threadId === "manager" && s.text.includes("a job may hang"));
+
+  beforeEach(() => {
+    sessions.set("c", sleeping);
+  });
+
+  it("tells its session within 12 minutes when a job waits in the queue", async () => {
+    start();
+    on({ queue: ["c"] });
+    const took = await minutesUntil(() => toC().length > 0);
+    expect(took).toBeLessThanOrEqual(12);
+    const { text } = toC()[0]!;
+    expect(text).toContain("“film frames” (5a7d433ad297b740) on the 3090 has run 13 min of an");
+    expect(text).toContain("PASS film, 1 frame. Log: /jobs/5a7d/output.log");
+    expect(text).toContain("Waiting for that card: 1 queued job.");
+    expect(text).toContain("kill 2311747");
+  });
+
+  it("tells it when a board task lacks the card", async () => {
+    // The card belongs to nobody that asks for it: the job's own session has it.
+    const mine = task(goal("Unreal"), "film", { threadId: "c", devices: ["3090"] });
+    store.updateTask(mine.id, { status: "working", startedAt: now, has: ["3090"], told: ["3090"] });
+    task(goal("Release"), "release check", { threadId: "a", devices: ["3090"] });
+    start();
+    const took = await minutesUntil(() => toC().length > 0);
+    expect(took).toBeLessThanOrEqual(12);
+    expect(toC()[0]!.text).toContain("Waiting for that card: “release check”.");
+  });
+
+  it("tells it when the card's own task waits outside every list for a sharer's job", async () => {
+    const film = task(goal("Incursion"), "Incursion film", { threadId: "a", devices: ["3090"] });
+    store.updateTask(film.id, { status: "working", startedAt: now, has: ["3090"], told: ["3090"] });
+    const guest = task(goal("Unreal"), "frames", {
+      threadId: "c",
+      devices: ["3090"],
+      shared: true,
+    });
+    store.updateTask(guest.id, { status: "working", startedAt: now, told: ["shared 3090"] });
+    start();
+    const took = await minutesUntil(() => toC().length > 0);
+    expect(took).toBeLessThanOrEqual(12);
+    expect(toC()[0]!.text).toContain("Waiting for that card: “Incursion film”.");
+  });
+
+  it("tells the manager instead when the session's own turn waits for the job", async () => {
+    start({ id: null, output: () => null });
+    sessions.set("c", { ...idle, idle: false, working: true, busy: "Working" });
+    on({ queue: ["b"] });
+    const took = await minutesUntil(() => toManager().length > 0);
+    expect(took).toBeLessThanOrEqual(12);
+    expect(toC()).toEqual([]);
+    expect(toManager()[0]!.text).toContain("Its session fumaris unreal can't be woken now");
+    expect(await minutesUntil(() => toManager().length > 1)).toBeNull();
+  });
+
+  it("wakes the manager when the session hasn't settled it ten minutes later", async () => {
+    start();
+    on({ queue: ["b"] });
+    await minutesUntil(() => toC().length > 0);
+    const asked = now;
+    await minutesUntil(() => toManager().length > 0);
+    expect((now - asked) / MINUTE).toBeGreaterThanOrEqual(10);
+    expect((now - asked) / MINUTE).toBeLessThanOrEqual(12);
+    expect(toManager()[0]!.text).toContain("hasn't settled it");
+    end("manager");
+    await minutesUntil(() => false);
+    expect([toC().length, toManager().length]).toEqual([1, 1]);
+    expect(stopped).toEqual([]);
+  });
+
+  it("asks nothing more once the session looked and let the job run", async () => {
+    start();
+    on({ queue: ["b"] });
+    await minutesUntil(() => toC().length > 0);
+    end("c");
+    expect(await minutesUntil(() => toManager().length > 0)).toBeNull();
+    expect(toC()).toHaveLength(1);
+    expect(hungRows(store)[0]).toMatchObject({ left: expect.any(Number), managerTold: null });
+  });
+
+  it("notes a false alarm, and takes back what nobody read yet", async () => {
+    start({ id: null });
+    sessions.set("c", { ...idle, idle: false, working: true, busy: "Working" });
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    on({ queue: ["b"] });
+    await minutesUntil(() => store.listWakes().length > 0);
+    now += TICK;
+    on({ use: { at: now, percent: 80 } });
+    await tick();
+    expect(store.listWakes()).toEqual([]);
+    now += TICK;
+    on({ user: null, job: null });
+    await tick();
+    expect(hungRows(store)[0]).toMatchObject({
+      usedAgain: expect.any(Number),
+      ended: expect.any(Number),
+    });
+  });
+
+  it("takes the message back when the job ends before the session reads it", async () => {
+    start();
+    on({ queue: ["b"] });
+    await minutesUntil(() => toC().length > 0);
+    on({ user: "b", job: { ...hung, lease: "9-9-9" } });
+    await tick();
+    expect(revised).toContainEqual([`hung-job:${hung.lease}`, null]);
+  });
+
+  it("tells once, also across a restart of the server", async () => {
+    start();
+    on({ queue: ["b"] });
+    await minutesUntil(() => toC().length > 0);
+    end("c");
+    engine = makeGoalEngine(store, runtime);
+    await minutesUntil(() => false);
+    expect(toC()).toHaveLength(1);
+  });
+
+  it("says nothing while nobody wants the card, it works, or nobody can read it", async () => {
+    const quietly = async (read?: (at: number) => Partial<Device>) => {
+      engine = makeGoalEngine(store, runtime);
+      start({ lease: `1-1-${now}` });
+      return await minutesUntil(() => toC().length + toManager().length > 0, 50, read);
+    };
+    expect(await quietly()).toBeNull();
+    on({ queue: ["b"] });
+    // One look at a working card in ten minutes is enough.
+    expect(
+      await quietly((at) => ({
+        use: { at, percent: (at - began) % (9 * MINUTE) < TICK ? 60 : 0 },
+      })),
+    ).toBeNull();
+    expect(await quietly(() => ({ use: null }))).toBeNull();
+    // The same old reading again and again is no new look.
+    expect(await quietly(() => ({ use: { at: quiet, percent: 0 } }))).toBeNull();
+    // An unread stretch may have been work.
+    expect(
+      await quietly((at) => ({
+        use: (at - began) % (9 * MINUTE) < 4 * MINUTE ? null : { at, percent: 0 },
+      })),
+    ).toBeNull();
+    start({ lease: "2-2-2", estimate: null });
+    expect(await minutesUntil(() => toC().length > 0)).toBeNull();
+  });
+
+  it("waits for half an hour at most after a long estimate", async () => {
+    start({ estimate: 120 * MINUTE });
+    on({ queue: ["b"] });
+    await minutesUntil(() => toC().length > 0, 200);
+    expect((now - began) / MINUTE).toBeGreaterThan(150);
+    expect((now - began) / MINUTE).toBeLessThan(151);
+  });
+
+  it("tells it from the render PC's readings, a minute apart once the job is late", async () => {
+    start({}, "3080");
+    on({ queue: ["b"] }, "3080");
+    let at = began - MINUTE;
+    const took = await minutesUntil(
+      () => toC().length > 0,
+      50,
+      (time) => {
+        if (time - at >= (time > began + 5 * MINUTE ? MINUTE : 5 * MINUTE)) at = time;
+        return { use: { at, percent: at < quiet ? 97 : 0 } };
+      },
+      "3080",
+    );
+    expect(took).toBeLessThanOrEqual(20);
   });
 });

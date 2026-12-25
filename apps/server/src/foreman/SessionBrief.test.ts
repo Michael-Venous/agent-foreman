@@ -2,8 +2,10 @@ import { isHardwarePolicy, readHardwarePolicy } from "./HardwarePolicy.ts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyRenderRemoteHold,
+  deviceJob,
   mergeUsage,
   parseRenderReservationStatus,
+  renderOverdue,
   resourceCommand,
   sessionMode,
   updateBrief,
@@ -76,8 +78,30 @@ describe("session hardware", () => {
 
 describe("render PC auto-hold display", () => {
   const idleDevices = (): LocalDeviceStatus[] => [
-    { id: "3080", personal: null, given: null, temperature: 34, holder: null, waiting: [], used: 300, total: 12288, utilization: 0, busy: false },
-    { id: "7600", personal: null, given: null, temperature: 39, holder: null, waiting: [], used: 0, total: 8192, utilization: 0, busy: false },
+    {
+      id: "3080",
+      personal: null,
+      given: null,
+      temperature: 34,
+      holder: null,
+      waiting: [],
+      used: 300,
+      total: 12288,
+      utilization: 0,
+      busy: false,
+    },
+    {
+      id: "7600",
+      personal: null,
+      given: null,
+      temperature: 39,
+      holder: null,
+      waiting: [],
+      used: 0,
+      total: 8192,
+      utilization: 0,
+      busy: false,
+    },
   ];
 
   it("marks SSH auto-hold only on the active GPU and distinguishes it from manual reservations", () => {
@@ -160,5 +184,35 @@ describe("reservations and GPU usage", () => {
       device({ personal: 5, utilization: 90, busy: true }),
     ]);
     expect(mergeUsage([reserved])).toEqual([reserved]);
+  });
+
+  it("looks closer at the render PC only while a job there is late", () => {
+    const holder = (eta: number | null) => ({
+      lease: "12-34-1000.5",
+      task: "Bake",
+      session: "film",
+      contact: "a",
+      eta,
+      borrowed: false,
+      root: "a",
+      priority: 0,
+      position: undefined,
+      profile: false,
+      queued: null,
+      duration: 60,
+      waitSeconds: undefined,
+      job: undefined,
+    });
+    const device = (id: string, eta: number | null) =>
+      ({ id, holder: holder(eta) }) as LocalDeviceStatus;
+    expect(renderOverdue([device("3080", 5000)], 6000)).toBe(true);
+    expect(renderOverdue([device("7600", 7000), device("3090", 5000)], 6000)).toBe(false);
+    expect(renderOverdue([device("3080", null)], 6000)).toBe(false);
+    expect(renderOverdue(undefined, 6000)).toBe(false);
+    expect(deviceJob(holder(5000))).toMatchObject({
+      id: null,
+      startedAt: 1_000_500,
+      estimate: 60_000,
+    });
   });
 });

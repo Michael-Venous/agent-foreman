@@ -7,8 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { HardwareState } from "./GoalHardware.ts";
 import { readHardwarePolicy } from "./HardwarePolicy.ts";
+import type { DeviceJob } from "./HungJobs.ts";
 import { liveReading } from "./liveReading.ts";
 import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
+import { lastOutput } from "./SubmittedJobs.ts";
 
 type Store = Pick<T3NodeGraphStore, "getMeta" | "setMeta" | "listScratchlist">;
 export type SessionMode = "personal" | "lean" | "bare";
@@ -343,11 +345,7 @@ export function applyRenderRemoteHold(
       targetIds = new Set(["3080", "7600"]);
     } else {
       const busyRenderIds = devices
-        .filter(
-          (d) =>
-            (d.id === "3080" || d.id === "7600") &&
-            (d.busy || (d.utilization ?? 0) > 5),
-        )
+        .filter((d) => (d.id === "3080" || d.id === "7600") && (d.busy || (d.utilization ?? 0) > 5))
         .map((d) => d.id);
       // Never falsely mark an idle RX 7600 as held during a non-desktop SSH auto-hold cooldown.
       targetIds = new Set(busyRenderIds.length > 0 ? busyRenderIds : ["3080"]);
@@ -361,9 +359,7 @@ export function applyRenderRemoteHold(
     else targetIds = new Set(["3080", "7600"]);
   }
 
-  return devices.map((d) =>
-    targetIds.has(d.id) ? { ...d, holder: remote.holder } : d,
-  );
+  return devices.map((d) => (targetIds.has(d.id) ? { ...d, holder: remote.holder } : d));
 }
 
 async function renderDevice(): Promise<RenderRemoteStatus> {
@@ -453,7 +449,11 @@ export function describeDevices(devices: readonly LocalDeviceStatus[]) {
 }
 
 function describePolicy(value: unknown) {
-  const { allowed, priority = {}, profile } = (value ?? {}) as {
+  const {
+    allowed,
+    priority = {},
+    profile,
+  } = (value ?? {}) as {
     allowed?: string[];
     priority?: Record<string, number>;
     profile?: boolean;
@@ -480,7 +480,9 @@ export async function resourceReport(id: string, planned = false) {
   return [
     ...(planned
       ? []
-      : [policy ? describePolicy(policy.policy) : "Your pins could not be read; see `gpu policy`."]),
+      : [
+          policy ? describePolicy(policy.policy) : "Your pins could not be read; see `gpu policy`.",
+        ]),
     ...(merged ? describeDevices(merged) : ["The queue could not be read; try `gpu status`."]),
   ].join("\n");
 }
@@ -508,22 +510,58 @@ export function monitorSystems() {
   };
 }
 
-type Readable = { memory_free?: number | null; disk_free?: number | null };
+type Readable = {
+  memory_free?: number | null;
+  disk_free?: number | null;
+  cards?: Record<string, { utilization?: number | null }>;
+};
 const share = (percent: number | null | undefined) =>
   typeof percent === "number" ? percent / 100 : null;
-const computers = new Map<string, HardwareState["computers"] extends ReadonlyMap<string, infer V> ? V : never>();
-/** Reads a computer's free memory and disk for the goal scheduler. */
+const computers = new Map<
+  string,
+  HardwareState["computers"] extends ReadonlyMap<string, infer V> ? V : never
+>();
+/** How busy each card of the render PC was at its latest reading. */
+const cardUse = new Map<string, { readonly at: number; readonly percent: number }>();
+const RENDER_CARDS = ["3080", "7600"];
+/** Whether a job on the render PC is past its estimate, so its cards are worth a closer look. */
+export const renderOverdue = (
+  devices: readonly LocalDeviceStatus[] | undefined = locks.peek().value,
+  now = wallTime(),
+) => !!devices?.some((d) => RENDER_CARDS.includes(d.id) && (d.holder?.eta ?? now) < now);
+
+/** Reads a computer's free memory and disk, and its cards, for the goal scheduler. */
 export async function readComputer(host: string) {
   const reading = (await machines.find((m) => m.host === host)?.reading.current()) as
     | Readable
     | null
     | undefined;
   if (!reading) return;
+  const at = wallTime();
   computers.set(host, {
-    at: wallTime(),
+    at,
     memory: share(reading.memory_free),
     disk: share(reading.disk_free),
   });
+  for (const id of host === "render" ? RENDER_CARDS : []) {
+    const percent = reading.cards?.[id]?.utilization;
+    if (typeof percent === "number") cardUse.set(id, { at, percent });
+  }
+}
+
+/** A job of the queue as the hang check needs it. */
+export function deviceJob(job: PublicJob): DeviceJob | null {
+  if (!job.lease) return null;
+  const { lease, job: id, duration, task: label } = job;
+  return {
+    lease,
+    id: id ?? null,
+    label,
+    session: job.session,
+    startedAt: Number(lease.split("-").at(-1)) * 1000,
+    estimate: duration ? duration * 1000 : null,
+    output: () => (id ? lastOutput(id) : null),
+  };
 }
 
 /** What the goal scheduler plans with. It never waits for a slow driver or an offline computer. */
@@ -531,15 +569,20 @@ export async function hardwareState(): Promise<HardwareState> {
   const { devices, remote } = await resourceStatus();
   // The render PC's guard also holds it for a moment after any remote login. Only a person counts.
   const person = remote?.mode === "manual" || remote?.ownerOnDesktop === true;
+  const now = wallTime();
   return {
     devices: new Map(
       (devices ?? []).map((d) => [
         d.id,
         {
+          job: d.holder && d.holder !== remote?.holder ? deviceJob(d.holder) : null,
+          use:
+            d.utilization === null
+              ? (cardUse.get(d.id) ?? null)
+              : { at: now, percent: d.utilization },
           held: d.personal !== null || (person && d.holder !== null && d.holder === remote?.holder),
           // The guard's own automatic hold is nobody's job.
-          user:
-            d.holder && d.holder !== remote?.holder ? d.holder.root || d.holder.contact : null,
+          user: d.holder && d.holder !== remote?.holder ? d.holder.root || d.holder.contact : null,
           queue: d.waiting.map((job) => job.root || job.contact),
         },
       ]),

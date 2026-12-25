@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { isJob, jobNames, jobsEnded, jobsOnlyWaitedFor } from "./SubmittedJobs.ts";
+import { isJob, jobNames, jobsEnded, jobsOnlyWaitedFor, lastOutput } from "./SubmittedJobs.ts";
 
 const root = mkdtempSync(join(tmpdir(), "jobs-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -39,5 +39,13 @@ describe("submitted jobs", () => {
     expect(jobsOnlyWaitedFor([`gpu wait ${bake}`, "bash chain.sh"], root)).toBeNull();
     expect(jobsOnlyWaitedFor([`for j in ${bake} dddddd…`], root)).toBeNull();
     expect(jobsOnlyWaitedFor([], root)).toBeNull();
+  });
+
+  it("gives the last line that a job printed", () => {
+    expect(lastOutput(bake, root)).toBeNull();
+    writeFileSync(join(root, bake, "output.log"), `${"x".repeat(9000)}\nframe 1\rframe 2\n\n`);
+    expect(lastOutput(bake, root)).toMatchObject({ line: "frame 2" });
+    writeFileSync(join(root, bake, "output.log"), "");
+    expect(lastOutput(bake, root)).toMatchObject({ line: "" });
   });
 });

@@ -1,5 +1,6 @@
 import { devices as goalDevices } from "./HardwarePolicy.ts";
 import type { GoalTask } from "./GoalStore.ts";
+import type { DeviceJob } from "./HungJobs.ts";
 
 /**
  * Decides which goal task has which device. A device belongs to one task at a time, and `gpu`
@@ -19,6 +20,9 @@ export interface HardwareState {
       /** The session whose job has it now. */
       readonly user: string | null;
       readonly queue: readonly string[];
+      readonly job?: DeviceJob | null;
+      /** How busy the card was when it was last read. Missing when nobody knows. */
+      readonly use?: { readonly at: number; readonly percent: number } | null;
     }
   >;
   /** Free share of memory and disk per computer, from its latest reading. */

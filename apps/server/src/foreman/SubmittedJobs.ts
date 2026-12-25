@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -37,7 +37,8 @@ const gone = ({ pid, start_key }: JobStatus) => {
   }
 };
 
-export const isJob = (id: string, root = JOBS) => /^[0-9a-f]{16}$/.test(id) && read(id, root) !== null;
+export const isJob = (id: string, root = JOBS) =>
+  /^[0-9a-f]{16}$/.test(id) && read(id, root) !== null;
 
 export const isLiveJob = (id: string, root = JOBS) => {
   const job = read(id, root);
@@ -50,6 +51,26 @@ export const jobNames = (ids: readonly string[], root = JOBS) =>
     .filter((id) => isLiveJob(id, root))
     .map((id) => nameOf(id, read(id, root)))
     .join(" and ") || "its device job";
+
+/** The last line a job printed, shortened, and when. */
+export function lastOutput(id: string, root = JOBS) {
+  const log = join(root, id, "output.log");
+  try {
+    const file = openSync(log, "r");
+    try {
+      const { size, mtimeMs } = fstatSync(file);
+      const end = Buffer.alloc(Math.min(size, 4096));
+      readSync(file, end, 0, end.length, size - end.length);
+      const lines = end.toString("utf8").split(/[\r\n]+/);
+      const line = lines.findLast((l) => l.trim() !== "")?.trim() ?? "";
+      return { at: mtimeMs, line: line.length > 200 ? `${line.slice(0, 200)}…` : line, log };
+    } finally {
+      closeSync(file);
+    }
+  } catch {
+    return null;
+  }
+}
 
 /** A line per job once all have ended, or null while one still runs. */
 export function jobsEnded(ids: readonly string[], root = JOBS): readonly string[] | null {
@@ -76,6 +97,7 @@ export function jobsOnlyWaitedFor(
   const found = commands.map((command) =>
     command.endsWith("…") ? [] : (command.match(JOB_ID) ?? []).filter((id) => isJob(id, root)),
   );
-  if (found.length === 0 || found.some((ids) => !ids.some((id) => isLiveJob(id, root)))) return null;
+  if (found.length === 0 || found.some((ids) => !ids.some((id) => isLiveJob(id, root))))
+    return null;
   return [...new Set(found.flat())];
 }

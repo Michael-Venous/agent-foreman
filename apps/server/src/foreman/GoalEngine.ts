@@ -101,6 +101,19 @@ import {
   roundsText,
   standing,
 } from "./GoalRounds.ts";
+import {
+  ANSWER_MS,
+  hungLongEnough,
+  hungRows,
+  isFarPast,
+  isUsed,
+  makeCardWatch,
+  managerText,
+  saveHungRow,
+  sessionText,
+  wantedBy,
+  type HungRow,
+} from "./HungJobs.ts";
 import type { PlaceHints } from "./NodePlacement.ts";
 import { makeKeeper, type GoalMail } from "./GoalQueue.ts";
 import type {
@@ -1987,6 +2000,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   const idleWatch = makeIdleWatch();
   const computerWatch = makeComputerWatch();
+  const cardWatch = makeCardWatch();
 
   /** Wakes the manager the first time something is noticed, and again only after it was solved. */
   const report = (found: {
@@ -2348,6 +2362,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
 
     count(running, hardware);
+    yield* hungJobs(plan, lacking);
     const found = computerWatch(hardware);
     const idle = yield* idleNotice(plan, lacking);
     const stopped = pauseNotices(lacking);
@@ -2762,6 +2777,103 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       clear: known.filter((key) => key.startsWith("paused:") && !waits.has(key)),
     };
   };
+
+  /**
+   * Tells the session of a job that seems to hang while other work wants its card, once, and the
+   * manager when that session can't hear it or hasn't settled it. The job itself is left alone.
+   */
+  const hungJobs = Effect.fnUntraced(function* (plan: Plan, lacking: readonly GoalTask[]) {
+    const now = runtime.now();
+    const manager = store.getMeta("manager");
+    const idle = cardWatch(plan.hardware);
+    const tellManager = (row: HungRow) => {
+      const wake = managerText(row, now);
+      if (manager) store.addWake(manager, wake);
+      saveHungRow(store, { ...row, managerTold: now, wake });
+    };
+    /** What still waits to be read is no longer true. */
+    const withdraw = Effect.fnUntraced(function* (row: HungRow) {
+      if (row.sessionTold) yield* runtime.revise(row.session, `hung-job:${row.lease}`, null);
+      store.clearWakes(store.listWakes().flatMap((w) => (w.text === row.wake ? [w.id] : [])));
+    });
+
+    const rows = hungRows(store);
+    for (const row of rows) {
+      const state = plan.hardware.devices.get(row.device);
+      if (row.ended || !state) continue;
+      if (state.job?.lease !== row.lease) {
+        saveHungRow(store, { ...row, ended: now });
+        yield* withdraw(row);
+        continue;
+      }
+      if (row.usedAgain) continue;
+      if (isUsed(state.use, row)) {
+        saveHungRow(store, { ...row, usedAgain: now });
+        yield* withdraw(row);
+        continue;
+      }
+      if (row.left || row.managerTold || row.sessionTold === null) continue;
+      const session = yield* runtime.session(row.session);
+      const quiet = session.idle || session.background === true;
+      if (
+        quiet &&
+        session.latestRunStatus === "completed" &&
+        (session.latestRunCompletedAt ?? 0) > row.sessionTold
+      )
+        saveHungRow(store, { ...row, left: now });
+      else if (now - row.sessionTold >= ANSWER_MS) tellManager(row);
+    }
+
+    for (const [device, spell] of idle) {
+      const { job, user, queue } = plan.hardware.devices.get(device)!;
+      if (!job || !user || job.estimate === null || rows.some((r) => r.lease === job.lease))
+        continue;
+      if (!isFarPast(job, now) || !hungLongEnough(spell)) continue;
+      const wanted = wantedBy(device, user, {
+        queue,
+        lacking,
+        holders: [plan.owners.get(device), plan.kept.get(device)?.task],
+      });
+      if (wanted === null) continue;
+      const row: HungRow = {
+        lease: job.lease,
+        device,
+        job: job.id,
+        label: job.label,
+        session: user,
+        name: job.session || user,
+        startedAt: job.startedAt,
+        estimate: job.estimate,
+        idleSince: spell.since,
+        wanted,
+        sessionTold: null,
+        managerTold: null,
+      };
+      const session = yield* runtime.session(user);
+      // In a turn, a job without an ID is most likely what that turn waits for.
+      const hears =
+        reachable(session) &&
+        (session.idle ||
+          session.background === true ||
+          (session.working === true && job.id !== null));
+      const told =
+        hears &&
+        (yield* runtime
+          .send({
+            threadId: user,
+            key: `hung-job:${job.lease}`,
+            text: sessionText(row, job, now),
+            mode: "auto",
+            from: manager,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+          ));
+      if (told) saveHungRow(store, { ...row, sessionTold: now });
+      else tellManager(row);
+    }
+  });
 
   /** One message for all devices that sit unused while a task that could start now needs them. */
   const idleNotice = Effect.fnUntraced(function* (plan: Plan, lacking: readonly GoalTask[]) {
