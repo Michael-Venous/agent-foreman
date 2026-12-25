@@ -71,6 +71,7 @@ const BEFORE = [
   /(?:^|[,;]\s*|\b(?:but|and|so|please)\s+)(?:don['’]?t|dont|do not|no|never)\b(?!\s+(?:need|have|worry|want))[^.!?]*\b(?:until|till|til|unless|before|without)\s+(?:a\s+|you\s+(?:have|get|ask)\s+)?(?:i\b|i['’]|me\b|my\b|asking|approve|approval|(?:the )?(?:ok|okay|go)\b)/i,
   /^(?:(?:don['’]?t|dont|do not)\s+(?!need|have|want|worry)\p{L}+|no\s+(?!need|idea|worries)\p{L}+)(?:\s+(?!until|if)\S+){0,5}\s+yet\b/iu,
   /^before you\b.*\b(?:ask|show|check with|wait for|tell|confirm with)\s+(?:me|my)\b/i,
+  /\b(?:after|once|when|until|till)\s+i(?:['’]ve| have)?\s+(?:approved?|ok|okay|confirm(?:ed)?|sign(?:ed)? off|accept(?:ed)?|review(?:ed)?)\b/i,
   /^i(?:['’]ll| will| want to| need to| have to| must)?\s+(?:sign off|approve|decide|confirm|review)\b[^,;:]*\b(?:before|first)\b/i,
 ];
 
@@ -121,8 +122,10 @@ export function hear(
   const found: Heard[] = [];
   let answered = false;
   for (const line of lines(text)) {
-    if (ASKS.test(line) || ASKS.test(bare(line))) continue;
     const said = bare(line);
+    // "Could you keep it darker?" asks for it. "Do it, ok?" and "is it done?" are questions.
+    if (ASKS.test(line) || (!/^\W*(?:can|could|would|will) you\b/i.test(line) && ASKS.test(said)))
+      continue;
     const add = (kind: WordKind) => found.push({ kind, words: line });
     const named = STOPS_NAMED.exec(said)?.[1];
     if (NOTHING.test(said) || (named && isTask(named))) {
@@ -141,6 +144,8 @@ export function hear(
     const goes =
       GOES.test(said) ||
       HANDS_OUT.test(said) ||
+      /^have \p{L}+ (?:continue|proceed|resume)\b/iu.test(said) ||
+      /\bgive\b[^.!?]*\bthe (?:go[- ]?ahead|go|ok|green light)\b/i.test(line) ||
       GOES_LATER.test(line) ||
       PERMITS.test(line) ||
       (!answered && YES.test(line));
