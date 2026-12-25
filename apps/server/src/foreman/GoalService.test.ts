@@ -82,6 +82,7 @@ beforeEach(async () => {
     together: (changes) => changes,
     sessionNames: Effect.succeed(new Map([["s", "film"]])),
     findSession: (reference) => Effect.succeed(reference),
+    said: () => [],
     startCleanup: () => Effect.die("unused"),
     cleaning: () => false,
   };

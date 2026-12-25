@@ -62,6 +62,16 @@ import {
   type GoalView,
 } from "./GoalStore.ts";
 import {
+  agree,
+  answerTo,
+  coversEdit,
+  keepAccepted,
+  keepFiles,
+  openHolds,
+  partsText,
+  quotedFrom,
+} from "./GoalAgreed.ts";
+import {
   folderFor,
   logChanged,
   logReview,
@@ -70,6 +80,7 @@ import {
   reviewLog,
   reviewText,
   runReview,
+  type Said,
 } from "./GoalReview.ts";
 import { judgeLine, standing } from "./GoalRounds.ts";
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
@@ -326,6 +337,8 @@ export interface Goals {
   /** Runs several changes with no task starting in between. */
   readonly together: <A, E>(changes: Effect.Effect<A, E>) => Effect.Effect<A, E>;
   readonly sessionNames: Effect.Effect<ReadonlyMap<string, string>>;
+  /** What the owner wrote in these chats, oldest first. */
+  readonly said: (threads: readonly string[]) => readonly Said[];
   /** Finds a session by ID or title, so agents can name one the way the owner does. */
   readonly findSession: (reference: string) => Effect.Effect<string, Error>;
   /** Deletes the finished sessions on a list the owner approved, and repeats daily from then on. */
@@ -349,6 +362,10 @@ export const goalActionFields = {
   doneWhen: texts,
   boundaries: text,
   approach: text,
+  agreed: texts.annotate({
+    description:
+      "On save_goal: absolute paths of agreed plans, or path.md#Heading. The board keeps a copy and compares.",
+  }),
   check: Schema.optional(Schema.Boolean).annotate({
     description:
       "A fresh session checks the finished goal before the owner sees it. Off unless the owner asks for it.",
@@ -446,6 +463,24 @@ function waitsOn(
 const OLD_NOTE = "(asked before your part above was updated, which counts first) ";
 
 const refuse = (message: string) => Effect.fail(new Error(message));
+const attempt = <A>(run: () => A) =>
+  Effect.try({ try: run, catch: (error) => new Error((error as Error).message) });
+
+/** What a manager's edit would do to what the owner agreed: each old line beside its new one. */
+function agreedEdits(goal: Goal, input: GoalActionInput, doneWhen: Goal["doneWhen"] | undefined) {
+  const same = (a: string, b: string) =>
+    a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+  const pairs = [
+    ["the result", goal.result, input.result?.trim() || goal.result],
+    ["the boundaries", goal.boundaries, input.boundaries ?? goal.boundaries],
+    ...(doneWhen
+      ? goal.doneWhen.map(
+          (c) => [c.id, c.text, doneWhen.find((d) => d.id === c.id)?.text ?? ""] as const,
+        )
+      : []),
+  ] as const;
+  return pairs.filter(([, before, after]) => !same(before, after));
+}
 
 /** All that may change once a task has started. */
 const RUNNING_FIELDS = new Set([
@@ -538,6 +573,25 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     accepted: boolean,
     said = input.text?.trim() ?? "",
   ) => store.addVerdict({ kind, subject, accepted, by: owner ? "owner" : "manager", text: said });
+  /** The owner's words in the manager's chat and those of the goal's sessions. */
+  const said = (goalId: string) =>
+    attempt(() =>
+      goals.said([
+        ...new Set([
+          ...(owner ? [] : [actor.threadId]),
+          ...store.listTasks(goalId).flatMap((t) => t.threadId ?? []),
+        ]),
+      ]),
+    );
+  /** Only the owner releases what they still have to decide. */
+  const undecided = (goalId: string, of?: string) => {
+    const holds = owner ? [] : openHolds(store, goalId, of);
+    return holds.length === 0
+      ? Effect.void
+      : refuse(
+          `The owner still decides ${holds.map((i) => `${i.id}: ${partsText(i)}`).join("; ")}. Answer those first with their exact words.`,
+        );
+  };
   let touched = target;
   let taskId = task?.id ?? null;
   let note: string | null = null;
@@ -566,16 +620,37 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         return yield* refuse("These goals would wait for each other.");
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
       const edited = input.doneWhen
-        ? yield* Effect.try({
-            try: () =>
-              editRequirements(
-                target ?? { doneWhen: [] },
-                target ? store.listProofs(target.id) : [],
-                input.doneWhen!,
-              ),
-            catch: (error) => new Error((error as Error).message),
-          })
+        ? yield* attempt(() =>
+            editRequirements(
+              target ?? { doneWhen: [] },
+              target ? store.listProofs(target.id) : [],
+              input.doneWhen!,
+            ),
+          )
         : null;
+      const edits =
+        target && target.approval !== null ? agreedEdits(target, input, edited?.doneWhen) : [];
+      const files = yield* attempt(() => keepFiles(input.agreed ?? []));
+      let words = owner ? "Edited on the board" : "";
+      if (
+        target &&
+        !owner &&
+        (edits.length > 0 || (files.length > 0 && target.approval !== null))
+      ) {
+        // Boundaries often quote the owner themselves, which is as good.
+        const quoted = [input.text, input.result, input.boundaries, ...(input.doneWhen ?? [])];
+        const found = quotedFrom(
+          yield* said(target.id),
+          quoted.filter(Boolean).join("\n"),
+          target.createdAt,
+        );
+        const own = edits.filter(([, before, after]) => !coversEdit(found, before, after));
+        if (own.length > 0 || found.length === 0)
+          return yield* refuse(
+            `Nothing was saved. The owner agreed ${own.map(([name]) => name).join(", ") || "what is kept"}, so changing it takes their exact words on it, quoted in text. Code finds none that you quote. If they didn't say it, ask them. New doneWhen lines, briefs and tasks need no words.`,
+          );
+        words = found.map((f) => f.words).join(" ");
+      }
       note = edited?.note ?? null;
       const saved = target ?? store.createGoal({ title: input.title!, result: input.result! });
       if (!target && sessionId)
@@ -593,8 +668,13 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       } as Parameters<GoalStore["updateGoal"]>[1]);
       touched = store.getGoal(saved.id);
       if (target && touched) noteReworded(store, target, touched);
-      const words = (g: Goal) => JSON.stringify([g.result, g.boundaries, requirementLines(g)]);
-      if (target && touched && words(target) !== words(touched)) engine.announce(touched);
+      if (edits.length > 0 || files.length > 0)
+        // Before the approval, this is what the owner will approve.
+        if (target?.approval) agree(store, { goalId: saved.id, words, parts: null, files });
+        else
+          store.addAgreed({ goalId: saved.id, words: "Before the approval", parts: null, files });
+      const reads = (g: Goal) => JSON.stringify([g.result, g.boundaries, requirementLines(g)]);
+      if (target && touched && reads(target) !== reads(touched)) engine.announce(touched);
       break;
     }
     case "save_task": {
@@ -663,6 +743,10 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         ((asked?.kind !== "question" && asked?.kind !== "leftover") || asked.status !== "open")
       )
         return yield* refuse("That question or loose end is not open.");
+      if (asked?.parts)
+        return yield* refuse(
+          "Only the owner settles that one. Plan the work without itemId, and pass on their exact words with answer.",
+        );
       if (asked?.kind === "question") {
         const asking = asked.taskId ? store.getTask(asked.taskId) : null;
         const session = sessionId || task?.threadId;
@@ -764,7 +848,11 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
     case "accept": {
       if (task?.status !== "gate") return yield* refuse("That task is not waiting for an OK.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
+      yield* undecided(task.goalId, task.id);
       verdict("task", task.id, true);
+      yield* attempt(() =>
+        keepAccepted(store, task, input.text?.trim() || "Accepted on the board"),
+      );
       store.updateTask(task.id, { status: "done", wait: null });
       // With the last work approved, so is the goal.
       const others = store
@@ -782,6 +870,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (target.status === "done") break;
       if (target.status === "draft" && !owner) return yield* refuse("It hasn't started yet.");
       if (!owner && !input.text?.trim()) return yield* refuse("Quote the owner's OK in text.");
+      yield* undecided(target.id);
       if (target.status === "review") verdict("goal", target.id, true);
       yield* goals.together(engine.approve(target));
       break;
@@ -796,6 +885,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (again.status === "gate") verdict("task", again.id, false);
       else if (target.status === "review" || target.status === "done")
         verdict("goal", target.id, false);
+      if (owner) agree(store, { goalId: target.id, words: note, parts: null });
       reopenTask(store, again, note);
       store.updateGoal(target.id, {
         status: "active",
@@ -830,8 +920,19 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       const reply = input.text?.trim() ?? "";
       if (touched?.status === "paused")
         note = "Its goal is paused, so its session gets this when it goes on.";
+      if (item.parts !== null && !owner) {
+        const found = yield* said(item.goalId);
+        const decision = yield* attempt(() => answerTo(found, reply, item));
+        if (!decision)
+          return yield* refuse(
+            `Only the owner decides this, on the board or in chat. Code finds no message of theirs since ${item.id} was asked that you quote and that decides ${partsText(item)}.`,
+          );
+        yield* engine.answer(item.id, decision.words, undefined, true, decision.parts);
+        break;
+      }
       if (item.kind !== "look") {
         yield* engine.answer(item.id, reply, undefined, !owner);
+        if (owner && reply) store.setByOwner(item.id);
         break;
       }
       // The manager may pass on words that are neither a yes nor a no.
@@ -844,6 +945,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         accepted,
         !owner,
       );
+      if (owner) store.setByOwner(item.id);
       if (owner) verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted!);
       break;
     }
@@ -854,6 +956,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         break;
       }
       if (!target) return yield* refuse("Choose a goal or task.");
+      yield* undecided(target.id);
       const running = openTasks(store.view(target)).some((t) => t.status === "working");
       if (running && !owner) return yield* refuse("Sessions are working on it. Pause it first.");
       if (!owner && looseEnds(store.view(target)).length > 0)
@@ -1109,6 +1212,7 @@ export const layer = Layer.effect(
         Effect.map((listed) => new Map(listed.map((t) => [String(t.id), t.title]))),
         Effect.catch(() => Effect.succeed(new Map<string, string>())),
       ),
+      said: (chats) => ownerWords(config.stateDir, chats, 200),
       findSession: (reference) =>
         threads.listProjectThreads({ includeSubagents: false }).pipe(
           Effect.mapError((cause) => new Error(String(cause))),

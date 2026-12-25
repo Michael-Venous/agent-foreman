@@ -364,7 +364,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   return (
     <li className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
       <div className="text-[11px] font-medium text-muted-foreground">
-        {KINDS[kind]}
+        {item?.parts ? "Your decision" : KINDS[kind]}
         {named ? ` · ${goal.title}` : null}
       </div>
       <p className="text-sm whitespace-pre-wrap">{plain(need.text)}</p>
@@ -389,15 +389,36 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
           The next task waits for you until {clock(item.holdUntil)}
         </p>
       ) : null}
+      {item?.parts ? (
+        <p className="text-xs text-amber-500">
+          This isn&apos;t what you agreed. Nothing replaces{" "}
+          {item.parts.length > 0 ? item.parts.join(", ") : "it"} until you answer.
+          {item.parts.length > 1 ? " Name one to decide only that one." : null}
+        </p>
+      ) : null}
       {kind === "session" ? (
         <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
       ) : kind === "question" ? (
-        <Reply
-          placeholder="Your answer"
-          send="Answer"
-          busy={busy}
-          onSend={(text) => act({ action: "answer", itemId: item!.id, text })}
-        />
+        <>
+          <Reply
+            placeholder={item?.parts ? "What should happen instead?" : "Your answer"}
+            send="Answer"
+            busy={busy}
+            onSend={(text) => act({ action: "answer", itemId: item!.id, text })}
+          />
+          {item?.parts ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                void act({ action: "answer", itemId: item.id, text: "Keep it as we agreed." })
+              }
+            >
+              Keep what we agreed
+            </Button>
+          ) : null}
+        </>
       ) : replying ? (
         <Reply
           placeholder="What is missing?"

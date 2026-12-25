@@ -5,8 +5,9 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
-  applyReport,
+  applyReport as report,
   expectPause,
+  type GoalReport,
   approveGoal,
   makeGoalEngine,
   type GoalRuntime,
@@ -14,7 +15,7 @@ import {
 } from "./GoalEngine.ts";
 import { goalDevices } from "./GoalHardware.ts";
 import { goalAction, type GoalActionInput } from "./GoalService.ts";
-import { needsReview, type ReviewRow } from "./GoalReview.ts";
+import { needsReview, type ReviewRow, type Said } from "./GoalReview.ts";
 import { GoalStore, criterion, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
 
 const MINUTE = 60_000;
@@ -49,6 +50,25 @@ let slow: Promise<void> | null;
 let log: Array<ReviewRow & { changed: string }>;
 let liveJobs: Set<string>;
 let engine: ReturnType<typeof makeGoalEngine>;
+/** What the owner wrote in the chats. */
+let said: Said[];
+
+/** Most tests are about something else, so their results are as agreed. */
+const applyReport = (_: GoalStore, id: string, input: GoalReport, at = now) => {
+  const goalId = store.taskForThread(id)?.goalId;
+  const version = goalId ? store.listAgreed(goalId).at(-1)?.version : undefined;
+  return report(
+    store,
+    id,
+    input.state === "done" ? { version, deviations: [], ...input } : input,
+    at,
+    said,
+  );
+};
+const says = (text: string) => {
+  now += MINUTE;
+  said.push({ at: new Date(now).toISOString(), where: "film", text });
+};
 
 const runtime: GoalRuntime = {
   now: () => now,
@@ -154,6 +174,7 @@ beforeEach(() => {
   slow = null;
   log = [];
   liveJobs = new Set();
+  said = [];
   engine = makeGoalEngine(store, runtime);
 });
 afterEach(() => {
@@ -497,6 +518,7 @@ const act = (input: Record<string, unknown>, by: "owner" | "manager" = "owner") 
         together: (changes) => changes,
         sessionNames: Effect.succeed(new Map()),
         findSession: Effect.succeed,
+        said: () => said,
         startCleanup: () => Effect.void,
         cleaning: () => false,
       },
@@ -538,7 +560,11 @@ describe("a paused goal", () => {
 
     await act({ action: "answer", itemId: question!.id, text: "Yes, up to $5" });
     await act({ action: "save_task", taskId: film.id, brief: "make three videos" }, "manager");
-    await act({ action: "save_goal", goalId: g.id, result: "Three videos" }, "manager");
+    says("Make it three videos");
+    await act(
+      { action: "save_goal", goalId: g.id, result: "Three videos", text: "Make it three videos" },
+      "manager",
+    );
     // A stop of the server meanwhile changes nothing.
     bootedAt = now;
     sessions.set("a", {
@@ -780,6 +806,8 @@ describe("a question and the session's own chat", () => {
     await minutes(2);
     expect(told("a")).toHaveLength(3);
     applyReport(store, "a", { state: "question", text: "Which song?" }, now);
+    says("Yes, up to $5");
+    says("The slow one");
     const answered = { state: "answered", text: "Yes, up to $5" } as const;
     expect(() => applyReport(store, "a", answered, now)).toThrow(/Which song/);
     applyReport(store, "a", { ...answered, about: id }, now);

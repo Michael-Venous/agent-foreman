@@ -1,0 +1,359 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as Effect from "effect/Effect";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { heldReminder, names, partsAnswered, quotedFrom, splitParts } from "./GoalAgreed.ts";
+import {
+  applyReport,
+  makeGoalEngine,
+  type GoalReport,
+  type GoalRuntime,
+  type SessionState,
+} from "./GoalEngine.ts";
+import { unknownHardware } from "./GoalHardware.ts";
+import type { Said } from "./GoalReview.ts";
+import { goalAction, type GoalActionInput } from "./GoalService.ts";
+import { GoalStore, type GoalItem } from "./GoalStore.ts";
+
+const MINUTE = 60_000;
+const PLAN = `# The next ten films
+
+Status: on hold
+
+## The ten
+
+### 18. The King crash but it's Jackson Storm
+
+Storm hits the wall on the last lap.
+
+### 19. The King crash but he never stops rolling
+
+He rolls past the finish line.
+
+## Order of work
+
+First 18, then 19.
+`;
+
+let dir: string;
+let plan: string;
+let store: GoalStore;
+let now: number;
+let bootedAt: number;
+let session: SessionState;
+let sent: Array<{ readonly threadId: string; readonly text: string }>;
+let said: Said[];
+let costly: boolean;
+let engine: ReturnType<typeof makeGoalEngine>;
+let goalId: string;
+
+const runtime: GoalRuntime = {
+  now: () => now,
+  get bootedAt() {
+    return bootedAt;
+  },
+  session: () => Effect.sync(() => session),
+  send: ({ threadId, text }) => Effect.sync(() => (sent.push({ threadId, text }), "run")),
+  stop: () => Effect.void,
+  spawn: () => Effect.succeed("new"),
+  place: () => Effect.void,
+  retire: () => Effect.void,
+  hardware: () => Effect.succeed(unknownHardware),
+  needsReview: () => (costly ? "long" : null),
+  review: async () => ({ answer: "VERDICT: GO", tokens: 1, minutes: 1 }),
+  logReview: () => Effect.void,
+  logChanged: () => Effect.void,
+  jobsEnded: () => null,
+};
+const act = (input: Partial<GoalActionInput>, by: "owner" | "manager" = "manager") =>
+  Effect.runPromise(
+    goalAction(
+      {
+        ...{ store, engine, kick: Effect.void, together: (changes) => changes },
+        sessionNames: Effect.succeed(new Map()),
+        findSession: Effect.succeed,
+        said: () => said,
+        startCleanup: () => Effect.void,
+        cleaning: () => false,
+      },
+      input as GoalActionInput,
+      by === "owner" ? { kind: "owner" } : { kind: "session", threadId: "manager" },
+    ),
+  );
+const report = (input: GoalReport, id = "cars") => applyReport(store, id, input, now, said);
+const says = (text: string) => {
+  now += MINUTE;
+  said.push({ at: new Date(now).toISOString(), where: "Cars", text });
+};
+const tick = () => Effect.runPromise(engine.tick);
+const items = (kind = "question") => store.listItems(goalId).filter((i) => i.kind === kind);
+const open = () => items().filter((i) => i.status === "open");
+const wakes = () =>
+  store
+    .listWakes()
+    .map((w) => w.text)
+    .join("\n");
+const version = () => store.listAgreed(goalId).at(-1)!.version;
+const films = () => store.listTasks(goalId).find((t) => t.threadId === "cars")!;
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "agreed-"));
+  plan = join(dir, "PLAN.md");
+  writeFileSync(plan, PLAN);
+  store = new GoalStore(join(dir, "goals.sqlite"));
+  store.setMeta("manager", "manager");
+  now = Date.now();
+  bootedAt = 0;
+  sent = [];
+  said = [];
+  costly = false;
+  session = {
+    ...{ exists: true, idle: true, busy: null, hasHistory: false, latestRunStatus: null },
+    ...{ latestRunRequestedAt: null, latestRunCompletedAt: null, lastOwnerMessageAt: null },
+  };
+  engine = makeGoalEngine(store, runtime);
+  goalId = (await act({
+    action: "save_goal",
+    title: "Ten new Cars films",
+    result: "Ten films, 18 to 27, made to the ten agreed stories",
+    doneWhen: ["Ten finished 4K films", "Each follows its story in PLAN.md"],
+    boundaries: "Stay close to the Cars films.",
+    agreed: [`${plan}#The ten`],
+  }))!.goalId!;
+  await act({ action: "approve", goalId, text: "go ahead with the ten stories" });
+  await act({ action: "save_task", goalId, title: "Make the films", sessionId: "cars" });
+  await tick();
+});
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// The chat of 25 December, shortened.
+const chatter = () => {
+  says("have a subagent continue building the scenes");
+  says(
+    "Full judgment and ownership. Get this done as fast as possible. Figure out which box is optimal, and you have full permission and judgment to continue. Whether you want to build it out on here first and then move to the box, whatever is the most efficient. any questions? if everything is clear update goal and proceed.",
+  );
+  says("cpu performance of xeon vs the 5900x. do you think there will be a bottleneck again?");
+  says("what system are we renting?");
+  says("proceed autonomously. Work until all 10 films are finished");
+  says("Concisely, what are the stories they are working on? are they the same as the 10 i sent?");
+};
+const SWAP = `All ten films have a builder on it. The owner was told of one change: the films become original stories with own names, paint and titles, because the scene builders were given a system instruction not to retell the Cars films. That departs from the goal's "stay close to the Cars films".`;
+
+describe("the agreed result", () => {
+  it("1. the 05:21 report becomes a question to the owner, and nothing is released", () => {
+    chatter();
+    const reply = report({ state: "changed", text: SWAP });
+    const [asked] = open();
+    expect(asked).toMatchObject({ forManager: false, parts: [], text: SWAP });
+    expect(reply).toContain(asked!.id);
+    expect(reply).toContain("build no replacement");
+    expect(wakes()).not.toContain("the owner changed");
+    expect(version()).toBe(2);
+    // The same with the parts named, and with the go-ahead of that morning as the reason.
+    for (const quote of ["you have full permission and judgment to continue", said[4]!.text]) {
+      report({ state: "changed", text: `They said "${quote}"`, about: "Films 18 to 27" });
+      expect(open().at(-1)!.parts).toHaveLength(10);
+    }
+    expect(version()).toBe(2);
+    expect(() => report({ state: "done", text: "ten films", version: 2, deviations: [] })).toThrow(
+      /while the owner decides/,
+    );
+    // Said again, it is still one question.
+    report({ state: "changed", text: SWAP });
+    expect(open()).toHaveLength(2);
+  });
+
+  it("2. a real change by the owner still goes through, for the part they named", async () => {
+    chatter();
+    says("actually make film 18 a storm chase in the rain. the rest is good");
+    const text = `"make film 18 a storm chase in the rain"`;
+    expect(() => report({ state: "changed", text })).toThrow(/Name in about/);
+    expect(report({ state: "changed", text, about: "Film 18" })).toContain("Recorded");
+    expect(open()).toEqual([]);
+    expect(wakes()).toContain("“actually make film 18 a storm chase in the rain.”");
+    expect(store.listAgreed(goalId).at(-1)).toMatchObject({ version: 3, parts: ["Film 18"] });
+    // The box was theirs to choose, in the owner's own words.
+    expect(
+      report({
+        state: "changed",
+        text: `Moved to another box: "Figure out which box is optimal, and you have full permission and judgment to continue."`,
+        about: "the box",
+      }),
+    ).toContain("Recorded");
+    // Those words don't reach the other films.
+    report({ state: "changed", text, about: "Film 19" });
+    expect(open().map((i) => i.parts)).toEqual([["Film 19"]]);
+  });
+
+  it("3. unrelated chat, trust, silence and helpers release nothing", async () => {
+    report({ state: "question", text: "Film 18 can't be made as agreed.", parts: ["Film 18"] });
+    const [{ id }] = open() as [GoalItem];
+    chatter();
+    for (const { text } of said)
+      expect(() => report({ state: "answered", text: `"${text}"` })).toThrow(/finds no message/);
+    expect(() => report({ state: "answered", text: "The owner said film 18 is fine" })).toThrow();
+    await expect(act({ action: "answer", itemId: id, text: "Yes, go on" })).rejects.toThrow(
+      /Only the owner decides/,
+    );
+    await expect(
+      act({ action: "save_task", goalId, title: "Film 18 again", itemId: id }),
+    ).rejects.toThrow(/Only the owner settles/);
+    await expect(act({ action: "finish", goalId, text: "ok" })).rejects.toThrow(/still decides/);
+    now += 3 * 24 * 60 * MINUTE;
+    await tick();
+    expect(open().map((i) => i.id)).toEqual([id]);
+  });
+
+  it("4. an edited plan starts no costly work and can't be reported done", async () => {
+    costly = true;
+    await act({ action: "save_task", goalId, title: "Render", sessionId: "render" });
+    const render = () => store.listTasks(goalId).find((t) => t.threadId === "render")!;
+    // Notes, a new status and another order of work are no change to the stories.
+    writeFileSync(
+      plan,
+      PLAN.replace("on hold", "going").replace("last lap.", "last lap.\n\nBuilt, 40 MB."),
+    );
+    expect(report({ state: "round", text: "Film 18 built" })).not.toContain("agreed");
+    writeFileSync(plan, PLAN.replace("Storm hits the wall", "A blue car hits a tree"));
+    expect(report({ state: "round", text: "Film 18 built" })).toContain("Storm hits the wall");
+    for (let i = 0; i < 20; i++) {
+      now += MINUTE;
+      await tick();
+    }
+    expect(render()).toMatchObject({ status: "waiting" });
+    expect(render().wait).toContain("changed without the owner");
+    expect(sent.filter((m) => m.text.includes("doesn't start"))).toHaveLength(1);
+    const done = { state: "done", text: "ten films", version: 2, deviations: [] } as const;
+    expect(() => report(done)).toThrow(/Storm hits the wall/);
+    expect(readFileSync(plan, "utf8")).toContain("A blue car");
+    // The owner's decision on that film frees that film only.
+    says("film 18: a blue car hits a tree, good idea");
+    report({ state: "changed", text: `"a blue car hits a tree, good idea"`, about: "Film 18" });
+    expect(report({ ...done, version: 3 })).toContain("Recorded");
+    now += 20 * MINUTE;
+    await tick();
+    await tick();
+    expect(render().status).toBe("working");
+  });
+
+  it("5. a helper's different story that arrives as done is a question, not a result", async () => {
+    const done = { state: "done", text: "Ten films are finished", files: ["/x/18.mp4"] } as const;
+    expect(() => report(done)).toThrow(/add version: 2 and deviations/);
+    expect(() => report({ ...done, version: 1, deviations: [] })).toThrow(/version: 2/);
+    const deviations = [{ part: "Film 18", text: "the helper made a tree crash instead" }];
+    expect(report({ ...done, version: 2, deviations })).toContain("Not done yet");
+    expect(films().status).toBe("working");
+    expect(open()[0]).toMatchObject({ parts: ["Film 18"], files: ["/x/18.mp4"] });
+    await act({ action: "answer", itemId: open()[0]!.id, text: "no, make the original" }, "owner");
+    expect(report({ ...done, version: 3, deviations })).toContain("Not done yet");
+    await act({ action: "answer", itemId: open()[0]!.id, text: "fine, leave the tree" }, "owner");
+    expect(report({ ...done, version: 4, deviations })).toContain("Recorded");
+    expect(films()).toMatchObject({ status: "done" });
+    expect(films().summary).toMatch(/Not as first agreed, Film 18:.*fine, leave the tree/);
+  });
+
+  it("6. a restart while blocked keeps the hold and carries the rest on", async () => {
+    report({ state: "question", text: "Film 18 can't be made as agreed.", parts: ["Film 18"] });
+    const [{ id }] = open() as [GoalItem];
+    bootedAt = now + MINUTE;
+    now += 2 * MINUTE;
+    session = {
+      ...session,
+      ...{ hasHistory: true, latestRunStatus: "cancelled", latestRunCompletedAt: bootedAt },
+    };
+    store.close();
+    store = new GoalStore(join(dir, "goals.sqlite"));
+    engine = makeGoalEngine(store, runtime);
+    sent = [];
+    await tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.text).toContain("agreed result is version 2");
+    expect(sent[0]!.text).toContain(`${id}: Film 18`);
+    expect(open().map((i) => i.id)).toEqual([id]);
+    expect(heldReminder(store, "cars")).toContain("Film 18");
+    // Paused, sent back or on its way to a new conversation, it hears the same.
+    await act({ action: "pause", goalId });
+    await act({ action: "resume", goalId });
+    session = { ...session, latestRunStatus: "completed" };
+    await tick();
+    expect(sent.at(-1)!.text).toContain(`${id}: Film 18`);
+  });
+
+  it("7. an answer on one film frees that film only", async () => {
+    report({ state: "question", text: "These two can't be made.", parts: ["Films 24 and 25"] });
+    const [{ id }] = open() as [GoalItem];
+    await act({ action: "answer", itemId: id, text: "24: ok, make it a night chase" }, "owner");
+    expect(open()).toMatchObject([{ id, parts: ["Film 25"] }]);
+    expect(sent.at(-1)!.text).toMatch(/decided on Film 24[^]*Still for the owner[^]*Film 25/);
+    // The other one in chat, passed on by the manager.
+    says("for film 25 keep what we agreed");
+    await act({ action: "answer", itemId: id, text: `"for film 25 keep what we agreed"` });
+    expect(open()).toEqual([]);
+    const done = { state: "done", text: "done", version: version() } as const;
+    expect(report({ ...done, deviations: [{ part: "Film 25", text: "a day chase" }] })).toContain(
+      "Not done yet",
+    );
+    expect(open()).toMatchObject([{ parts: ["Film 25"] }]);
+  });
+});
+
+describe("the manager's edits of an approved goal", () => {
+  it("need the owner's words on what they change", async () => {
+    chatter();
+    const result = "Ten films with original stories and own names";
+    await expect(act({ action: "save_goal", goalId, result })).rejects.toThrow(/owner agreed/);
+    await expect(
+      act({ action: "save_goal", goalId, result, text: `"${said[1]!.text}"` }),
+    ).rejects.toThrow(/owner agreed the result/);
+    const lines = store.getGoal(goalId)!.doneWhen;
+    await expect(
+      act({ action: "save_goal", goalId, doneWhen: [`${lines[0]!.id}: ${lines[0]!.text}`] }),
+    ).rejects.toThrow(lines[1]!.id);
+    expect(store.getGoal(goalId)!.result).toContain("agreed stories");
+    says("lets do original stories with their own names after all");
+    await act({
+      action: "save_goal",
+      goalId,
+      result,
+      text: `"original stories with their own names"`,
+    });
+    expect(store.getGoal(goalId)!.result).toBe(result);
+    expect(store.listAgreed(goalId).at(-1)!.words).toBe(said.at(-1)!.text);
+  });
+
+  it("are free for the plan, more requirements and the title", async () => {
+    await act({
+      ...{ action: "save_goal", goalId, title: "Cars films", approach: "two at a time" },
+      doneWhen: [...store.getGoal(goalId)!.doneWhen.map((c) => c.text), "Thumbnails are ready"],
+    });
+    expect(store.getGoal(goalId)!.doneWhen).toHaveLength(3);
+    expect(version()).toBe(2);
+  });
+});
+
+it("finds whole sentences of the owner, never a part that turns them around", () => {
+  says("don't change film 18. film 19 can go");
+  expect(quotedFrom(said, `"change film 18"`)).toMatchObject([{ words: "don't change film 18." }]);
+  expect(quotedFrom(said, `"film 18 can go"`)).toEqual([]);
+});
+
+it("tells parts apart by their number or their name", () => {
+  expect(splitParts(["Films 24 and 25", "the box"])).toEqual(["Film 24", "Film 25", "the box"]);
+  expect(splitParts(["Films 18-20"])).toEqual(["Film 18", "Film 19", "Film 20"]);
+  for (const [part, words, about] of [
+    ["Film 18", "make 18 longer", true],
+    ["Film 24", "render at 24 fps, topped it up to $24 on 24 december", false],
+    ["Film 18: The King Crash", "the king crash one should be shorter", true],
+    ["Film 18: The King Crash", "19 is the king crash that never ends", false],
+    ["all films", "work until all films are finished", false],
+    ["the ending music", "different music at the ending please", true],
+  ] as const)
+    expect([part, words, names(part, words)]).toEqual([part, words, about]);
+  expect(partsAnswered(["Film 24", "Film 25"], "ok")).toHaveLength(2);
+  expect(partsAnswered(["Film 24", "Film 25"], "25 yes")).toEqual(["Film 25"]);
+});

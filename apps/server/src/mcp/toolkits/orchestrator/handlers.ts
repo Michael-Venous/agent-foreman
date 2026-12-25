@@ -24,6 +24,7 @@ import {
   type NodeGraphAssignment,
   type NodeGraphSnapshot,
 } from "../../../foreman/NodeGraphStore.ts";
+import { describeAgreed } from "../../../foreman/GoalAgreed.ts";
 import { STARTED, applyReport } from "../../../foreman/GoalEngine.ts";
 import { isJob } from "../../../foreman/SubmittedJobs.ts";
 import { hardwareLine } from "../../../foreman/GoalHardware.ts";
@@ -101,6 +102,12 @@ const handlers = {
             input.goalId !== undefined,
           ),
         };
+      if (action === "agreed") {
+        const goal = goals.store.getGoal(input.goalId ?? "");
+        return goal
+          ? { result: describeAgreed(goals.store, goal) }
+          : yield* goalsFailure("Choose a goal with goalId.");
+      }
       const actor = { kind: "session", threadId } as const;
       const saved = yield* (
         action === "batch"
@@ -121,7 +128,13 @@ const handlers = {
     Effect.gen(function* () {
       const { goals, threadId } = yield* goalsCaller("goal_report");
       const result = yield* Effect.try({
-        try: () => applyReport(goals.store, threadId, input),
+        try: () => {
+          const goalId = goals.store.taskForThread(threadId)?.goalId;
+          const manager =
+            (goalId && goals.store.getGoal(goalId)?.managerId) || goals.store.getMeta("manager");
+          const chats = [...new Set([threadId, ...(manager ? [manager] : [])])];
+          return applyReport(goals.store, threadId, input, Date.now(), goals.said(chats));
+        },
         catch: goalsFailure,
       });
       yield* goals.kick;

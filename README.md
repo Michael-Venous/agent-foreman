@@ -55,6 +55,8 @@ When the owner accepts the last work of a goal, or marks the goal done, it is do
 
 The independent check is off unless the owner turns it on for a goal. Then a fresh session checks the finished work before the owner sees it, and can send its first confirmed failure early. The first failure goes back to the worker, the second to the manager. A goal that passes closes by itself, unless it has an owner gate, an open question or a publishing step; its loose ends keep it open until the manager gives each a task or a reason to drop it. Tasks in other goals wait for that check.
 
+What the owner agreed stays agreed until they say otherwise (`foreman/GoalAgreed.ts`). The board keeps each version of it: the goal, plans saved with `agreed`, and the owner's decisions word for word. A session that can't make a part as agreed asks with `parts`; that part stops, and only the owner's answer on the board or a message of theirs that code finds in the chat lets it differ. `changed`, `answered` and the manager's edits need such a message too. A goal's agreed plan is compared before costly work and at `done`, which also names the version and every deviation. Code can't judge whether a film or story matches: a swap that nobody reports still gets through.
+
 A change to a goal or task reaches a session once, 30 seconds after the last save, and only if it was made after the session got its text.
 
 Work saved with the `itemId` of an open question answers it, so the session that asked continues by itself when that work is done. Goals live in `foreman-goals.sqlite` in the state directory.

@@ -24,6 +24,22 @@ import {
   type Plan,
 } from "./GoalHardware.ts";
 import {
+  agree,
+  agreedText,
+  allowed,
+  answerTo,
+  decide,
+  decisionOn,
+  editedFiles,
+  editedText,
+  heldText,
+  openHolds,
+  partsAnswered,
+  partsText,
+  quotedFrom,
+  splitParts,
+} from "./GoalAgreed.ts";
+import {
   checkEvidence,
   checkWording,
   latestProofs,
@@ -41,6 +57,7 @@ import {
   type Reason,
   type Review,
   type ReviewRow,
+  type Said,
 } from "./GoalReview.ts";
 import {
   bestOf,
@@ -293,6 +310,7 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
     return [
       `[Goal check ${task.id}] ${goal.title}`,
       ...goalText(goal),
+      ...agreedText(store, goal.id),
       `What the sessions report:\n${list(
         work.map((t) =>
           [
@@ -327,6 +345,7 @@ export function taskPrompt(store: GoalStore, goal: Goal, task: GoalTask, full: b
       : goal.doneWhen.length > 0
         ? [`The goal is done when:\n${requirementLines(goal).join("\n")}`]
         : []),
+    ...agreedText(store, goal.id),
     ...(changedPart(task) ? [changedPart(task)] : []),
     ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
     ...(full && others.length > 0
@@ -379,6 +398,9 @@ export interface GoalReport {
   readonly extras?: readonly string[] | undefined;
   readonly leftovers?: readonly string[] | undefined;
   readonly ask?: "owner" | "manager" | undefined;
+  readonly parts?: readonly string[] | undefined;
+  readonly version?: number | undefined;
+  readonly deviations?: ReadonlyArray<{ readonly part: string; readonly text: string }> | undefined;
 }
 
 export const lastWorkTask = (store: GoalStore, goalId: string) =>
@@ -491,19 +513,99 @@ function replaceLooks(store: GoalStore, task: GoalTask, about: string | null, al
       if (all || item.about === about) store.closeItem(item.id, "Replaced by a newer one");
 }
 
+/** Stops these parts until the owner decides. A newer question on the same parts replaces it. */
+function hold(
+  store: GoalStore,
+  task: GoalTask,
+  text: string,
+  parts: readonly string[],
+  files: readonly string[] = [],
+): string {
+  for (const old of openHolds(store, task.goalId, task.id))
+    if (JSON.stringify(old.parts) === JSON.stringify(parts))
+      store.closeItem(old.id, "Replaced by a newer one");
+  const { id } = store.addItem({
+    ...{ goalId: task.goalId, taskId: task.id, kind: "question", text, files, parts },
+  });
+  return `The owner decides this first, asked as ${id}. Until then stop ${
+    parts.length > 0 ? parts.join(", ") : "what it is about"
+  }: build no replacement, and keep the files you have. Carry on with the rest, then end your turn; the answer arrives as a message.`;
+}
+
+const NOT_FOUND = `Nothing was saved, and it stays open: code finds no message of the owner`;
+
+/** Why a finished part isn't what was agreed, or null when it is as far as code can tell. */
+function notAsAgreed(
+  store: GoalStore,
+  task: GoalTask,
+  report: GoalReport,
+  said: readonly Said[],
+): string | null {
+  const deviations = (report.deviations ?? []).filter((d) => d.part.trim());
+  const open = deviations.flatMap(({ part, text }) =>
+    splitParts([part]).flatMap((one) => {
+      if (allowed(store, task.goalId, one) !== null) return [];
+      const words = decisionOn(said, text, one, task.startedAt ?? 0);
+      if (words === null) return [{ part: one, text }];
+      agree(store, { goalId: task.goalId, words, parts: [one] });
+      return allowed(store, task.goalId, one) === null ? [{ part: one, text }] : [];
+    }),
+  );
+  if (open.length > 0)
+    return `Not done yet. ${hold(
+      store,
+      task,
+      `Made differently from what you agreed: ${open.map((d) => `${d.part}: ${d.text}`).join("; ")}. Is that what you want?`,
+      open.map((d) => d.part),
+      report.files,
+    )} Then report "done" again.`;
+  const holds = openHolds(store, task.goalId, task.id);
+  if (holds.length > 0)
+    throw new Error(
+      `Nothing was saved. This isn't done while the owner decides ${holds.map((i) => `${i.id}: ${partsText(i)}`).join("; ")}. End your turn; the answer arrives as a message.`,
+    );
+  const now = store.listAgreed(task.goalId).at(-1);
+  if (!now || report.state !== "done") return null;
+  if (report.version !== now.version || !report.deviations)
+    throw new Error(
+      `Nothing was saved. Compare your result with the agreed one, then add version: ${now.version} and deviations: each part made differently and how, or [] for none.\n\n${agreedText(store, task.goalId).join("\n\n")}`,
+    );
+  const edited = editedFiles(store, task.goalId);
+  if (edited.length > 0)
+    throw new Error(
+      `Nothing was saved. This is not what the owner agreed: ${editedText(edited)}. Put it back (goals "agreed" has the text), or ask with "question" and \`parts\`.`,
+    );
+  return null;
+}
+
 /** A worker's or checker's report. Returns what the agent should know next. */
 export function applyReport(
   store: GoalStore,
   threadId: string,
   report: GoalReport,
   now = Date.now(),
+  /** What the owner wrote in this session's chat and the manager's. */
+  said: readonly Said[] = [],
 ): string {
   const task = store.taskForThread(threadId);
   const goal = task && store.getGoal(task.goalId);
   if (!task || !goal) throw new Error("This session has no goal task.");
-  const said = record(store, threadId, task, goal, report, now);
-  if (goal.status !== "paused" || ["done", "pass", "fail"].includes(report.state)) return said;
-  return `${said.split(". ")[0]!.replace(/\.$/, "")}. This goal is paused, so do only what the owner asks here and end your turn. You get a message when the goal goes on.`;
+  const reply = record(store, threadId, task, goal, report, now, said);
+  if (["done", "pass", "fail"].includes(report.state)) return reply;
+  if (goal.status !== "paused") {
+    if (["question", "answered", "changed"].includes(report.state)) return reply;
+    const edited = editedFiles(store, goal.id);
+    return [
+      reply,
+      ...(edited.length > 0
+        ? [
+            `This is not what the owner agreed: ${editedText(edited)}. Put it back (goals "agreed" has the text) or ask with "question" and \`parts\` before more work on it.`,
+          ]
+        : []),
+      ...heldText(store, goal.id),
+    ].join("\n\n");
+  }
+  return `${reply.split(". ")[0]!.replace(/\.$/, "")}. This goal is paused, so do only what the owner asks here and end your turn. You get a message when the goal goes on.`;
 }
 
 function record(
@@ -513,6 +615,7 @@ function record(
   goal: Goal,
   report: GoalReport,
   now: number,
+  said: readonly Said[],
 ): string {
   const files = report.files ?? [];
   const add = (kind: "question" | "idea", forManager = false) =>
@@ -544,6 +647,10 @@ function record(
     checkEvidence(goal, report.state, report.evidence);
     checkWording(store, goal, task, report.evidence);
   }
+  if (report.state === "done" || report.state === "pass") {
+    const stop = notAsAgreed(store, task, report, said);
+    if (stop !== null) return stop;
+  }
   if (report.state === "done" || report.state === "pass")
     for (const text of report.leftovers ?? [])
       if (text.trim())
@@ -553,7 +660,7 @@ function record(
     recordEvidence(store, goal, task, report.state, report.evidence, now);
     for (const item of store.listItems(goal.id))
       if (item.taskId === task.id && item.kind === "question" && item.status === "open")
-        store.closeItem(item.id, null);
+        if (item.parts === null) store.closeItem(item.id, null);
   }
 
   switch (report.state) {
@@ -637,10 +744,11 @@ function record(
       add("idea");
       return "The owner will decide. Carry on with your task.";
     case "question": {
+      if (report.parts) return hold(store, task, report.text, splitParts(report.parts), files);
       const { id } = add("question", report.ask === "manager");
       if (report.ask === "manager")
         wakeManager(store, goal, `“${task.title}” (${task.id}) asks ${id}: ${report.text}`, [id]);
-      return `Asked as ${id}. The answer arrives as a message. If the owner answers in this chat instead, use goal_report "answered". Do what doesn't depend on it, then end your turn.`;
+      return `Asked as ${id}. The answer arrives as a message. If the owner answers in this chat instead, use goal_report "answered" with their exact words in quotes. Do what doesn't depend on it, then end your turn.`;
     }
     case "answered": {
       const open = openQuestions(store, task);
@@ -652,13 +760,58 @@ function record(
             ? "You have no open question."
             : `Say which one in about: ${open.map((i) => `${i.id} “${i.text.slice(0, 80)}”`).join("; ")}`,
         );
+      if (item.parts !== null) {
+        const decision = answerTo(said, report.text, item);
+        if (!decision)
+          throw new Error(
+            `${NOT_FOUND} since ${item.id} was asked that you quote and that decides ${partsText(item)}. Quote their exact words in text, or wait for their answer on the board.`,
+          );
+        const left = decide(store, item, decision.parts, decision.words);
+        wakeManager(
+          store,
+          goal,
+          `the owner decided on ${partsText({ ...item, parts: decision.parts })} in chat: “${decision.words}”`,
+        );
+        return `Recorded: “${decision.words}” Do exactly that.${left.length > 0 ? ` Still for the owner to decide: ${left.join(", ")}.` : ""}`;
+      }
+      if (quotedFrom(said, report.text, item.createdAt).length === 0)
+        throw new Error(
+          `${NOT_FOUND} since ${item.id} was asked that you quote. Quote their exact words in text, or wait for their answer on the board.`,
+        );
       store.closeItem(item.id, report.text);
+      store.setByOwner(item.id);
       return "Recorded. Carry on.";
     }
-    case "changed":
-      wakeManager(store, goal, `the owner changed this in the session's chat: ${report.text}`);
-      return "The manager will update the goal. Follow the owner's latest words.";
+    case "changed": {
+      const since = task.startedAt ?? 0;
+      const parts = splitParts(report.about ? [report.about] : []);
+      if (parts.length === 0 && quotedFrom(said, report.text, since).length > 0)
+        throw new Error(
+          "Nothing was saved. Name in about the one part the owner changed, the way they called it.",
+        );
+      const decided = parts.flatMap((part) => {
+        const words = decisionOn(said, report.text, part, since);
+        return words === null ? [] : [{ part, words }];
+      });
+      const open = parts.filter((part) => !decided.some((d) => d.part === part));
+      const words = [...new Set(decided.map((d) => d.words))].join(" ");
+      if (decided.length > 0) {
+        agree(store, { goalId: goal.id, words, parts: decided.map((d) => d.part) });
+        wakeManager(
+          store,
+          goal,
+          `the owner changed ${decided.map((d) => d.part).join(", ")} in the session's chat: “${words}” Its session says: ${report.text}`,
+        );
+        if (open.length === 0)
+          return "Recorded with the owner's words. The manager will update the goal. Change only what they named.";
+      }
+      return `Code finds no message where the owner changed ${open.join(", ") || "this"}, so it isn't changed. ${hold(store, task, report.text, open, files)}`;
+    }
     case "done": {
+      const differences = (report.deviations ?? []).map(
+        (d) =>
+          `Not as first agreed, ${d.part}: ${d.text} The owner: “${allowed(store, goal.id, splitParts([d.part])[0]!)}”`,
+      );
       // The finished result is newer than any look on the way there.
       if (task.ownerGate) replaceLooks(store, task, null, true);
       // The check of the whole goal comes before the owner, who then approves it all at once.
@@ -672,7 +825,7 @@ function record(
       if (report.value !== undefined) store.setProgress(task.id, { final: report.value });
       store.updateTask(task.id, {
         status: gate ? "gate" : "done",
-        summary: report.text,
+        summary: [report.text, ...differences].join("\n"),
         files,
         build: report.build ?? task.build,
         note: null,
@@ -681,7 +834,7 @@ function record(
       store.setMeta(`saved:${threadId}`, String(now));
       for (const extra of report.extras ?? [])
         store.addItem({ goalId: goal.id, taskId: task.id, kind: "extra", text: extra });
-      store.updateGoal(goal.id, { summary: report.text });
+      store.updateGoal(goal.id, { summary: [report.text, ...differences].join("\n") });
       return [
         gate
           ? "Recorded. The owner reviews it next."
@@ -765,6 +918,7 @@ export function approveGoal(
   from: "board" | "manager",
 ): void {
   store.updateGoal(goal.id, { status: "active", approval });
+  agree(store, { goalId: goal.id, words: approval, parts: null });
   if (from === "board" && store.listTasks(goal.id).length === 0)
     wakeManager(store, goal, "the owner approved it. Add its tasks.");
 }
@@ -979,7 +1133,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       return yield* begin(goal, task, clear);
     }
     const open = openQuestions(store, task);
-    if (open.length > 0) {
+    // A restart stopped the rest of its work too, so it hears about that first.
+    if (open.length > 0 && !restarted) {
       const fix = open.map((i) => i.fixId && store.getTask(i.fixId)).find(Boolean);
       setWait(task, fix ? `Waiting for “${fix.title}”` : "Waiting for an answer");
       const spokeAt = session.lastOwnerMessageAt ?? 0;
@@ -994,7 +1149,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           key: `goal-spoke:${task.id}:${spokeAt}`,
           text: `[Goals] The owner wrote here since you asked:\n${list(
             since.map((i) => `${i.id}: ${i.text.slice(0, 160)}`),
-          )}\n\nIf they answered it, send goal_report "answered" with their answer in text and the id in about, and carry on. If they wrote about something else, change nothing and stop; it stays open.`,
+          )}\n\nIf they answered it, send goal_report "answered" with their exact words in quotes in text and the id in about, and carry on. If they wrote about something else, change nothing and stop; it stays open.`,
           mode: "queue",
           from: managerOf(store, goal),
         })
@@ -1013,7 +1168,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           key: key(task, `resume:${session.latestRunRequestedAt}`),
           text: `[Goals] A restart of Manager stopped your turn. Check what was running, then continue “${task.title}”.${
             task.brief ? `\n\nYour part, as it stands now: ${task.brief}` : ""
-          }`,
+          }${agreedText(store, goal.id)
+            .map((line) => `\n\n${line}`)
+            .join("")}`,
           mode: "queue",
           from: managerOf(store, goal),
         }),
@@ -1336,6 +1493,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     accepted?: boolean,
     /** The manager passes it on, so it isn't woken to hear it. */
     fromManager = false,
+    /** The parts it decides, when code found the owner's words on them. */
+    decided?: readonly string[],
   ) {
     const item = store.getItem(itemId);
     const task = item?.taskId ? store.getTask(item.taskId) : null;
@@ -1345,6 +1504,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (!reply) return yield* Effect.fail(new Error("Say in text what you decided, and why."));
       return yield* settleReview(item, reply);
     }
+    if (item.parts !== null && !reply)
+      return yield* Effect.fail(new Error("Say in text what the owner decided."));
+    const parts = item.parts === null ? null : (decided ?? partsAnswered(item.parts, reply));
+    const left = item.parts?.filter((part) => !parts!.includes(part)) ?? [];
+    const close = () => {
+      if (parts !== null) decide(store, item, parts, reply);
+      else store.closeItem(item.id, reply || (accepted ? "Accepted" : null));
+    };
     const words = reply || (accepted || item.holdUntil !== null ? "accepted. Carry on." : "");
     const goal = store.getGoal(item.goalId);
     const tellManager = Effect.sync(() => {
@@ -1364,17 +1531,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         store.updateGoal(goal.id, { status: "active", finishedAt: null });
     } else if (task?.threadId && !FINISHED.has(task.status) && words) {
       const news = `${
-        item.kind === "question" ? "Answer to your question" : `About your ${item.kind}`
-      } “${item.text.slice(0, 160)}”: ${words}`;
+        parts?.length
+          ? `The owner decided on ${parts.join(", ")}, asked in`
+          : item.kind === "question"
+            ? "Answer to your question"
+            : `About your ${item.kind}`
+      } “${item.text.slice(0, 160)}”: ${words}${left.length > 0 ? `\n\nStill for the owner to decide, so build no replacement: ${left.join(", ")}.` : ""}`;
       if (atRest(store, task)) {
         store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), news]));
         if (task.status === "stuck") rest(task);
         if (task.status === "gate") yield* tellManager;
-        return store.closeItem(item.id, reply || (accepted ? "Accepted" : null));
+        return close();
       }
       const sending = runtime.send({
         threadId: task.threadId,
-        key: `goal-answer:${item.id}`,
+        key: `goal-answer:${item.id}${left.length > 0 ? `:${left.length}` : ""}`,
         text: `[Goals] ${news}`,
         mode: "auto",
       });
@@ -1382,7 +1553,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       yield* item.kind === "look" ? sending.pipe(Effect.catch(() => tellManager)) : sending;
       store.updateTask(task.id, { nudges: 0 });
     } else yield* tellManager;
-    store.closeItem(item.id, reply || (accepted ? "Accepted" : null));
+    close();
   });
 
   /** Continues a blocked session once the work it needed is done. */
@@ -1577,6 +1748,23 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     return store.getTask(task.id)!;
   };
 
+  /** Costly work doesn't start on an agreed plan that was edited. The manager hears it once. */
+  const notAgreed = (goal: Goal, task: GoalTask): boolean => {
+    if (runtime.needsReview(task) === null) return false;
+    const edited = editedFiles(store, goal.id);
+    const [name, found] = [`edited:${goal.id}`, edited.length > 0 ? JSON.stringify(edited) : ""];
+    if ((store.getMeta(name) ?? "") !== found) {
+      store.setMeta(name, found);
+      if (found)
+        wakeManager(
+          store,
+          goal,
+          `“${task.title}” (${task.id}) doesn't start, because this is not what the owner agreed: ${editedText(edited)}. Have it put back (goals "agreed" has the text), or ask the owner and save their answer with save_goal, \`agreed\` and their words in text.`,
+        );
+    }
+    return found !== "";
+  };
+
   /**
    * Gives each device to one task and starts every ready task that has what it needs, in goal rank
    * order. No running task ever keeps one device while it waits for another, so none can deadlock.
@@ -1651,10 +1839,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         }
         if (task.status !== "waiting") continue;
         const dependency = openDependency(store, task, runtime.now());
+        const edited = task.held === null && dependency === null && notAgreed(view, task);
         const taken = task.threadId !== null && busy.has(task.threadId);
         // What it publishes may still change until everything before it is done.
         if (
           task.held === null &&
+          !edited &&
           (runtime.needsReview(task) === "publishes"
             ? dependency === null && !taken
             : builtOn(store, task))
@@ -1662,6 +1852,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           yield* beforeStart(view, task.id, null);
         if (task.held !== null) setWait(task, `On hold: ${task.held}`);
         else if (dependency !== null) setWait(task, `Waiting for ${dependency}`);
+        else if (edited) setWait(task, "The agreed plan was changed without the owner");
         else if (task.threadId === null) ready.push({ view, task, session: null });
         else if (taken) setWait(task, "Next for its session");
         else {
@@ -1852,6 +2043,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           ...(words!.mark ? goalText(goal) : []),
           ...(changedPart(task) ? [changedPart(task)] : []),
           ...(task.note ? [`Change requested: ${task.note}`] : []),
+          ...agreedText(store, goal.id),
           ...(working && hardwareLine(task) ? [hardwareLine(task)!] : []),
           ...news,
           ...(ended ? [`These jobs have ended:\n${list(ended)}`] : []),
@@ -2068,7 +2260,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const parts = changes.map(({ what }) =>
       what === "part"
         ? `The manager changed your part of “${goal.title}”. It now reads:\n\n${changedPart(now)}`
-        : `The goal changed. It now reads:\n\n${goalText(goal).join("\n\n")}`,
+        : `The goal changed. It now reads:\n\n${[...goalText(goal), ...agreedText(store, goal.id)].join("\n\n")}`,
     );
     const told = yield* runtime
       .send({
@@ -2288,7 +2480,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     for (const item of store.listItems(goal.id)) {
       if (item.status !== "open" || item.kind === "idea") continue;
       if (item.kind === "review") yield* settleReview(item, "The owner approved the goal first");
-      else if (item.kind !== "leftover") store.closeItem(item.id, null);
+      else if (item.kind !== "leftover")
+        store.closeItem(
+          item.id,
+          item.parts === null ? null : "The owner approved the goal as it is",
+        );
       else if (PUBLISHES.test(item.text) || NEEDS_MORE.test(item.text)) {
         store.addItem({
           goalId: goal.id,

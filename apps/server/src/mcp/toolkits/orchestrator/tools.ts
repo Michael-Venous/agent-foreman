@@ -561,10 +561,11 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. A `doneWhen` line keeps its proof when it starts with its id: `r-1a2b3c: new words`. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They, `brief` and `judge` can change while it runs; its session is told. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `pause` stops a goal's sessions until `resume`; the owner can still chat with them. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` (the goal is done, whatever still runs) need the owner's words quoted in text; accepting a goal's last work finishes it too. `redo` sends work back with text. `answer` closes an itemId; for a look, only pass on what the owner said; for a loose end, give the taskId that has it or the reason to drop it in text.",
+    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `agreed` with goalId reads the kept versions of what the owner agreed. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. A `doneWhen` line keeps its proof when it starts with its id: `r-1a2b3c: new words`. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They, `brief` and `judge` can change while it runs; its session is told. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `pause` stops a goal's sessions until `resume`; the owner can still chat with them. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` (the goal is done, whatever still runs) need the owner's words quoted in text; accepting a goal's last work finishes it too. `redo` sends work back with text. Changing an approved goal's result, boundaries or doneWhen lines, or answering a question about agreed parts, takes the owner's exact words quoted in text; code looks them up. `answer` closes an itemId; for a look, only pass on what the owner said; for a loose end, give the taskId that has it or the reason to drop it in text.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
+      "agreed",
       "save_goal",
       "save_task",
       "approve",
@@ -594,7 +595,7 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide. `answered`: the owner answered your question in this chat; their answer in `text`. `changed`: the owner redirected you in chat. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
+    "Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
   parameters: Schema.Struct({
     state: Schema.Literals([
       "done",
@@ -646,13 +647,26 @@ const GoalReportTool = Tool.make("goal_report", {
     }),
     about: Schema.optional(Schema.String).annotate({
       description:
-        "What a look shows, such as a scene. A newer look about the same replaces it. On `answered`: the id of the question.",
+        "What a look shows, such as a scene. A newer look about the same replaces it. On `answered`: the id of the question. On `changed`: the one part the owner changed, such as Film 18.",
     }),
     reference: Schema.optional(Schema.String).annotate({
       description: "Path of the picture or clip to compare a look with.",
     }),
     hold: Schema.optional(Schema.Boolean).annotate({
       description: "Before a render over an hour: wait up to 4 hours for the owner's answer.",
+    }),
+    parts: Schema.optional(Schema.Array(Schema.String)).annotate({
+      description:
+        "On `question`: the agreed parts that can't be made as agreed, one each. They stop until the owner answers.",
+    }),
+    version: Schema.optional(Schema.Finite).annotate({
+      description: "On `done`: the version of the agreed result you compared yours with.",
+    }),
+    deviations: Schema.optional(
+      Schema.Array(Schema.Struct({ part: Schema.String, text: Schema.String })),
+    ).annotate({
+      description:
+        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])),
     minutes: Schema.optional(Schema.Finite),

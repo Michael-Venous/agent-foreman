@@ -40,6 +40,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import { heldReminder } from "../foreman/GoalAgreed.ts";
 import { getPrimaryGoals, goalsReminder } from "../foreman/GoalService.ts";
 import { getPrimaryNodeGraphStore } from "../foreman/NodeGraphStore.ts";
 import { buildNodeGraphTeamRoster } from "../foreman/NodeGraphTeamContext.ts";
@@ -2754,7 +2755,11 @@ export const layer: Layer.Layer<
                   loadRecords: (childThreadId) =>
                     projectionStore.getThreadRecords(childThreadId, ["runs", "runtimeRequests"]),
                 }));
-          const context = [delivery.context, sideChatContext, restartNote, teamRosterContext]
+          const held =
+            compact || slashCommand || bare
+              ? ""
+              : heldReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id));
+          const context = [delivery.context, sideChatContext, restartNote, teamRosterContext, held]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -2980,7 +2985,8 @@ export const layer: Layer.Layer<
         ),
       );
       const managesGoals =
-        goalsReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) !== "";
+        goalsReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) !== "" ||
+        heldReminder(getPrimaryGoals()?.store ?? null, String(projection.thread.id)) !== "";
       const deliverySession = carriesPendingContext || managesGoals
         ? makeDeliverySession(session, startWithHandoffs)
         : session;

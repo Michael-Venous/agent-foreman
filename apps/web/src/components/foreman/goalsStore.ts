@@ -67,6 +67,8 @@ export interface GoalItem {
   readonly build?: string | null;
   /** The next task waits for the owner until then. */
   readonly holdUntil?: number | null;
+  /** Agreed parts that can't be made as agreed. Nothing replaces them until the owner answers. */
+  readonly parts?: readonly string[] | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;

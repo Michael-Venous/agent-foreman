@@ -240,9 +240,36 @@ export interface GoalItem {
   readonly build: string | null;
   /** The next task waits for the owner's answer until then. */
   readonly holdUntil: number | null;
+  /**
+   * Set on a question that says the agreed result can't be made: the parts it is about, or none by
+   * name. Only the owner settles it, part by part.
+   */
+  readonly parts: readonly string[] | null;
+  /** When the owner answered it themselves. */
+  readonly byOwner: number | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;
+}
+
+export interface AgreedFile {
+  /** With `#Heading` for one part of it. */
+  readonly path: string;
+  readonly text: string;
+}
+
+/** One version of what the owner agreed: their approval first, then each decision since. */
+export interface GoalAgreed {
+  readonly goalId: string;
+  readonly version: number;
+  readonly at: number;
+  /** What they said, word for word. */
+  readonly words: string;
+  /** The parts a decision was about. */
+  readonly parts: readonly string[] | null;
+  /** The goal as it read then. */
+  readonly goal: string;
+  readonly files: readonly AgreedFile[];
 }
 
 export interface GoalWake {
@@ -369,6 +396,8 @@ const toItem = (r: Row): GoalItem => ({
   reference: nullable(r.reference),
   build: nullable(r.build),
   holdUntil: r.hold_until === null ? null : Number(r.hold_until),
+  parts: parse<string[] | null>(r.parts_json, null),
+  byOwner: r.by_owner == null ? null : Number(r.by_owner),
   status: r.status as GoalItem["status"],
   answer: nullable(r.answer),
   createdAt: Number(r.created_at),
@@ -504,6 +533,11 @@ export class GoalStore {
         at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_goal_proofs_goal ON goal_proofs (goal_id, at);
+      CREATE TABLE IF NOT EXISTS goal_agreed (
+        goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+        at INTEGER NOT NULL, words TEXT NOT NULL, parts_json TEXT, goal TEXT NOT NULL,
+        files_json TEXT NOT NULL, PRIMARY KEY (goal_id, version)
+      );
       CREATE TABLE IF NOT EXISTS goal_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
     this.addColumn("goals", "after_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -526,6 +560,8 @@ export class GoalStore {
     this.addColumn("goal_items", "reference", "TEXT");
     this.addColumn("goal_items", "build", "TEXT");
     this.addColumn("goal_items", "hold_until", "INTEGER");
+    this.addColumn("goal_items", "parts_json", "TEXT");
+    this.addColumn("goal_items", "by_owner", "INTEGER");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
       if (this.columns("goal_tasks").includes("device"))
@@ -812,13 +848,14 @@ export class GoalStore {
     readonly reference?: string | null;
     readonly build?: string | null;
     readonly holdUntil?: number | null;
+    readonly parts?: readonly string[] | null;
   }): GoalItem {
     const itemId = id("i-");
     this.db
       .prepare(
         `INSERT INTO goal_items (id, goal_id, task_id, kind, text, files_json, for_manager, status, created_at,
-           about, reference, build, hold_until)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           about, reference, build, hold_until, parts_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         itemId,
@@ -834,6 +871,7 @@ export class GoalStore {
         input.reference ?? null,
         input.build ?? null,
         input.holdUntil ?? null,
+        input.parts ? JSON.stringify(input.parts) : null,
       );
     return this.getItem(itemId)!;
   }
@@ -896,6 +934,66 @@ export class GoalStore {
         .prepare("UPDATE goal_job_waits SET jobs_json = ? WHERE thread_id = ?")
         .run(JSON.stringify(left), threadId);
     return left.length;
+  }
+
+  /** The parts the owner hasn't decided yet. */
+  setParts(itemId: string, parts: readonly string[]): void {
+    this.db
+      .prepare("UPDATE goal_items SET parts_json = ? WHERE id = ?")
+      .run(JSON.stringify(parts), itemId);
+  }
+
+  setByOwner(itemId: string): void {
+    this.db.prepare("UPDATE goal_items SET by_owner = ? WHERE id = ?").run(Date.now(), itemId);
+  }
+
+  /** Adds a version with the goal as it reads now. Files not named stay as they were kept. */
+  addAgreed(input: {
+    readonly goalId: string;
+    readonly words: string;
+    readonly parts: readonly string[] | null;
+    readonly files?: readonly AgreedFile[];
+  }): number {
+    const goal = this.getGoal(input.goalId)!;
+    const last = this.listAgreed(input.goalId).at(-1);
+    const version = (last?.version ?? 0) + 1;
+    const files = new Map([...(last?.files ?? []), ...(input.files ?? [])].map((f) => [f.path, f]));
+    this.db
+      .prepare(
+        `INSERT INTO goal_agreed (goal_id, version, at, words, parts_json, goal, files_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.goalId,
+        version,
+        Date.now(),
+        input.words,
+        input.parts ? JSON.stringify(input.parts) : null,
+        [
+          `Result: ${goal.result}`,
+          ...goal.doneWhen.map((c) => `- ${c.id}: ${c.text}`),
+          ...(goal.boundaries ? [`Boundaries: ${goal.boundaries}`] : []),
+        ].join("\n"),
+        JSON.stringify([...files.values()]),
+      );
+    return version;
+  }
+
+  /** Oldest first. */
+  listAgreed(goalId: string): readonly GoalAgreed[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM goal_agreed WHERE goal_id = ? ORDER BY version")
+        .all(goalId) as Row[]
+    ).map((r) => ({
+      goalId: text(r.goal_id),
+      version: Number(r.version),
+      at: Number(r.at),
+      words: text(r.words),
+      parts: parse<string[] | null>(r.parts_json, null),
+      goal: text(r.goal),
+      files: parse<AgreedFile[]>(r.files_json, []),
+    }));
   }
 
   closeItem(itemId: string, answer: string | null): void {
