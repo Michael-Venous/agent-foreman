@@ -78,7 +78,7 @@ const GOES =
   /^(?:continue|proceed|prcoeed|carry on|resume|go(?: ahead| for it| on)?$|go ahead|go for it|keep (?:going|working|at it)|get (?:going|started|this done|it done)|start(?: now| it| on (?:it|this))?$|approved|do (?:it|that|both|all)|unpause|good to go|(?:you have |u have )?(?:my |full )?(?:permission|go[- ]ahead|approval|ok) to)\b/i;
 /** "Release 2.1" is the go for that release, and "4060 first, continue" is a go too. */
 const HANDS_OUT =
-  /^(?:release|publish|upload|rent|buy|ship)\s+(?!me\b|us\b|notes?\b|(?:is|was|are|has|now|page)\b)\S/i;
+  /^(?:release|publish|upload|rent|buy|ship)\s+(?!me\b|us\b|notes?\b|(?:the |my |second )*(?:gpus?|cards?|pc|priority|\d{4})\b|(?:is|was|are|has|now|page)\b)\S/i;
 const GOES_LATER =
   /(?:[,;:]|\b(?:then|and|so))\s*(?:(?:please|just|you can|now)\s+)*(?:continue|proceed|resume|carry on|go ahead|go for it)(?:\s+(?:now|please|then|with it))?\s*[.!]*$/i;
 const PERMITS =
