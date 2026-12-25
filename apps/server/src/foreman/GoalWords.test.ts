@@ -77,3 +77,26 @@ it("hears nothing in a question or in a request for something to read", () => {
   ])
     expect([text, kinds(text)]).toEqual([text, []]);
 });
+
+it("knows a pause from work to do, from notes and from one step that waits", () => {
+  const kinds = (text: string) => [...new Set(hear(text).map((h) => h.kind))];
+  expect(kinds("stop for now and release priority. (the manager restarts you)")).toEqual(["pause"]);
+  expect(kinds("pause, these are all bugs that need fixing before the update")).toEqual([
+    "decision",
+  ]);
+  expect(
+    kinds("Use the new tool.\nCall it once.\nKeep the id.\nStop.\nNever call it twice.\nSave it."),
+  ).toEqual(["decision"]);
+  for (const text of [
+    "Everything ready to go, just waiting for my authorization to post.",
+    "post it on my confirmation",
+    "show me the new stills first",
+    "pause the upload on that one",
+  ])
+    expect([text, kinds(text).includes("before"), kinds(text).includes("pause")]).toEqual([
+      text,
+      true,
+      false,
+    ]);
+  expect(kinds("wait for my approval")).toEqual(["pause"]);
+});

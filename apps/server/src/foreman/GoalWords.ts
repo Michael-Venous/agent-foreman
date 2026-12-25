@@ -52,7 +52,7 @@ const ALL =
 const SOMEDAY =
   "(?:i\\b|i['’]|me\\b|my\\b|we\\b|later\\b|to(?:morrow|night)\\b|further\\b|(?:the |next |this )?(?:morning|evening|afternoon|week|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\\b)";
 const STOPS = new RegExp(
-  `^(?:pause|stop|halt|freeze|hold(?: (?:off|on|up|it|still))?|stand by|standby)(?:\\s+${ALL})*(?:\\s*[,.!;:]*$|\\s*[,;:(-]+\\s|\\s+(?:please|pls)\\b|\\s+(?:and|then)\\s+(?!start|continue|run|do\\b)|\\s+(?:so|because|since)\\s|\\s+(?:until|till|til|while|as|before)\\s+${SOMEDAY})`,
+  `^(?:pause|stop|halt|freeze|hold(?: (?:off|on|up|it|still))?|stand by|standby)(?:\\s+${ALL})*(?:\\s*[,.!;:]*$|\\s*[,;(-]+\\s|\\s+(?:please|pls)\\b|\\s+(?:and|then)\\s+(?!start|continue|run|do\\b)|\\s+(?:so|because|since)\\s|\\s+(?:until|till|til|while|as|before)\\s+${SOMEDAY})`,
   "i",
 );
 const WAITS = new RegExp(
@@ -77,6 +77,11 @@ const BEFORE = [
   /^(?:(?:don['’]?t|dont|do not)\s+(?!need|have|want|worry)\p{L}+|no\s+(?!need|idea|worries)\p{L}+)(?:\s+(?!until|if)\S+){0,5}\s+yet\b/iu,
   /^before you\b.*\b(?:ask|show|check with|wait for|tell|confirm with)\s+(?:me|my)\b/i,
   /\b(?:after|once|when|until|till)\s+i(?:['’]ve| have)?\s+(?:approved?|ok|okay|confirm(?:ed)?|sign(?:ed)? off|accept(?:ed)?|review(?:ed)?)\b/i,
+  // "Everything ready, just waiting for my authorization to post" and "post it on my confirmation".
+  /\b(?:waiting (?:for|on)|(?<!\b(?:wait|hold|pause|stop)\s+)(?:on|after|pending)) my (?:authori[sz]ation|approval|confirmation|ok(?:ay)?|go)\b/i,
+  /^(?:show|send) me\b[^,;:]*\bfirst\W*$/i,
+  // One step waits, the rest goes on.
+  /^(?:pause|hold(?: off)?(?: on)?)\s+(?:just\s+)?(?:the\s+)?(?:send(?:ing)?|upload(?:ing)?|releas(?:e|ing)|publish(?:ing)?|post(?:ing)?|launch)\b(?!\s+(?:task|work|notes?|session)\b)/i,
   /^i(?:['’]ll| will| want to| need to| have to| must)?\s+(?:sign off|approve|decide|confirm|review)\b[^,;:]*\b(?:before|first)\b/i,
 ];
 
@@ -107,7 +112,7 @@ const ORDERS =
   /^(?:(?:quickly|fully|cleanly|carefully|efficiently|once \w+ \w+,?|when \w+ \w+,?|if \w+ \w+,?)\s+)?(?:make|use|change|replace|swap|switch|drop|remove|delete|add|keep|leave|set|put|move|take|turn|try|get|fix|improve|increase|decrease|reduce|raise|lower|render|bake|build|create|write|rewrite|redo|revise|redesign|revamp|update|upgrade|upload|publish|post|release|ship|send|rent|buy|run|test|verify|implement|integrate|install|uninstall|clean|cleanup|clear|organi[sz]e|optimi[sz]e|refactor|review|finish|complete|start|begin|have|spawn|give|work|note|save|store|rename|merge|split|combine|include|exclude|skip|avoid|allow|stop|cancel|kill|limit|cap|pin|target|focus|aim|match|follow|copy|convert|export|import|design|draft|prepare|polish|refine|adjust|tweak|tone|speed|slow|extend|shorten|crop|show|hide|disable|enable|restore|revert|undo|pull|push|deploy|animate|simulate|model|generate|record|cut|mix|sync|do|ensure|coordinate|delegate|let|treat|stick|go with|apply|choose|pick|animated|apologize|wait|pause|check|look|find|search|research|investigate|profile|compare|download|log|sign|transfer|migrate|port|scale|bring|double|half|hold|perform|submit|remember|be|see|play|playtest|free|reply|answer|consider|continue|proceed|pause|attach|link|mention|say|state|cite|open|close|connect|retry|repeat|recreate|rework|rethink|rebuild|reset|restart)\b/i;
 /** "Stop it. Leave it ready to restart" is still a pause. */
 const LEAVES =
-  /^(?:leave|keep|save|store|note|free|release the (?:gpu|card|pc|device)|close|be ready|make sure (?:it|that|you)(?:['’]s| is| can)?\b.*\b(?:resum|restart|saved|ready|free))/i;
+  /^(?:leave|keep|save|store|note|free|release (?:the |your )?(?:gpu|card|pc|device|priority)|close|be ready|make sure (?:it|that|you)(?:['’]s| is| can)?\b.*\b(?:resum|restart|saved|ready|free))/i;
 /** What happened, not what is wanted. */
 const NEWS =
   /^(?:pc|the pc|we|it|this|that|they|power|fyi|just fyi|i(?:['’]m| am| was| have| had| just| got| did))\b/i;
@@ -125,7 +130,8 @@ const orders = (said: string) =>
     .map(bare)
     .some(
       (part) =>
-        ORDERS.test(part) &&
+        // "Pause, these need fixing before the release" is work too.
+        (ORDERS.test(part) || /(?<!\bi )\b(?:needs?|must|has to|have to|should)\b/i.test(part)) &&
         !LEAVES.test(part) &&
         !TELLS.test(part) &&
         !/^(?:let me|wait|hold|pause|stop|check with|ask|show me)\b/i.test(part),
@@ -207,13 +213,16 @@ export function hear(
   // "Stop it. Do 4k instead" stops one thing. Only a message that leaves nothing else to do now is
   // a pause of the task.
   const stop = found.findIndex((h) => h.kind === "pause");
-  const more = found.some((h, i) => {
-    const said = bare(h.words);
-    return (
-      h.kind === "go" ||
-      (i > stop && h.kind === "decision" && ORDERS.test(said) && !LEAVES.test(said))
-    );
-  });
+  // One "stop" among a page of notes is about something in them.
+  const more =
+    found.length > 4 ||
+    found.some((h, i) => {
+      const said = bare(h.words);
+      return (
+        h.kind === "go" ||
+        (i > stop && h.kind === "decision" && ORDERS.test(said) && !LEAVES.test(said))
+      );
+    });
   return more
     ? found.map((h) => (h.kind === "pause" ? { ...h, kind: "decision" as const } : h))
     : found;
