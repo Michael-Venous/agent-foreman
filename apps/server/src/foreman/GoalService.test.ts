@@ -65,6 +65,8 @@ beforeEach(async () => {
         lastOwnerMessageAt: null,
       }),
     send: ({ text }) => Effect.sync(() => (sent.push(text), "run")),
+    queued: () => Effect.succeed([]),
+    revise: () => Effect.succeed(false),
     hurry: () => Effect.void,
     stop: () => Effect.void,
     spawn: () => Effect.die("unused"),

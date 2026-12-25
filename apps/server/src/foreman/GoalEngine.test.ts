@@ -93,6 +93,8 @@ const runtime: GoalRuntime = {
       });
       return Effect.succeed(`run-${sent.length}`);
     }),
+  queued: () => Effect.succeed([]),
+  revise: () => Effect.succeed(false),
   hurry: () => Effect.void,
   stop: (id, _key, reason) =>
     Effect.sync(() => {

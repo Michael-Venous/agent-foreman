@@ -61,6 +61,8 @@ What the owner agreed stays agreed until they say otherwise (`foreman/GoalAgreed
 
 A change to a goal or task reaches a session once, 30 seconds after the last save, and only if it was made after the session got its text.
 
+What the board tells a busy session waits in its queue. When the hardware, the brief or the goal changes meanwhile, the board corrects the waiting message instead of adding one; when the task is paused, held, waits for the owner or ends, it takes the message back, and the message at resume says how things stand then (`foreman/GoalQueue.ts`). Only its own messages about that task change, never one from the owner, another session or a job. A message already handed to a running turn can't be taken back.
+
 Work saved with the `itemId` of an open question answers it, so the session that asked continues by itself when that work is done. Goals live in `foreman-goals.sqlite` in the state directory.
 
 A task over an hour also says how it is judged. Its session reports each measured round, and `foreman/GoalRounds.ts` keeps the best.

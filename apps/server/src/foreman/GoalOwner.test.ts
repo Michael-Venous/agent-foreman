@@ -130,6 +130,8 @@ beforeEach(() => {
           });
           return `run-${sent.length}`;
         }),
+      queued: () => Effect.succeed([]),
+      revise: () => Effect.succeed(false),
       hurry: (id, message) => Effect.sync(() => void hurried.push([id, message])),
       stop: (id) => Effect.sync(() => (stopped.push(id), end(id))),
       spawn: () => Effect.die("unused"),

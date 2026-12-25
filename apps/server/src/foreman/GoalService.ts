@@ -99,6 +99,7 @@ import {
   stamp,
   type Said,
 } from "./GoalReview.ts";
+import { makeMail } from "./GoalQueue.ts";
 import { judgeLine, standing } from "./GoalRounds.ts";
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
@@ -197,7 +198,8 @@ const makeSaid = Effect.gen(function* () {
     }));
 });
 
-const makeRuntime = Effect.gen(function* () {
+/** The board's way to the real sessions. Exported for its test. */
+export const makeRuntime = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const said = yield* makeSaid;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -273,6 +275,7 @@ const makeRuntime = Effect.gen(function* () {
         });
         return String(result.run.id);
       }).pipe(Effect.mapError(asError)),
+    ...makeMail(threads),
     hurry: (threadId, messageId) =>
       threads.getThreadRecords(ThreadId.make(threadId), ["runs"]).pipe(
         Effect.flatMap((thread) => {

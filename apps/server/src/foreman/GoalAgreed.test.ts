@@ -57,6 +57,8 @@ const runtime: GoalRuntime = {
   },
   session: () => Effect.sync(() => session),
   send: ({ threadId, text }) => Effect.sync(() => (sent.push({ threadId, text }), "run")),
+  queued: () => Effect.succeed([]),
+  revise: () => Effect.succeed(false),
   hurry: () => Effect.void,
   stop: () => Effect.void,
   spawn: () => Effect.succeed("new"),
