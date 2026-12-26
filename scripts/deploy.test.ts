@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, it } from "vite-plus/test";
 
-import { commandsOf, holdBack, recentInstall } from "./deploy.mjs";
+import { applyClientFiles, commandsOf, holdBack, recentInstall } from "./deploy.mjs";
 
 const work = (command: string, agent = false) => ({ command, agent });
 const left = (...commands: string[]) =>
@@ -44,6 +44,8 @@ it("counts only real installs of the last day", () => {
   const none = [
     "2026-12-24T10:00:00Z abc not installed: no quiet moment in 12 h",
     "2026-12-24T10:00:00Z abc failed to start; the earlier build runs again",
+    "2026-12-24T10:00:00Z abc client files only",
+    "2026-12-24T10:00:00Z abc client files installed live (server waiting)",
     "2026-12-23T10:00:00Z abc installed",
   ];
   expect(recentInstall(none, now)).toBeUndefined();
@@ -143,4 +145,113 @@ it("keeps the earlier build when the waiting one is incomplete or its command fa
   expect(other.log()).toMatch(/^abc not installed: Command failed/);
   expect([other.waiting(), other.trying()]).toEqual([false, false]);
   other.remove();
+});
+
+it("installs client files live and updates a waiting build so a restart keeps the newer client", () => {
+  const service = copyOfTheService();
+  const root = fs.mkdtempSync(join(tmpdir(), "deploy-client-test-"));
+  const liveDir = join(root, "live/apps/server/dist");
+  const nextDir = join(root, "deploy/next");
+  const builtDir = join(root, "built");
+  for (const dir of [
+    join(liveDir, "client/assets"),
+    join(nextDir, "client"),
+    join(builtDir, "client/assets"),
+    join(root, "userdata"),
+  ])
+    fs.mkdirSync(dir, { recursive: true });
+
+  // Live has old server + v1 client; deploy/next has new server + v1 client staged.
+  fs.writeFileSync(join(liveDir, "bin.mjs"), "old-server");
+  fs.writeFileSync(join(liveDir, "part-abcd1234.mjs"), "server-chunk");
+  fs.writeFileSync(join(liveDir, "client/index.html"), "<html>v1</html>");
+  fs.writeFileSync(join(liveDir, "client/assets/app-11111111.js"), "v1-js");
+  fs.writeFileSync(join(nextDir, "bin.mjs"), "new-server");
+  fs.writeFileSync(join(nextDir, "client/index.html"), "<html>v1</html>");
+  fs.writeFileSync(join(nextDir, "client/obsolete.html"), "old-extra");
+  const waitingFile = join(nextDir, "build.json");
+  fs.writeFileSync(
+    waitingFile,
+    JSON.stringify({
+      commit: "abc",
+      at: 1,
+      names: [
+        "bin.mjs",
+        "part-abcd1234.mjs",
+        "client/assets/app-11111111.js",
+        "client/obsolete.html",
+        "client/index.html",
+      ],
+    }),
+  );
+
+  // Built v2 client in worktree.
+  fs.writeFileSync(join(builtDir, "bin.mjs"), "ignored-server");
+  fs.writeFileSync(join(builtDir, "client/index.html"), "<html>v2</html>");
+  fs.writeFileSync(join(builtDir, "client/assets/app-22222222.js"), "v2-js");
+
+  const { waiting } = applyClientFiles({
+    from: builtDir,
+    liveDir,
+    nextDir,
+    waitingFile,
+    commit: "def",
+  });
+  expect(waiting?.commit).toBe("abc");
+
+  // Live immediately gets v2 client while server stays untouched.
+  expect(fs.readFileSync(join(liveDir, "bin.mjs"), "utf8")).toBe("old-server");
+  expect(fs.readFileSync(join(liveDir, "client/index.html"), "utf8")).toBe("<html>v2</html>");
+  expect(fs.readFileSync(join(liveDir, "client/assets/app-22222222.js"), "utf8")).toBe("v2-js");
+
+  // Waiting build's staged client and manifest are updated to v2 without losing server entries.
+  expect(fs.readFileSync(join(nextDir, "client/index.html"), "utf8")).toBe("<html>v2</html>");
+  expect(fs.existsSync(join(nextDir, "client/obsolete.html"))).toBe(false);
+  const updated = JSON.parse(fs.readFileSync(waitingFile, "utf8"));
+  expect(updated.clientCommit).toBe("def");
+  expect(updated.names).toEqual([
+    "bin.mjs",
+    "part-abcd1234.mjs",
+    "client/assets/app-22222222.js",
+    "client/index.html",
+  ]);
+
+  // A subsequent server restart installs the new server AND keeps the v2 client.
+  const { status } = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./deploy.mjs", import.meta.url)), "before-start"],
+    { env: { ...process.env, DEPLOY_LIVE: join(root, "live"), DEPLOY_BASE: root } },
+  );
+  expect(status).toBe(0);
+  expect(fs.readFileSync(join(liveDir, "bin.mjs"), "utf8")).toBe("new-server");
+  expect(fs.readFileSync(join(liveDir, "client/index.html"), "utf8")).toBe("<html>v2</html>");
+
+  // Even a rollback preserves the v2 client.
+  const tryingFile = join(root, "deploy/trying.json");
+  const tried = JSON.parse(fs.readFileSync(tryingFile, "utf8"));
+  fs.writeFileSync(tryingFile, JSON.stringify({ ...tried, silent: true }));
+  const rollback = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./deploy.mjs", import.meta.url)), "before-start"],
+    { env: { ...process.env, DEPLOY_LIVE: join(root, "live"), DEPLOY_BASE: root } },
+  );
+  expect(rollback.status).toBe(0);
+  expect(fs.readFileSync(join(liveDir, "bin.mjs"), "utf8")).toBe("old-server");
+  expect(fs.readFileSync(join(liveDir, "client/index.html"), "utf8")).toBe("<html>v2</html>");
+
+  // Without a waiting build, applyClientFiles only updates live client files.
+  fs.writeFileSync(join(builtDir, "client/index.html"), "<html>v3</html>");
+  const solo = applyClientFiles({
+    from: builtDir,
+    liveDir,
+    nextDir,
+    waitingFile,
+    commit: "ghi",
+  });
+  expect(solo.waiting).toBeNull();
+  expect(fs.readFileSync(join(liveDir, "client/index.html"), "utf8")).toBe("<html>v3</html>");
+  expect(fs.existsSync(waitingFile)).toBe(false);
+
+  fs.rmSync(root, { recursive: true });
+  service.remove();
 });

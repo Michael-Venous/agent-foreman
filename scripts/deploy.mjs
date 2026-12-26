@@ -10,7 +10,8 @@
  *   --with "cmd"    a command to run at that moment, for a change elsewhere that belongs to this build;
  *                   run again with UNDO=1 if the earlier build has to come back
  *   --hours 72      how long to look for a quiet moment before giving up
- *   --client        client files only; needs no restart, so it installs at once
+ *   --client        client files only; needs no restart, so it installs at once (and updates any waiting build's client)
+ *   --live-client   with a full install, also put backwards-compatible client files live right away while the server waits
  *
  * The waiting part runs in its own systemd unit, so it outlives the session that started it. Once
  * only a turn or two is left, it asks the goal board to start nothing for up to 5 minutes. What
@@ -177,6 +178,42 @@ const wanted = (client) =>
     .filter((name) => !client || name.startsWith("client/"))
     // Whoever loads the page in between still gets a complete one.
     .toSorted((a, b) => Number(a.endsWith("index.html")) - Number(b.endsWith("index.html")));
+
+/**
+ * Installs built `client/` files directly to `liveDir` (hashed assets first, `index.html` last).
+ * When a server build is waiting in `nextDir`/`waitingFile`, also replaces its staged `client/`
+ * files and updates `build.json` so a later server restart keeps this newer client.
+ */
+export function applyClientFiles({
+  from = built,
+  liveDir = live,
+  nextDir = NEXT,
+  waitingFile = WAITING,
+  commit,
+} = {}) {
+  const clientNames = files(from)
+    .filter((name) => name.startsWith("client/"))
+    // Whoever loads the page in between still gets a complete one.
+    .toSorted((a, b) => Number(a.endsWith("index.html")) - Number(b.endsWith("index.html")));
+  for (const name of clientNames) {
+    const dest = join(liveDir, name);
+    if (hashed(name) && fs.existsSync(dest)) fs.utimesSync(dest, new Date(), new Date());
+    else copy(join(from, name), dest);
+  }
+  const waiting = read(waitingFile);
+  if (waiting) {
+    fs.rmSync(join(nextDir, "client"), { recursive: true, force: true });
+    for (const name of clientNames.filter((n) => !hashed(n)))
+      copy(join(from, name), join(nextDir, name));
+    const serverNames = waiting.names.filter((n) => !n.startsWith("client/"));
+    write(waitingFile, {
+      ...waiting,
+      ...(commit ? { clientCommit: commit } : {}),
+      names: [...serverNames, ...clientNames],
+    });
+  }
+  return { clientNames, waiting };
+}
 
 const read = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null);
 function write(file, value) {
@@ -369,7 +406,15 @@ async function main() {
   if (mode === "status") {
     const blockers = listed(inTheWay());
     const build = read(WAITING);
-    if (build) console.log(`Waiting: ${build.commit}. Any restart of ${SERVICE} puts it in.`);
+    if (build) {
+      const clientNote =
+        build.clientCommit && build.clientCommit !== build.commit
+          ? ` (client already live at ${build.clientCommit})`
+          : build.liveClient
+            ? " (client already live)"
+            : "";
+      console.log(`Waiting: ${build.commit}${clientNote}. Any restart of ${SERVICE} puts it in.`);
+    }
     console.log(blockers.length ? `In the way now:\n- ${blockers.join("\n- ")}` : "Quiet now.");
     console.log(`Last installs:\n${installs().slice(-5).join("\n") || "none recorded"}`);
     return;
@@ -389,11 +434,7 @@ async function main() {
   if (run("git", ["status", "--porcelain"]))
     fail("Commit first, so the installed build has a name.");
   const client = process.argv.includes("--client");
-  const waiting = read(WAITING);
-  if (client && waiting)
-    fail(
-      `${waiting.commit} waits for a restart and would bring its own pages. Install all of this one instead.`,
-    );
+  const liveClient = process.argv.includes("--live-client");
   const recent = recentInstall(installs());
   if (recent && !why && !client)
     fail(
@@ -410,9 +451,18 @@ async function main() {
   // Through a shell, because pnpm can be a script without a first line that names one.
   run("bash", ["-c", "pnpm build"], { stdio: ["ignore", "ignore", "inherit"], maxBuffer: 1e9 });
   if (client) {
-    for (const name of wanted(true)) put(name);
-    record(`${commit} client files only`);
-    return say(`Installed the client of ${commit}. Open tabs get it on reload.`);
+    const { waiting } = applyClientFiles({ commit });
+    if (waiting) copy(fileURLToPath(import.meta.url), SCRIPT);
+    record(
+      waiting
+        ? `${commit} client files only (updated waiting ${waiting.commit})`
+        : `${commit} client files only`,
+    );
+    return say(
+      waiting
+        ? `Installed the client of ${commit} and updated waiting ${waiting.commit}. Open tabs get it on reload.`
+        : `Installed the client of ${commit}. Open tabs get it on reload.`,
+    );
   }
   say("Starting the build on an empty state");
   if (!(await starts())) fail("The build does not start. Nothing changed.");
@@ -422,7 +472,18 @@ async function main() {
   } catch {
     // None was waiting.
   }
-  stage({ commit, why, also: option("with"), at: Date.now(), names: wanted(false) });
+  stage({
+    commit,
+    why,
+    also: option("with"),
+    at: Date.now(),
+    names: wanted(false),
+    ...(liveClient ? { liveClient: true } : {}),
+  });
+  if (liveClient) {
+    for (const name of wanted(true).filter((n) => !hashed(n))) put(name);
+    record(`${commit} client files installed live (server waiting)`);
+  }
   const env = ["PATH", ...Object.keys(process.env).filter((name) => name.startsWith("DEPLOY_"))];
   run("systemd-run", [
     "--user",
@@ -436,8 +497,10 @@ async function main() {
     "--hours",
     String(hours),
   ]);
-  say(`Ready. Any restart of ${SERVICE} puts ${commit} in. ${UNIT} restarts it at the first quiet moment within ${hours} hours; your turn counts too.
-Follow it with: journalctl --user -u ${UNIT} -f`);
+  say(
+    `${liveClient ? `Client of ${commit} is live on reload. ` : ""}Ready. Any restart of ${SERVICE} puts ${commit} in. ${UNIT} restarts it at the first quiet moment within ${hours} hours; your turn counts too.
+Follow it with: journalctl --user -u ${UNIT} -f`,
+  );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
