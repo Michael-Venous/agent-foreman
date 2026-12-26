@@ -224,13 +224,29 @@ export function decisionOn(
   return found.map((f) => f.words).join(" ");
 }
 
+/** Action verbs an owner uses when steering work in chat, even alongside critique words like "worse" or "original". */
+const DIRECTIVE =
+  /\b(align\w*|refin\w*|remov\w*|delet\w*|drop\w*|fix\w*|adjust\w*|tweak\w*|red[eo]\w*|match\w*|consider|try|switch|revert|restore|add|move|focus|clean|polish|simplify|rebuild)\b/i;
+/** A short, unambiguous direct yes/no reply in chat to a single open hold. */
+const DIRECT_YES =
+  /^\W*(yes|yeah|yep|yup|sure|ok|okay|fine|approved?|go ahead|do it|do that|sounds good|go for it|lgtm|no (problem|worries|issue))\b/i;
+const DIRECT_NO =
+  /^\W*(no(?! (problem|worries|issue))|nope|nah|don['’]?t|never|keep (it|as agreed|the original))\b/i;
+const isDirectReply = (words: string) =>
+  !TRUSTS.test(words) &&
+  numbersIn(words).size === 0 &&
+  answers(words) !== null &&
+  (DIRECT_YES.test(words) || DIRECT_NO.test(words));
+
 /** The quoted words that say what to do, without trust in general. */
 const deciding = (found: readonly Found[]) =>
   found.flatMap((f) => sentences(f.words)).filter((line) => !TRUSTS.test(line));
 
-/** Whether they ask for something without saying which part, as "make it darker" does. */
+/** Whether they direct or judge something without naming a numbered part, as "make it darker" or "align the mesh" does. */
 export const saysWhat = (found: readonly Found[]) =>
-  deciding(found).some((line) => answers(line) === "yes" && numbersIn(line).size === 0);
+  deciding(found).some(
+    (line) => numbersIn(line).size === 0 && (answers(line) !== null || DIRECTIVE.test(line)),
+  );
 
 /** Whether the owner's quoted words are about what differs between two versions of a line. */
 export function coversEdit(found: readonly Found[], before: string, after: string): boolean {
@@ -295,6 +311,7 @@ export function answerTo(
   said: readonly Said[],
   text: string,
   item: GoalItem,
+  options?: { readonly threadId?: string | null; readonly soleHold?: boolean },
 ): { readonly parts: readonly string[]; readonly words: string } | null {
   const parts = item.parts ?? [];
   if (parts.length === 0) {
@@ -311,9 +328,31 @@ export function answerTo(
       ? [{ part, words: decision }]
       : [];
   });
-  return found.length === 0
-    ? null
-    : { parts: found.map((f) => f.part), words: [...new Set(found.map((f) => f.words))].join(" ") };
+  if (found.length > 0)
+    return {
+      parts: found.map((f) => f.part),
+      words: [...new Set(found.map((f) => f.words))].join(" "),
+    };
+  // A direct "yes" / "no" in the asking session's own chat settles a single-part sole hold.
+  if (parts.length === 1 && options?.soleHold) {
+    const part = parts[0]!;
+    const scoped = options.threadId
+      ? said.filter((m) => m.thread === undefined || m.thread === options.threadId)
+      : said;
+    const direct = quotedFrom(scoped, text, item.createdAt).filter((f) => isDirectReply(f.words));
+    if (direct.length > 0) {
+      const last = direct.at(-1)!;
+      const later = scoped.findLast(
+        (m) => Date.parse(m.at) > last.at && (decidesOn(part, m.text) || isDirectReply(m.text)),
+      );
+      if (later)
+        throw new Error(
+          `Nothing was saved. The owner wrote about ${part} again after that: “${cut(later.text, 300)}”. Quote that too.`,
+        );
+      return { parts, words: direct.map((f) => f.words).join(" ") };
+    }
+  }
+  return null;
 }
 
 /** The owner's words that let this part differ. Their latest ones on it count, and only a clear yes. */

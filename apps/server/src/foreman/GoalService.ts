@@ -1076,7 +1076,13 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         note = "Its goal is paused, so its session gets this when it goes on.";
       if (item.parts !== null && !owner) {
         const found = yield* said(item.goalId);
-        const decision = yield* attempt(() => answerTo(found, reply, item));
+        const asker = (item.taskId ? store.getTask(item.taskId)?.threadId : null) ?? null;
+        const soleHold = item.taskId
+          ? openHolds(store, item.goalId, item.taskId).length === 1
+          : openHolds(store, item.goalId).length === 1;
+        const decision = yield* attempt(() =>
+          answerTo(found, reply, item, { threadId: asker, soleHold }),
+        );
         if (!decision)
           return yield* refuse(
             `Only the owner decides this, on the board or in chat. Code finds no message of theirs since ${item.id} was asked that you quote and that decides ${partsText(item)}.`,
@@ -1107,7 +1113,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         const decided = owner && item.parts !== null && input.allParts ? item.parts : undefined;
         yield* engine.answer(item.id, reply, undefined, by, decided);
         // The owner's words also lift the pause or the step that they are about.
-        const asker = item.taskId ? store.getTask(item.taskId)?.threadId : null;
+        const asker = (item.taskId ? store.getTask(item.taskId)?.threadId : null) ?? null;
         if (asker && quoted?.found.length) yield* engine.passedOn(asker, quoted.found);
         note ??= quoted && unknown(quoted.missed);
         break;

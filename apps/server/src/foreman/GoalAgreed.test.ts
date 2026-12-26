@@ -517,3 +517,92 @@ it("tells parts apart by their number or their name", () => {
   expect(partsAnswered(["Film 24", "Film 25"], "ok")).toHaveLength(2);
   expect(partsAnswered(["Film 24", "Film 25"], "25 yes")).toEqual(["Film 25"]);
 });
+
+describe("mid-turn owner steering and single-part chat replies (CCGT incident)", () => {
+  const ccgtSteer =
+    "the mesh of the model itself looks worse than the original model we were using. Consider aligning your clean topology to the original download, then refining based on blueprints and references. atm it looks really bad. also remove the stripes and other random stuff you added that doesnt match the original";
+
+  it("returns an actionable error without opening a hold when changed quotes a real directive under a mismatched 2-word label", () => {
+    now += MINUTE;
+    said.push({ at: new Date(now).toISOString(), thread: "cars", where: "Cars", text: ccgtSteer });
+    expect(() =>
+      report({
+        state: "changed",
+        about: "Body mesh",
+        text: `The owner wrote in chat: "${ccgtSteer}". Aligning to the original download.`,
+      }),
+    ).toThrow(/no hold was opened.*Body mesh.*only matched: mesh.*the way they called it/i);
+    expect(open()).toEqual([]);
+
+    // Re-calling with the owner's own wording ("mesh") succeeds cleanly with zero hold.
+    expect(
+      report({
+        state: "changed",
+        about: "mesh",
+        text: `The owner wrote in chat: "${ccgtSteer}". Aligning to the original download.`,
+      }),
+    ).toContain("Recorded with the owner's words");
+    expect(open()).toEqual([]);
+  });
+
+  it("accepts a plain yes/no chat reply on a single-part sole hold in the same thread, but not from another thread or multi-hold", () => {
+    report({ state: "question", text: "Align the body mesh?", parts: ["Body mesh"] });
+    const [holdItem] = open();
+    expect(holdItem).toBeDefined();
+
+    // A "yes" in the manager's thread does NOT close a hold in the session's thread.
+    now += MINUTE;
+    said.push({
+      at: new Date(now).toISOString(),
+      thread: "manager",
+      where: "Manager",
+      text: "yes",
+    });
+    expect(() => report({ state: "answered", text: '"yes"', about: holdItem!.id })).toThrow(
+      /finds no message/,
+    );
+    expect(open()).toHaveLength(1);
+
+    // A "yes" in the session's own thread settles the single-part sole hold cleanly.
+    now += MINUTE;
+    said.push({ at: new Date(now).toISOString(), thread: "cars", where: "Cars", text: "yes" });
+    expect(report({ state: "answered", text: '"yes"', about: holdItem!.id })).toContain(
+      "Recorded: “yes”",
+    );
+    expect(open()).toEqual([]);
+
+    // When two holds are open at once in the same thread, plain "yes" is rejected as ambiguous.
+    report({ state: "question", text: "Change hood?", parts: ["Hood"] });
+    report({ state: "question", text: "Change wing?", parts: ["Wing"] });
+    const [firstHold] = open();
+    now += MINUTE;
+    said.push({ at: new Date(now).toISOString(), thread: "cars", where: "Cars", text: "yes" });
+    expect(() => report({ state: "answered", text: '"yes"', about: firstHold!.id })).toThrow(
+      /finds no message/,
+    );
+  });
+
+  it("records a direct no reply in chat on a single-part hold without allowing deviation", () => {
+    report({ state: "question", text: "Replace the rear wing?", parts: ["Rear wing"] });
+    const [holdItem] = open();
+    now += MINUTE;
+    said.push({
+      at: new Date(now).toISOString(),
+      thread: "cars",
+      where: "Cars",
+      text: "no, keep the original",
+    });
+    expect(
+      report({ state: "answered", text: '"no, keep the original"', about: holdItem!.id }),
+    ).toContain("Recorded");
+    expect(open()).toEqual([]);
+    expect(
+      report({
+        state: "done",
+        text: "done",
+        version: version(),
+        deviations: [{ part: "Rear wing", text: "replaced it" }],
+      }),
+    ).toContain("Not done yet");
+  });
+});

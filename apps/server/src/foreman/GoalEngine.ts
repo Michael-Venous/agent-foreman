@@ -40,7 +40,9 @@ import {
   partsText,
   quotedFrom,
   saysWhat,
+  shared,
   splitParts,
+  wordsIn,
 } from "./GoalAgreed.ts";
 import {
   checkEvidence,
@@ -946,7 +948,8 @@ function record(
             : `Say which one in about: ${open.map((i) => `${i.id} “${i.text.slice(0, 80)}”`).join("; ")}`,
         );
       if (item.parts !== null) {
-        const decision = answerTo(said, report.text, item);
+        const soleHold = openHolds(store, goal.id, task.id).length === 1;
+        const decision = answerTo(said, report.text, item, { threadId, soleHold });
         if (!decision)
           throw new Error(
             `${NOT_FOUND} since ${item.id} was asked that you quote and that decides ${partsText(item)}. Quote their exact words in text, or wait for their answer on the board.`,
@@ -990,7 +993,8 @@ function record(
     case "changed": {
       const since = task.startedAt ?? 0;
       const parts = splitParts(report.about ? [report.about] : []);
-      if (parts.length === 0 && quotedFrom(said, report.text, since).length > 0)
+      const found = quotedFrom(said, report.text, since);
+      if (parts.length === 0 && found.length > 0)
         throw new Error(
           "Nothing was saved. Name in about the one part the owner changed, the way they called it.",
         );
@@ -999,10 +1003,14 @@ function record(
         return words === null ? [] : [{ part, words }];
       });
       const open = parts.filter((part) => !decided.some((d) => d.part === part));
-      if (decided.length === 0 && saysWhat(quotedFrom(said, report.text, since)))
+      if (decided.length === 0 && saysWhat(found)) {
+        const quotedWords = new Set(found.flatMap((f) => [...wordsIn(f.words)]));
+        const partial = [...new Set(parts.flatMap((part) => shared(wordsIn(part), quotedWords)))];
+        const hint = partial.length > 0 ? ` (only matched: ${partial.join(", ")})` : "";
         throw new Error(
-          `Nothing was saved. The owner's words you quote don't name ${parts.join(", ")}. Give about the way they called it. If they didn't mean it, ask with "question" and \`parts\` before you change anything.`,
+          `Nothing was saved, and no hold was opened. The owner's words you quote don't name ${parts.join(", ")}${hint}. Give about the way they called it. If you are only following the owner's direct chat instruction and not contradicting an agreed deliverable, carry on without calling "changed"; otherwise ask with "question" and \`parts\` before you change anything.`,
         );
+      }
       const words = [...new Set(decided.map((d) => d.words))].join(" ");
       if (decided.length > 0) {
         agree(store, { goalId: goal.id, words, parts: decided.map((d) => d.part) });
