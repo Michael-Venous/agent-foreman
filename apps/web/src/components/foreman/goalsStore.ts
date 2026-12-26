@@ -143,6 +143,23 @@ export interface CleanupResult {
   readonly bytes: number;
 }
 
+export interface OffGraphCleanupResult {
+  readonly at: string;
+  readonly minInactiveDays: number;
+  readonly deleted: number;
+  readonly skipped?: number;
+  readonly providerFilesDeleted?: number;
+  readonly providerDbRowsDeleted?: number;
+  readonly attachmentFilesDeleted?: number;
+}
+
+export interface ScheduleCheckRecord {
+  readonly at: string;
+  readonly note: string;
+}
+
+export type TasksTab = "goals" | "schedules";
+
 export interface GoalBoard {
   readonly goals: readonly Goal[];
   readonly managerId: string | null;
@@ -150,7 +167,13 @@ export interface GoalBoard {
     readonly approved: boolean;
     readonly running: boolean;
     readonly last: (CleanupResult & { readonly at: number }) | null;
+    readonly offGraph?: {
+      readonly enabled: boolean;
+      readonly minInactiveDays: number;
+      readonly last: OffGraphCleanupResult | null;
+    };
   };
+  readonly scheduleChecks?: Readonly<Record<string, ScheduleCheckRecord>>;
 }
 
 /** What the goals panel and the graph have open. Both show the same. */
@@ -163,6 +186,7 @@ interface Opened {
 
 interface State extends Opened {
   readonly open: boolean;
+  readonly tab: TasksTab;
   /** The goals in the owner's frames. Null until the graph was read. */
   readonly tree: GoalTree | null;
   readonly board: GoalBoard | null;
@@ -196,6 +220,7 @@ let state: State = {
     ? { closedFolders: new Set<string>(), picked: null }
     : readOpened()),
   open: typeof window !== "undefined" && readOpen(),
+  tab: "goals",
   tree: null,
   board: null,
   error: null,
@@ -366,13 +391,17 @@ export function useLiveGoals() {
   return useGoals();
 }
 
+export function setTasksTab(tab: TasksTab) {
+  if (state.tab !== tab) set({ tab });
+}
+
 export function setGoalsOpen(open: boolean) {
   try {
     localStorage.setItem(OPEN_KEY, open ? "1" : "0");
   } catch {
     // The board still opens; it just won't be remembered.
   }
-  set({ open });
+  set(open ? { open, tab: "goals" } : { open });
   if (open) {
     void refreshGoals();
     void refreshFrames();

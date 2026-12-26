@@ -18,6 +18,7 @@ vi.mock("~/state/entities", () => ({
 
 vi.mock("~/state/environments", () => ({
   usePrimaryEnvironmentId: () => "env-1",
+  usePrimaryEnvironment: () => null,
 }));
 
 vi.mock("../ChatMarkdown", () => ({
@@ -27,6 +28,7 @@ vi.mock("../ChatMarkdown", () => ({
 vi.mock("./goalsStore", () => ({
   useGoals: () => ({
     open: true,
+    tab: "goals",
     board: mocks.board,
     tree: null,
     error: null,
@@ -36,6 +38,7 @@ vi.mock("./goalsStore", () => ({
   goalAction: (body: Readonly<Record<string, unknown>>) => mocks.goalAction(body),
   pickGoal: vi.fn(),
   setGoalsOpen: vi.fn(),
+  setTasksTab: vi.fn(),
   startCleanup: vi.fn(),
   toggleFolder: vi.fn(),
 }));

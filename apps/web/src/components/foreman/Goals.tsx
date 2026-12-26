@@ -1,6 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { useMessages } from "gt-react";
 import {
   ArrowUpIcon,
   CheckIcon,
@@ -8,11 +9,11 @@ import {
   CircleDashedIcon,
   CircleIcon,
   ExternalLinkIcon,
+  ListTodoIcon,
   LoaderIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
-  TargetIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -20,7 +21,9 @@ import { createPortal } from "react-dom";
 
 import { cn } from "~/lib/utils";
 import { useVisibleThreadShells } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { usePrimaryEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
+import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
@@ -31,10 +34,9 @@ import {
   goalAction,
   pickGoal,
   setGoalsOpen,
-  startCleanup,
+  setTasksTab,
   toggleFolder,
   useGoals,
-  type CleanupResult,
   type Goal,
   type GoalBoard,
   type GoalItem,
@@ -61,8 +63,9 @@ import {
   type GoalTone,
   type OwnerNeed,
 } from "./goalStatus";
-import { requestJson } from "./nodeGraphApi";
 import { openThreadInOwnerWindow } from "./nodesPopoutBridge";
+import { hasFailedSchedule } from "./schedules.logic";
+import { SchedulesPanel } from "./SchedulesPanel";
 
 export const TONES: Record<GoalTone, { readonly text: string; readonly dot: string }> = {
   attention: { text: "text-amber-500", dot: "bg-amber-500" },
@@ -124,10 +127,34 @@ function useSessions() {
   };
 }
 
+function useHasFailedSchedule(): boolean {
+  const environment = usePrimaryEnvironment();
+  const connected =
+    environment !== null &&
+    environment.connection.phase === "connected" &&
+    environment.serverConfig !== null;
+  const tasksQuery = useEnvironmentQuery(
+    connected
+      ? serverEnvironment.scheduledTasksLive({
+          environmentId: environment.environmentId,
+          input: {},
+        })
+      : null,
+    useMessages(),
+  );
+  return hasFailedSchedule(tasksQuery.data?.tasks ?? []);
+}
+
 export function GoalsButton({ className }: { className?: string }) {
   const { open, board } = useGoals();
   const needs = toCheck(board?.goals ?? []).length;
-  const label = needs > 0 ? `Goals, ${needs} to check` : "Goals";
+  const failedSchedule = useHasFailedSchedule();
+  const parts = [
+    "Tasks",
+    needs > 0 ? `${needs} to check` : null,
+    failedSchedule ? "scheduled task failed" : null,
+  ].filter(Boolean);
+  const label = parts.join(", ");
   return (
     <button
       type="button"
@@ -143,12 +170,19 @@ export function GoalsButton({ className }: { className?: string }) {
         className,
       )}
     >
-      <TargetIcon className="size-3.5 shrink-0" />
-      <span className="hidden lg:inline">Goals</span>
+      <ListTodoIcon className="size-3.5 shrink-0" />
+      <span className="hidden lg:inline">Tasks</span>
       {needs > 0 ? (
         <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-500">
           {needs}
         </span>
+      ) : null}
+      {failedSchedule ? (
+        <span
+          aria-hidden
+          data-schedule-failed-dot
+          className="size-1.5 shrink-0 rounded-full bg-red-500"
+        />
       ) : null}
     </button>
   );
@@ -1400,103 +1434,6 @@ function Folder({ folder, goals }: { folder: GoalFolder; goals: readonly Goal[] 
   );
 }
 
-interface Candidate {
-  readonly id: string;
-  readonly kind: "subagent" | "conversation";
-  readonly title: string;
-  readonly parent: string | null;
-  readonly lastActiveAt: string;
-  readonly bytes: number;
-}
-const size = (bytes: number) =>
-  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
-const cleaned = (result: CleanupResult) =>
-  `${result.subagents} finished subagents and ${result.conversations} old conversations deleted${
-    result.bytes >= 1e6 ? `, ${size(result.bytes)} freed` : ""
-  }`;
-
-function Cleanup({ board }: { board: GoalBoard }) {
-  const { busy, error, run } = useAction();
-  const [list, setList] = useState<readonly Candidate[] | null>(null);
-  const { last, approved, running } = board.cleanup;
-  const bytes = (list ?? []).reduce((sum, c) => sum + c.bytes, 0);
-  return (
-    <section className="space-y-2 rounded-xl border border-border p-3 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium">Old session cleanup</span>
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={busy || running}
-          onClick={() =>
-            void run(async () =>
-              setList(
-                list
-                  ? null
-                  : (await requestJson<{ candidates: Candidate[] }>("/api/foreman/cleanup"))
-                      .candidates,
-              ),
-            )
-          }
-        >
-          {list ? "Hide list" : "Review list"}
-        </Button>
-      </div>
-      <p className="text-muted-foreground">
-        {running
-          ? "Deleting now."
-          : last
-            ? `${new Date(last.at).toLocaleDateString()}: ${cleaned(last)}.`
-            : "Subagents finished for 7 days and conversations cleared 14 days ago."}{" "}
-        {approved ? "Runs daily." : "Off until you approve the first list."}
-      </p>
-      {list ? (
-        list.length === 0 ? (
-          <p>Nothing to delete.</p>
-        ) : (
-          <>
-            <ul className="max-h-64 divide-y divide-border overflow-y-auto rounded-lg border border-border">
-              {list.map((c) => (
-                <li key={c.id} className="flex justify-between gap-2 px-2 py-1">
-                  <span className="min-w-0 truncate" title={c.title}>
-                    {c.title}
-                    <span className="text-muted-foreground">
-                      {c.kind === "conversation"
-                        ? " · cleared conversation"
-                        : c.parent
-                          ? ` · under ${c.parent}`
-                          : ""}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-muted-foreground tabular-nums">
-                    {new Date(c.lastActiveAt).toLocaleDateString()}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <Button
-              size="xs"
-              variant="destructive"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await startCleanup(list.map((c) => c.id));
-                  setList(null);
-                })
-              }
-            >
-              {`Delete ${list.length}${bytes >= 1e6 ? ` (${size(bytes)})` : ""}${
-                approved ? "" : " and repeat daily"
-              }`}
-            </Button>
-          </>
-        )
-      ) : null}
-      <Failure text={error} />
-    </section>
-  );
-}
-
 function BoardSettings({ board }: { board: GoalBoard }) {
   const { error, act } = useAction();
   const { sessions } = useSessions();
@@ -1528,7 +1465,11 @@ function BoardSettings({ board }: { board: GoalBoard }) {
 }
 
 export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
-  const { open, board, tree, error } = useGoals();
+  const { open, tab, board, tree, error } = useGoals();
+  const navigate = useNavigate();
+  const environmentId = usePrimaryEnvironmentId();
+  const { open: openSession } = useSessions();
+  const failedSchedule = useHasFailedSchedule();
   const start = useAction();
   const [adding, setAdding] = useState(false);
   if (!open) return null;
@@ -1536,9 +1477,20 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
   const drafts = goals.filter((g) => g.status === "draft");
   const finished = goals.filter((g) => g.status === "done");
   const checks = toCheck(goals);
+  const handleNew = () => {
+    if (tab === "schedules") {
+      if (window.innerWidth < 1024) setGoalsOpen(false);
+      void navigate({
+        to: "/settings/scheduled-tasks",
+        search: environmentId ? { environmentId } : {},
+      });
+      return;
+    }
+    setAdding(true);
+  };
   const panel = (
     <aside
-      aria-label="Goals"
+      aria-label="Tasks"
       data-graph-ui
       data-goals-drawer
       className={cn(
@@ -1550,93 +1502,140 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
       )}
     >
       <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border px-3 max-lg:pt-safe">
-        <TargetIcon className="size-4" />
-        <h2 className="flex-1 text-sm font-semibold">Goals</h2>
+        <ListTodoIcon className="size-4" />
+        <h2 className="flex-1 text-sm font-semibold">Tasks</h2>
         {board?.managerId ? <SessionLink threadId={board.managerId}>Manager</SessionLink> : null}
-        <Button size="xs" variant="outline" onClick={() => setAdding(true)}>
+        <Button size="xs" variant="outline" onClick={handleNew}>
           <PlusIcon />
           New
         </Button>
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label="Close goals"
+          aria-label="Close tasks"
           onClick={() => setGoalsOpen(false)}
         >
           <XIcon />
         </Button>
       </header>
+      <div
+        role="tablist"
+        aria-label="Tasks views"
+        className="grid shrink-0 grid-cols-2 gap-1 border-b border-border bg-muted/30 p-1.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "goals"}
+          onClick={() => setTasksTab("goals")}
+          className={cn(
+            "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
+            tab === "goals"
+              ? "bg-background text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <span>Goals</span>
+          {checks.length > 0 ? (
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-500">
+              {checks.length}
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "schedules"}
+          onClick={() => setTasksTab("schedules")}
+          className={cn(
+            "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
+            tab === "schedules"
+              ? "bg-background text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <span>Scheduled tasks</span>
+          {failedSchedule ? (
+            <span
+              aria-hidden
+              data-schedule-failed-dot
+              className="size-1.5 shrink-0 rounded-full bg-red-500"
+            />
+          ) : null}
+        </button>
+      </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 pb-safe">
-        <Failure text={error} />
-        {adding ? (
-          <div className="rounded-xl border border-border p-3">
-            <GoalForm goal={null} onDone={() => setAdding(false)} />
-          </div>
-        ) : null}
-        {board && goals.length === 0 && !adding ? (
-          <p className="px-1 text-sm text-muted-foreground">
-            No goals yet. Tell the manager what you want done, or add one here.
-          </p>
-        ) : null}
-        {checks.length > 0 ? (
-          <section className="space-y-2">
-            <h3 className="px-1 text-xs font-medium text-muted-foreground">
-              To check · {checks.length}
-            </h3>
-            <ul className="space-y-2">
-              {checks.map((need) => (
-                <Check key={need.key} need={need} named />
-              ))}
-            </ul>
-          </section>
-        ) : null}
-        {tree && tree.folders.length + tree.loose.length > 0 ? (
-          <section aria-label="Open goals" className="space-y-1">
-            {tree.folders.map((folder) => (
-              <Folder key={folder.id} folder={folder} goals={goals} />
-            ))}
-            <div className="space-y-2 pt-1">
-              {tree.loose.map((goal) => (
-                <GoalCard key={goal.id} goal={goal} goals={goals} />
-              ))}
-            </div>
-            {drafts.length > 1 ? (
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={start.busy}
-                title={drafts.map((g) => g.title).join("\n")}
-                onClick={() =>
-                  void start.run(async () => {
-                    for (const goal of drafts)
-                      await goalAction({ action: "approve", goalId: goal.id });
-                  })
-                }
-              >
-                Start all {drafts.length} drafts
-              </Button>
+        {tab === "schedules" ? (
+          <SchedulesPanel board={board} onOpenSession={openSession} />
+        ) : (
+          <>
+            <Failure text={error} />
+            {adding ? (
+              <div className="rounded-xl border border-border p-3">
+                <GoalForm goal={null} onDone={() => setAdding(false)} />
+              </div>
             ) : null}
-          </section>
-        ) : null}
-        <Failure text={start.error} />
-        {finished.length > 0 ? (
-          <details>
-            <summary className="cursor-pointer px-1 text-xs font-medium text-muted-foreground">
-              Done · {finished.length}
-            </summary>
-            <div className="mt-2 space-y-2">
-              {finished.map((goal) => (
-                <GoalCard key={goal.id} goal={goal} goals={goals} />
-              ))}
-            </div>
-          </details>
-        ) : null}
-        {board ? (
-          <div className="space-y-2">
-            <Cleanup board={board} />
-            <BoardSettings board={board} />
-          </div>
-        ) : null}
+            {board && goals.length === 0 && !adding ? (
+              <p className="px-1 text-sm text-muted-foreground">
+                No goals yet. Tell the manager what you want done, or add one here.
+              </p>
+            ) : null}
+            {checks.length > 0 ? (
+              <section className="space-y-2">
+                <h3 className="px-1 text-xs font-medium text-muted-foreground">
+                  To check · {checks.length}
+                </h3>
+                <ul className="space-y-2">
+                  {checks.map((need) => (
+                    <Check key={need.key} need={need} named />
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+            {tree && tree.folders.length + tree.loose.length > 0 ? (
+              <section aria-label="Open goals" className="space-y-1">
+                {tree.folders.map((folder) => (
+                  <Folder key={folder.id} folder={folder} goals={goals} />
+                ))}
+                <div className="space-y-2 pt-1">
+                  {tree.loose.map((goal) => (
+                    <GoalCard key={goal.id} goal={goal} goals={goals} />
+                  ))}
+                </div>
+                {drafts.length > 1 ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={start.busy}
+                    title={drafts.map((g) => g.title).join("\n")}
+                    onClick={() =>
+                      void start.run(async () => {
+                        for (const goal of drafts)
+                          await goalAction({ action: "approve", goalId: goal.id });
+                      })
+                    }
+                  >
+                    Start all {drafts.length} drafts
+                  </Button>
+                ) : null}
+              </section>
+            ) : null}
+            <Failure text={start.error} />
+            {finished.length > 0 ? (
+              <details>
+                <summary className="cursor-pointer px-1 text-xs font-medium text-muted-foreground">
+                  Done · {finished.length}
+                </summary>
+                <div className="mt-2 space-y-2">
+                  {finished.map((goal) => (
+                    <GoalCard key={goal.id} goal={goal} goals={goals} />
+                  ))}
+                </div>
+              </details>
+            ) : null}
+            {board ? <BoardSettings board={board} /> : null}
+          </>
+        )}
       </div>
     </aside>
   );
