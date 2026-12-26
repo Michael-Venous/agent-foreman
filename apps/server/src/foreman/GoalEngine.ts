@@ -10,7 +10,7 @@ import {
   heavyBlocks,
   isClear,
   keep,
-  loadsMain,
+  loadsHosts,
   makeComputerWatch,
   makeIdleWatch,
   pick,
@@ -20,6 +20,7 @@ import {
   wants,
   type GoalDevice,
   type HardwareState,
+  type HeavyHost,
   type Notice,
   type Plan,
 } from "./GoalHardware.ts";
@@ -2125,20 +2126,27 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const { lenders, borrowers } = loans(running);
     // Work under way in a paused goal still fills the memory. A task that waits for its device
     // doesn't: it would keep memory from the work that has the device, and wait for it for ever.
-    const heavy = views
+    const heavy = new Map<HeavyHost, GoalTask>();
+    const markHeavy = (task: GoalTask, has: readonly GoalDevice[], force = false) => {
+      for (const host of loadsHosts(task, has))
+        if (force || !heavy.has(host)) heavy.set(host, task);
+    };
+    const heavyTasks = views
       .flatMap((v) => v.tasks)
       .filter(
         (t) =>
           STARTED.has(t.status) &&
           satisfied(t) &&
-          loadsMain(t, t.has) &&
+          loadsHosts(t, t.has).length > 0 &&
           (awake.has(t.id) || !atRest(store, t)),
       );
+    for (const t of heavyTasks.filter((t) => !lenders.has(t.id))) markHeavy(t, t.has);
+    for (const t of heavyTasks.filter((t) => lenders.has(t.id))) markHeavy(t, t.has);
     const plan: Plan = {
       hardware,
       owners: new Map(),
       kept: new Map(),
-      heavy: heavy.find((t) => !lenders.has(t.id)) ?? heavy[0] ?? null,
+      heavy,
       lenders,
       borrowers,
     };
@@ -2258,7 +2266,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         if (!satisfied(task)) {
           if (paused.has(id)) setWait(task, waitText(plan, task, nameFor(task)));
           lacking.push(store.getTask(id)!);
-        } else if (loadsMain(task, task.has)) plan.heavy ??= task;
+        } else {
+          for (const host of loadsHosts(task, task.has))
+            if (!plan.heavy.has(host)) plan.heavy.set(host, task);
+        }
         continue;
       }
       if (task.threadId !== null && busy.has(task.threadId)) {
@@ -2307,7 +2318,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       readySince.delete(id);
       busy.add(after.threadId);
       for (const device of has) plan.owners.set(device, after);
-      if (loadsMain(after, has)) plan.heavy = after;
+      for (const host of loadsHosts(after, has)) plan.heavy.set(host, after);
     }
 
     // Something else keeps the others now, so their minutes start again when they are ready.
@@ -2459,7 +2470,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       nudges: 0,
       ...(working ? { told: accessOf(task), holdUntil: null, wait: null } : {}),
     });
-    if (working && loadsMain(task, task.has)) plan.heavy = task;
+    if (working) for (const host of loadsHosts(task, task.has)) plan.heavy.set(host, task);
   });
 
   /** Counts work only: a turn, or an own job on a device. Waiting in a queue or for an answer isn't. */

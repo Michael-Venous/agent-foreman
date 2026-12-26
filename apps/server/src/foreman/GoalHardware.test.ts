@@ -1,0 +1,211 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  hardwareLine,
+  heavyBlocks,
+  loadsHosts,
+  makeComputerWatch,
+  waitText,
+  type HardwareState,
+  type Plan,
+} from "./GoalHardware.ts";
+import type { GoalTask } from "./GoalStore.ts";
+
+const makeTask = (patch: Partial<GoalTask> = {}): GoalTask => ({
+  id: "t-1",
+  goalId: "g-1",
+  kind: "work",
+  title: "Bake",
+  brief: "",
+  threadId: "thread-1",
+  temporary: false,
+  after: [],
+  ownerGate: false,
+  devices: [],
+  allDevices: false,
+  shared: false,
+  heavy: false,
+  dropped: [],
+  has: [],
+  told: [],
+  held: null,
+  pause: null,
+  judge: null,
+  provider: null,
+  model: null,
+  status: "waiting",
+  round: 0,
+  nudges: 0,
+  holdUntil: null,
+  wait: null,
+  note: null,
+  summary: null,
+  files: [],
+  build: null,
+  standing: null,
+  progress: { worked: 0, reviewAt: null },
+  startedAt: null,
+  updatedAt: 0,
+  ...patch,
+});
+
+describe("GoalHardware heavy host serialization", () => {
+  it("maps heavy tasks to main PC, render PC, or both based on their devices", () => {
+    expect(loadsHosts({ heavy: false, devices: ["3090"] }, ["3090"])).toEqual([]);
+    expect(loadsHosts({ heavy: true, devices: [] }, [])).toEqual(["main"]);
+    expect(loadsHosts({ heavy: true, devices: null }, [])).toEqual(["main"]);
+    expect(loadsHosts({ heavy: true, devices: ["3090"] }, ["3090"])).toEqual(["main"]);
+    expect(loadsHosts({ heavy: true, devices: ["4060"] }, ["4060"])).toEqual(["main"]);
+    expect(loadsHosts({ heavy: true, devices: ["3080"] }, ["3080"])).toEqual(["render"]);
+    expect(loadsHosts({ heavy: true, devices: ["7600"] }, ["7600"])).toEqual(["render"]);
+    expect(loadsHosts({ heavy: true, devices: ["3080"], shared: true }, [])).toEqual(["render"]);
+    expect(loadsHosts({ heavy: true, devices: ["3090", "3080"] }, ["3090"])).toEqual(["main"]);
+    expect(loadsHosts({ heavy: true, devices: ["3090", "3080"] }, ["3080"])).toEqual(["render"]);
+    expect(loadsHosts({ heavy: true, devices: ["3090", "3080"] }, ["3090", "3080"])).toEqual([
+      "main",
+      "render",
+    ]);
+    expect(loadsHosts({ heavy: true, devices: ["3080", "mac"] }, ["mac"])).toEqual([]);
+    expect(loadsHosts({ heavy: true, devices: ["mac"] }, ["mac"])).toEqual(["main"]);
+  });
+
+  it("serializes render PC heavy tasks independently of main PC heavy tasks", () => {
+    const mainHeavy = makeTask({
+      id: "t-main",
+      title: "Main bake",
+      devices: ["3090"],
+      has: ["3090"],
+      heavy: true,
+    });
+    const renderHeavy = makeTask({
+      id: "t-render",
+      title: "Render bake",
+      devices: ["3080"],
+      has: ["3080"],
+      heavy: true,
+    });
+    const renderNext = makeTask({
+      id: "t-render-2",
+      title: "Second render bake",
+      devices: ["7600"],
+      heavy: true,
+    });
+    const plan: Plan = {
+      hardware: { devices: new Map(), computers: new Map() },
+      owners: new Map([
+        ["3090", mainHeavy],
+        ["3080", renderHeavy],
+      ]),
+      kept: new Map(),
+      heavy: new Map([
+        ["main", mainHeavy],
+        ["render", renderHeavy],
+      ]),
+      lenders: new Set(),
+      borrowers: new Set(),
+    };
+
+    expect(heavyBlocks(plan, renderNext, ["7600"])).toBe(true);
+    expect(waitText(plan, renderNext, (t) => `“${t.title}”`)).toBe(
+      "Waiting for memory on the render PC, after “Render bake”",
+    );
+    expect(hardwareLine(renderHeavy)).toContain("the render PC's memory");
+    expect(hardwareLine(mainHeavy)).toContain("the main PC's memory");
+
+    // Without a render heavy holder, a main heavy holder does not block a render heavy task.
+    plan.heavy.delete("render");
+    expect(heavyBlocks(plan, renderNext, ["7600"])).toBe(false);
+  });
+});
+
+describe("makeComputerWatch memory and swap pressure", () => {
+  const hw = (
+    host: string,
+    reading: {
+      at: number;
+      memory: number | null;
+      disk: number | null;
+      swapUsedGb?: number | null;
+      swapTotalGb?: number | null;
+    },
+  ): HardwareState => ({
+    devices: new Map(),
+    computers: new Map([[host, reading]]),
+  });
+
+  it("alerts below 15% free memory after two readings and clears once recovered", () => {
+    const watch = makeComputerWatch();
+    // 16% is healthy.
+    expect(watch(hw("main", { at: 1, memory: 0.16, disk: 0.5 })).notices).toEqual([]);
+    expect(watch(hw("main", { at: 2, memory: 0.16, disk: 0.5 })).notices).toEqual([]);
+    // Single dip to 14% does not alert yet.
+    expect(watch(hw("main", { at: 3, memory: 0.14, disk: 0.5 })).notices).toEqual([]);
+    // Second consecutive reading below 15% alerts.
+    const alerted = watch(hw("main", { at: 4, memory: 0.14, disk: 0.5 }));
+    expect(alerted.notices).toEqual([
+      {
+        key: "memory:main",
+        text: expect.stringContaining("main PC is low on memory: 14% free"),
+      },
+    ]);
+    // 17% is within hysteresis band (< 19%), so notice does not clear yet.
+    expect(watch(hw("main", { at: 5, memory: 0.17, disk: 0.5 })).clear).not.toContain(
+      "memory:main",
+    );
+    // 19% clears the notice.
+    expect(watch(hw("main", { at: 6, memory: 0.19, disk: 0.5 })).clear).toContain("memory:main");
+  });
+
+  it("alerts on swap pressure (>= 14 GiB with < 30% RAM, or >= 18 GiB swap)", () => {
+    const watch = makeComputerWatch();
+    // 14 GiB swap with 35% free memory is below the pressure threshold.
+    expect(
+      watch(hw("render", { at: 1, memory: 0.35, disk: 0.5, swapUsedGb: 14, swapTotalGb: 32 }))
+        .notices,
+    ).toEqual([]);
+    expect(
+      watch(hw("render", { at: 2, memory: 0.35, disk: 0.5, swapUsedGb: 14, swapTotalGb: 32 }))
+        .notices,
+    ).toEqual([]);
+
+    // 14 GiB swap with 25% free memory triggers on 2nd consecutive reading.
+    expect(
+      watch(hw("render", { at: 3, memory: 0.25, disk: 0.5, swapUsedGb: 14.2, swapTotalGb: 32 }))
+        .notices,
+    ).toEqual([]);
+    const swapAlert = watch(
+      hw("render", { at: 4, memory: 0.25, disk: 0.5, swapUsedGb: 14.5, swapTotalGb: 32 }),
+    );
+    expect(swapAlert.notices).toEqual([
+      {
+        key: "memory:render",
+        text: expect.stringContaining("render PC is under swap pressure: 14.5/32 GiB swap used"),
+      },
+    ]);
+
+    // Still doesn't clear while swap is high (12 GiB) and memory is only 28%.
+    expect(
+      watch(hw("render", { at: 5, memory: 0.28, disk: 0.5, swapUsedGb: 12, swapTotalGb: 32 }))
+        .clear,
+    ).not.toContain("memory:render");
+
+    // Clears once swap drops under 10 GiB and memory >= 19%.
+    expect(
+      watch(hw("render", { at: 6, memory: 0.28, disk: 0.5, swapUsedGb: 8, swapTotalGb: 32 })).clear,
+    ).toContain("memory:render");
+
+    // Severe swap (>= 18 GiB) triggers even when RAM free is >= 30%.
+    expect(
+      watch(hw("main", { at: 7, memory: 0.4, disk: 0.5, swapUsedGb: 18.4, swapTotalGb: 48 }))
+        .notices,
+    ).toEqual([]);
+    const severeAlert = watch(
+      hw("main", { at: 8, memory: 0.4, disk: 0.5, swapUsedGb: 19.0, swapTotalGb: 48 }),
+    );
+    expect(severeAlert.notices).toEqual([
+      {
+        key: "memory:main",
+        text: expect.stringContaining("main PC is under swap pressure: 19/48 GiB swap used"),
+      },
+    ]);
+  });
+});

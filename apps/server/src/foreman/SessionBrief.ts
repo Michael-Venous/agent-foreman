@@ -513,10 +513,23 @@ export function monitorSystems() {
 type Readable = {
   memory_free?: number | null;
   disk_free?: number | null;
+  swap_used_gb?: number | null;
+  swap_total_gb?: number | null;
   cards?: Record<string, { utilization?: number | null }>;
 };
 const share = (percent: number | null | undefined) =>
-  typeof percent === "number" ? percent / 100 : null;
+  typeof percent === "number" && Number.isFinite(percent) ? percent / 100 : null;
+const finiteNumber = (value: number | null | undefined) =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+export function parseComputerReading(reading: Readable, at: number) {
+  return {
+    at,
+    memory: share(reading.memory_free),
+    disk: share(reading.disk_free),
+    swapUsedGb: finiteNumber(reading.swap_used_gb),
+    swapTotalGb: finiteNumber(reading.swap_total_gb),
+  };
+}
 const computers = new Map<
   string,
   HardwareState["computers"] extends ReadonlyMap<string, infer V> ? V : never
@@ -530,7 +543,7 @@ export const renderOverdue = (
   now = wallTime(),
 ) => !!devices?.some((d) => RENDER_CARDS.includes(d.id) && (d.holder?.eta ?? now) < now);
 
-/** Reads a computer's free memory and disk, and its cards, for the goal scheduler. */
+/** Reads a computer's free memory, swap, disk, and cards for the goal scheduler. */
 export async function readComputer(host: string) {
   const reading = (await machines.find((m) => m.host === host)?.reading.current()) as
     | Readable
@@ -538,11 +551,7 @@ export async function readComputer(host: string) {
     | undefined;
   if (!reading) return;
   const at = wallTime();
-  computers.set(host, {
-    at,
-    memory: share(reading.memory_free),
-    disk: share(reading.disk_free),
-  });
+  computers.set(host, parseComputerReading(reading, at));
   for (const id of host === "render" ? RENDER_CARDS : []) {
     const percent = reading.cards?.[id]?.utilization;
     if (typeof percent === "number") cardUse.set(id, { at, percent });

@@ -459,7 +459,8 @@ export const goalActionFields = {
       "Exception: it may run short jobs on `devices` while they belong to another task, whose jobs go first.",
   }),
   heavy: Schema.optional(Schema.Boolean).annotate({
-    description: "Takes much of the main PC's memory. One such task runs at a time.",
+    description:
+      "Takes much of its host PC's memory (main PC or render PC). One such task runs per host at a time.",
   }),
   judge: Schema.optional(
     Schema.Struct({

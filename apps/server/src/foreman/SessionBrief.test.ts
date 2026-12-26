@@ -4,6 +4,7 @@ import {
   applyRenderRemoteHold,
   deviceJob,
   mergeUsage,
+  parseComputerReading,
   parseRenderReservationStatus,
   renderOverdue,
   resourceCommand,
@@ -213,6 +214,28 @@ describe("reservations and GPU usage", () => {
       id: null,
       startedAt: 1_000_500,
       estimate: 60_000,
+    });
+  });
+
+  it("parses memory, disk, and swap usage from host monitor readings", () => {
+    expect(
+      parseComputerReading(
+        { memory_free: 28, disk_free: 41, swap_used_gb: 14.5, swap_total_gb: 48 },
+        1234,
+      ),
+    ).toEqual({
+      at: 1234,
+      memory: 0.28,
+      disk: 0.41,
+      swapUsedGb: 14.5,
+      swapTotalGb: 48,
+    });
+    expect(parseComputerReading({ memory_free: 50, disk_free: null }, 5678)).toEqual({
+      at: 5678,
+      memory: 0.5,
+      disk: null,
+      swapUsedGb: null,
+      swapTotalGb: null,
     });
   });
 });

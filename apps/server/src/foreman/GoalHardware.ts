@@ -10,6 +10,8 @@ import type { DeviceJob } from "./HungJobs.ts";
 export { goalDevices };
 export type GoalDevice = (typeof goalDevices)[number];
 const ON_MAIN: ReadonlySet<GoalDevice> = new Set(["4060", "3090"]);
+const ON_RENDER: ReadonlySet<GoalDevice> = new Set(["3080", "7600"]);
+export type HeavyHost = "main" | "render";
 
 export interface HardwareState {
   readonly devices: ReadonlyMap<
@@ -25,10 +27,16 @@ export interface HardwareState {
       readonly use?: { readonly at: number; readonly percent: number } | null;
     }
   >;
-  /** Free share of memory and disk per computer, from its latest reading. */
+  /** Free share of memory and disk, and swap usage, per computer, from its latest reading. */
   readonly computers: ReadonlyMap<
     string,
-    { readonly at: number; readonly memory: number | null; readonly disk: number | null }
+    {
+      readonly at: number;
+      readonly memory: number | null;
+      readonly disk: number | null;
+      readonly swapUsedGb?: number | null;
+      readonly swapTotalGb?: number | null;
+    }
   >;
 }
 export const unknownHardware: HardwareState = { devices: new Map(), computers: new Map() };
@@ -57,20 +65,35 @@ export const waitsForDevice = (task: Needs & Pick<GoalTask, "told">) =>
   (task.devices?.length ?? 0) > 0 &&
   (!satisfied(task) || accessOf(task).join() !== task.told.join());
 
+/** Which host PCs' memory a heavy task takes when it runs on `has`. */
+export function loadsHosts(
+  task: Pick<GoalTask, "heavy" | "devices"> & { readonly shared?: boolean },
+  has: readonly GoalDevice[],
+): readonly HeavyHost[] {
+  if (!task.heavy) return [];
+  const active = has.length > 0 ? has : task.shared ? (task.devices ?? []) : [];
+  const hosts: HeavyHost[] = [];
+  if (active.some((d) => ON_MAIN.has(d))) hosts.push("main");
+  if (active.some((d) => ON_RENDER.has(d))) hosts.push("render");
+  if (hosts.length > 0) return hosts;
+  if (has.length === 0 || !task.devices?.some((d) => ON_MAIN.has(d) || ON_RENDER.has(d)))
+    return ["main"];
+  return [];
+}
+
 /** Whether a heavy task takes the main PC's memory when it runs on `has`. */
-export const loadsMain = (task: Pick<GoalTask, "heavy" | "devices">, has: readonly GoalDevice[]) =>
-  task.heavy &&
-  (has.length === 0 ||
-    has.some((d) => ON_MAIN.has(d)) ||
-    !task.devices?.some((d) => ON_MAIN.has(d)));
+export const loadsMain = (
+  task: Pick<GoalTask, "heavy" | "devices"> & { readonly shared?: boolean },
+  has: readonly GoalDevice[],
+) => loadsHosts(task, has).includes("main");
 
 /** What running tasks have, and what is kept for the next in line. */
 export interface Plan {
   readonly hardware: HardwareState;
   readonly owners: Map<GoalDevice, GoalTask>;
   readonly kept: Map<GoalDevice, { readonly task: GoalTask; readonly whole: boolean }>;
-  /** The running task that takes the main PC's memory. */
-  heavy: GoalTask | null;
+  /** The running task that takes each host PC's memory (main PC and render PC). */
+  readonly heavy: Map<HeavyHost, GoalTask>;
   /** Running tasks that wait for other work, so that work may borrow their devices. */
   readonly lenders: ReadonlySet<string>;
   /** The work they wait for, directly or not. */
@@ -96,11 +119,25 @@ function open(plan: Plan, task: GoalTask, device: GoalDevice): boolean {
   return !kept || kept.task.id === task.id || (borrows && !kept.whole);
 }
 
+export const heavyBlocker = (
+  plan: Plan,
+  task: GoalTask,
+  has: readonly GoalDevice[],
+): { readonly host: HeavyHost; readonly task: GoalTask } | null => {
+  for (const host of loadsHosts(task, has)) {
+    const holder = plan.heavy.get(host);
+    if (
+      holder &&
+      holder.id !== task.id &&
+      !(plan.borrowers.has(task.id) && plan.lenders.has(holder.id))
+    )
+      return { host, task: holder };
+  }
+  return null;
+};
+
 export const heavyBlocks = (plan: Plan, task: GoalTask, has: readonly GoalDevice[]) =>
-  plan.heavy !== null &&
-  plan.heavy.id !== task.id &&
-  !(plan.borrowers.has(task.id) && plan.lenders.has(plan.heavy.id)) &&
-  loadsMain(task, has);
+  heavyBlocker(plan, task, has) !== null;
 
 /** The devices a task would get now, or null when it has to wait. */
 export function pick(
@@ -145,10 +182,21 @@ export function waitText(plan: Plan, task: GoalTask, nameOf: (task: GoalTask) =>
     const list = [...new Set(tasks.map(nameOf))];
     return list.length > 0 ? `, after ${list.join(" and ")}` : "";
   };
-  const devices = task.devices ?? [];
+  const devices = task.shared ? [] : (task.devices ?? []);
   const missing = devices.filter((d) => !open(plan, task, d));
-  if (plan.heavy && (missing.length === 0 || (!task.allDevices && missing.length < devices.length)))
-    return `Waiting for memory on the main PC${after([plan.heavy])}`;
+  if (missing.length === 0 || (!task.allDevices && missing.length < devices.length)) {
+    const openDevices =
+      task.allDevices || devices.length === 0
+        ? [devices]
+        : devices.filter((d) => open(plan, task, d)).map((d) => [d]);
+    const blockers = openDevices
+      .map((candidate) => heavyBlocker(plan, task, candidate))
+      .filter((b): b is NonNullable<typeof b> => b !== null);
+    if (blockers.length > 0) {
+      const hosts = [...new Set(blockers.map((b) => COMPUTERS[b.host] ?? b.host))];
+      return `Waiting for memory on the ${hosts.join(" and ")}${after(blockers.map((b) => b.task))}`;
+    }
+  }
   const others = missing.flatMap((d) => plan.owners.get(d) ?? plan.kept.get(d)?.task ?? []);
   const held = others.length === 0 ? ", reserved by its owner" : "";
   return `Waiting for the ${deviceList(missing, task.allDevices ? "and" : "or")}${held}${after(others)}`;
@@ -157,8 +205,15 @@ export function waitText(plan: Plan, task: GoalTask, nameOf: (task: GoalTask) =>
 /** What a session is told about its hardware. Null when nobody planned any. */
 export function hardwareLine(task: GoalTask): string | null {
   if (task.devices === null) return null;
+  const heavyHosts = loadsHosts(task, task.has.length > 0 ? task.has : task.devices);
+  const hostMemory =
+    heavyHosts.length === 1 && heavyHosts[0] === "render"
+      ? "the render PC's memory"
+      : heavyHosts.length === 2
+        ? "the main PC's and render PC's memory"
+        : "the main PC's memory";
   const heavy = task.heavy
-    ? " It may take much of the main PC's memory; no other heavy goal task runs meanwhile."
+    ? ` It may take much of ${hostMemory}; no other heavy goal task runs there meanwhile.`
     : "";
   if (task.devices.length === 0)
     return `Hardware: this task has no device, so run no \`gpu\` jobs, tests included. If it turns out to need one, ask the manager with goal_report.${heavy}`;
@@ -178,6 +233,11 @@ export function hardwareLine(task: GoalTask): string | null {
  */
 export const IDLE_MS = 30 * 60_000;
 const LOW = 0.08;
+const LOW_MEMORY = 0.15;
+const SWAP_PRESSURE_GB = 14;
+const SWAP_MEMORY_CEILING = 0.3;
+const SWAP_SEVERE_GB = 18;
+const SWAP_CLEAR_GB = 10;
 /** The owner keeps 200 GB free on the main PC, so the 12% backstop (~173 GB) wakes the manager only if the disk cleanup sweep didn't act first. */
 const LOW_DISK: Record<string, number> = { main: 0.12 };
 const COMPUTERS: Record<string, string> = {
@@ -186,6 +246,7 @@ const COMPUTERS: Record<string, string> = {
   mac: "Mac",
   laptop: "laptop",
 };
+const round1 = (value: number) => Math.round(value * 10) / 10;
 
 export interface Notice {
   /** The same key is reported once, until `clear` names it. */
@@ -217,7 +278,7 @@ export function makeIdleWatch() {
   };
 }
 
-/** Notices computers that run out of memory or disk. */
+/** Notices computers that run out of memory, swap, or disk. */
 export function makeComputerWatch() {
   const memory = new Map<string, { at: number; low: number }>();
   return (
@@ -227,30 +288,63 @@ export function makeComputerWatch() {
     const clear: string[] = [];
     for (const [host, reading] of hardware.computers) {
       const name = COMPUTERS[host] ?? host;
-      const check = (kind: "memory" | "disk", free: number | null, low: boolean, limit = LOW) => {
-        const key = `${kind}:${host}`;
-        if (free === null) return;
-        if (low)
+      const least = LOW_DISK[host] ?? LOW;
+      if (reading.disk !== null) {
+        const key = `disk:${host}`;
+        if (reading.disk < least)
           notices.push({
             key,
-            text: `the ${name} is low on ${kind}: ${Math.round(free * 100)}% free. ${
-              kind === "disk"
-                ? "`python3 ~/Assistant/scripts/bakes.py` lists old bakes nobody uses. Have those and old caches cleaned up before more bakes start."
-                : "Hold or move heavy work before jobs fail."
-            }`,
+            text: `the ${name} is low on disk: ${Math.round(reading.disk * 100)}% free. \`python3 ~/Assistant/scripts/bakes.py\` lists old bakes nobody uses. Have those and old caches cleaned up before more bakes start.`,
           });
-        else if (free >= limit + 0.04) clear.push(key);
-      };
-      const least = LOW_DISK[host] ?? LOW;
-      check("disk", reading.disk, reading.disk !== null && reading.disk < least, least);
-      // Memory can dip for a moment, so it takes two readings in a row.
+        else if (reading.disk >= least + 0.04) clear.push(key);
+      }
+
+      const swapUsed = reading.swapUsedGb ?? null;
+      const swapTotal = reading.swapTotalGb ?? null;
+      if (reading.memory === null && swapUsed === null) continue;
+      const lowMemory = reading.memory !== null && reading.memory < LOW_MEMORY;
+      const severeSwap =
+        swapUsed !== null &&
+        (swapUsed >= SWAP_SEVERE_GB ||
+          (swapUsed >= SWAP_PRESSURE_GB &&
+            reading.memory !== null &&
+            reading.memory < SWAP_MEMORY_CEILING));
+      const pressured = lowMemory || severeSwap;
+      // Memory and swap can spike for a moment, so it takes two readings in a row.
       const before = memory.get(host) ?? { at: 0, low: 0 };
       if (reading.at !== before.at)
         memory.set(host, {
           at: reading.at,
-          low: reading.memory !== null && reading.memory < LOW ? before.low + 1 : 0,
+          low: pressured ? before.low + 1 : 0,
         });
-      check("memory", reading.memory, (memory.get(host)?.low ?? 0) >= 2);
+      const key = `memory:${host}`;
+      if ((memory.get(host)?.low ?? 0) >= 2) {
+        const swapDesc =
+          swapUsed !== null
+            ? swapTotal && swapTotal > 0
+              ? `${round1(swapUsed)}/${round1(swapTotal)} GiB swap used`
+              : `${round1(swapUsed)} GiB swap used`
+            : null;
+        const text =
+          lowMemory && severeSwap && swapDesc
+            ? `the ${name} is low on memory: ${Math.round(reading.memory! * 100)}% free, ${swapDesc}. Hold or move heavy work before jobs fail.`
+            : lowMemory
+              ? `the ${name} is low on memory: ${Math.round(reading.memory! * 100)}% free. Hold or move heavy work before jobs fail.`
+              : `the ${name} is under swap pressure: ${swapDesc}${
+                  reading.memory !== null
+                    ? `, ${Math.round(reading.memory * 100)}% memory free`
+                    : ""
+                }. Hold or move heavy work before jobs fail.`;
+        notices.push({ key, text });
+      } else {
+        const memoryClear = reading.memory === null || reading.memory >= LOW_MEMORY + 0.04;
+        const swapClear =
+          swapUsed === null ||
+          swapUsed < SWAP_CLEAR_GB ||
+          (swapUsed < SWAP_PRESSURE_GB &&
+            (reading.memory === null || reading.memory >= SWAP_MEMORY_CEILING + 0.04));
+        if (memoryClear && swapClear) clear.push(key);
+      }
     }
     return { notices, clear };
   };

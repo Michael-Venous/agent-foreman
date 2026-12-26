@@ -48,7 +48,16 @@ type Device = { held: boolean; user: string | null; queue: string[] } & Pick<
   "job" | "use"
 >;
 let devices: Map<string, Device>;
-let computers: Map<string, { at: number; memory: number | null; disk: number | null }>;
+let computers: Map<
+  string,
+  {
+    at: number;
+    memory: number | null;
+    disk: number | null;
+    swapUsedGb?: number | null;
+    swapTotalGb?: number | null;
+  }
+>;
 let sheets: string[];
 let verdict: string | Error;
 /** Most tests are about something else, so their tasks need no review. */
@@ -1588,6 +1597,29 @@ describe("hardware", () => {
     expect(status(card.id)).toBe("working");
   });
 
+  it("serializes heavy tasks on the render PC without blocking main PC heavy tasks", async () => {
+    const g = goal();
+    const mainHeavy = task(g, "main bake", { threadId: "a", heavy: true, devices: ["3090"] });
+    const renderOne = task(g, "render 3080", { threadId: "b", heavy: true, devices: ["3080"] });
+    const renderTwo = task(g, "render 7600", { threadId: "c", heavy: true, devices: ["7600"] });
+    const renderLight = task(g, "render light", { devices: ["7600"] });
+    await tick();
+    expect([mainHeavy, renderOne, renderTwo, renderLight].map((t) => status(t.id))).toEqual([
+      "working",
+      "working",
+      "waiting",
+      "working",
+    ]);
+    expect(store.getTask(renderTwo.id)!.wait).toBe(
+      "Waiting for memory on the render PC, after “render 3080”",
+    );
+    done("b");
+    done(store.getTask(renderLight.id)!.threadId!);
+    await tick();
+    expect(status(renderTwo.id)).toBe("working");
+    expect(has(renderTwo.id)).toEqual(["7600"]);
+  });
+
   it("messages a session only when its access changes", async () => {
     const g = goal();
     const one = task(g, "one", { threadId: "a", devices: [] });
@@ -1995,22 +2027,33 @@ describe("hardware", () => {
 
   it("wakes the manager when a computer runs low, and again only after it recovered", async () => {
     sessions.set("manager", { ...idle, idle: false, busy: "Working" });
-    const read = async (memory: number, disk: number) => {
+    const read = async (
+      memory: number,
+      disk: number,
+      host = "main",
+      swap?: { used: number; total?: number },
+    ) => {
       now += MINUTE;
-      computers.set("main", { at: now, memory, disk });
+      computers.set(host, {
+        at: now,
+        memory,
+        disk,
+        swapUsedGb: swap?.used ?? null,
+        swapTotalGb: swap?.total ?? null,
+      });
       await tick();
       await tick();
     };
-    await read(0.05, 0.5);
+    await read(0.14, 0.5);
     expect(wakes()).toEqual([]);
     // 14% is above main PC's 12% backstop, so disk cleanup handles it without waking the manager.
     await read(0.5, 0.14);
     expect(wakes()).toEqual([]);
-    await read(0.05, 0.11);
-    await read(0.05, 0.11);
+    await read(0.14, 0.11);
+    await read(0.14, 0.11);
     expect(wakes()).toEqual([
       expect.stringContaining("main PC is low on disk: 11% free"),
-      expect.stringContaining("main PC is low on memory"),
+      expect.stringContaining("main PC is low on memory: 14% free"),
     ]);
     await read(0.5, 0.09);
     await read(0.5, 0.05);
@@ -2018,6 +2061,12 @@ describe("hardware", () => {
     await read(0.5, 0.5);
     await read(0.5, 0.05);
     expect(wakes()).toHaveLength(3);
+    // Severe swap pressure on the render PC also wakes the manager after two readings.
+    await read(0.25, 0.5, "render", { used: 14.5, total: 32 });
+    expect(wakes()).toHaveLength(3);
+    await read(0.25, 0.5, "render", { used: 14.5, total: 32 });
+    expect(wakes()).toHaveLength(4);
+    expect(wakes().at(-1)).toContain("render PC is under swap pressure: 14.5/32 GiB swap used");
   });
 });
 

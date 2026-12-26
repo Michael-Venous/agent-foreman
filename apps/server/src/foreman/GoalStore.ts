@@ -203,7 +203,7 @@ export interface GoalTask {
   readonly allDevices: boolean;
   /** The manager lets it run short jobs on `devices` while they belong to another task. */
   readonly shared: boolean;
-  /** Takes much of the main PC's memory, so only one such task runs there at a time. */
+  /** Takes much of its host PC's memory (main PC or render PC), so only one such task runs there at a time. */
   readonly heavy: boolean;
   /**
    * The devices that are its alone: `gpu` refuses everyone else. Kept for the next task in line
