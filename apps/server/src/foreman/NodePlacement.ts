@@ -1,7 +1,10 @@
 import {
   fitFrames,
+  FRAME_PADDING,
+  FRAME_TOP_PADDING,
   frameMemberIds,
   framePoints,
+  NODE_INSET,
   NODE_SIZE,
   type FramePoint,
   type GraphPoint,
@@ -117,8 +120,8 @@ function spotIn(
 ): Placement | null {
   const first = (frame.members ?? []).flatMap((m) => graph.positions[m] ?? [])[0];
   const from = first ?? {
-    x: Math.ceil((frame.x + 12) / 20) * 20,
-    y: Math.ceil((frame.y + 28) / 20) * 20,
+    x: Math.ceil((frame.x + FRAME_PADDING - NODE_INSET) / 20) * 20,
+    y: Math.ceil((frame.y + FRAME_TOP_PADDING - NODE_INSET) / 20) * 20,
   };
   const to = near ?? from;
   const spots: Array<{ readonly found: Placement; readonly cost: readonly number[] }> = [];

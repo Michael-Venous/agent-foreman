@@ -1,4 +1,10 @@
-import type { NodeAnnotation, NodeVisualState } from "@t3tools/shared/nodeFrames";
+import {
+  FRAME_PADDING,
+  FRAME_TOP_PADDING,
+  NODE_INSET,
+  type NodeAnnotation,
+  type NodeVisualState,
+} from "@t3tools/shared/nodeFrames";
 import { describe, expect, it } from "vite-plus/test";
 
 import { mergeEdit, placeNode } from "./NodePlacement.ts";
@@ -10,15 +16,17 @@ const at = ([column, row]: readonly [number, number]) => ({ x: column * 200, y: 
 const cell = (p: { x: number; y: number }) => [p.x / 200, p.y / 80];
 const positions = (cells: Cells) =>
   Object.fromEntries(Object.entries(cells).map(([id, c]) => [id, at(c)]));
+const cardPad = FRAME_PADDING - NODE_INSET;
+const cardTop = FRAME_TOP_PADDING - NODE_INSET;
 const frame = (id: string, columns: number, rows: number, members: string[], from = [0, 0]) => ({
   id,
   kind: "frame" as const,
   text: id,
   color: "blue" as const,
-  x: from[0]! * 200 - 12,
-  y: from[1]! * 80 - 28,
-  width: columns * 200 + 24,
-  height: rows * 80 + 40,
+  x: from[0]! * 200 - cardPad,
+  y: from[1]! * 80 - cardTop,
+  width: columns * 200 + cardPad * 2,
+  height: rows * 80 + cardTop + cardPad,
   members,
 });
 const note = (x: number, y: number, width = 200, height = 200): NodeAnnotation => ({
@@ -48,16 +56,25 @@ describe("placeNode", () => {
   });
 
   it("grows a full frame and the one around it, away from what is beside them", () => {
+    const inner = frame("work", 2, 1, ["a", "b"]);
     const g = graph(
       { a: [0, 0], b: [1, 0], c: [2, 0] },
-      frame("work", 2, 1, ["a", "b"]),
-      { ...frame("all", 2, 1, ["frame:work"]), x: -24, y: -56, width: 448, height: 160 },
+      inner,
+      {
+        ...frame("all", 2, 1, ["frame:work"]),
+        x: inner.x - FRAME_PADDING,
+        y: inner.y - FRAME_TOP_PADDING,
+        width: inner.width + FRAME_PADDING * 2,
+        height: inner.height + FRAME_TOP_PADDING + FRAME_PADDING,
+      },
       frame("next", 1, 1, ["c"], [2, 0]),
     );
     const placed = placeNode(g, "new", { near: ["a"] });
     expect(cell(placed.at)).toEqual([0, 1]);
-    expect(frameIn(placed, "work").height).toBe(200);
-    expect(frameIn(placed, "all").height).toBe(240);
+    expect(frameIn(placed, "work").height).toBe(2 * 80 + cardTop + cardPad);
+    expect(frameIn(placed, "all").height).toBe(
+      2 * 80 + cardTop + cardPad + FRAME_TOP_PADDING + FRAME_PADDING,
+    );
     expect(frameIn(placed, "next")).toEqual(frameIn(g, "next"));
   });
 

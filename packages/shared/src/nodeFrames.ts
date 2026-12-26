@@ -31,6 +31,10 @@ export const NODE_SIZE = {
 } as const;
 /** Cards are drawn this much inside their cells, so lines show between packed ones. */
 export const NODE_INSET = 4;
+/** Visual margin between a frame border and its members (left, right, bottom). */
+export const FRAME_PADDING = 8;
+/** Visual header space above members for the frame title bar and goal chips. */
+export const FRAME_TOP_PADDING = 28;
 
 export interface GraphPoint {
   readonly x: number;
@@ -67,30 +71,36 @@ export function framePoints(
   };
 }
 
-/** Tight bounds around members, reserving space for the frame title and ports. */
+/** Tight bounds around members with uniform visual padding around cards and nested frames. */
 export function fitNodeFrame(
   frame: NodeAnnotation,
   positions: Readonly<Record<string, FramePoint>>,
 ): NodeAnnotation {
-  const points = (frame.members ?? []).flatMap((id) => (positions[id] ? [positions[id]!] : []));
-  if (frame.kind !== "frame" || !points.length) return frame;
-  // Card tops and junction centers are the same input-port alignment line.
-  // The top inset already covers the port/dot radius; do not add it twice.
-  const top = Math.min(
-    ...(frame.members ?? []).flatMap((id) =>
-      positions[id] ? [positions[id]!.y + (id.startsWith("junction:") ? 8 : 0)] : [],
-    ),
+  const members = (frame.members ?? []).flatMap((id) =>
+    positions[id] ? [{ id, point: positions[id]! }] : [],
   );
-  const x = Math.min(...points.map((p) => p.x)) - 12;
-  const y = top - 28;
-  const width = Math.max(
-    180,
-    Math.max(...points.map((p) => p.x + (p.width ?? NODE_SIZE.width))) + 12 - x,
-  );
-  const height = Math.max(
-    100,
-    Math.max(...points.map((p) => p.y + (p.height ?? NODE_SIZE.height))) + 12 - y,
-  );
+  if (frame.kind !== "frame" || !members.length) return frame;
+  const visualBoxes = members.map(({ id, point }) => {
+    const isCard =
+      !id.startsWith("frame:") && !id.startsWith("text:") && !id.startsWith("junction:");
+    const inset = isCard ? NODE_INSET : 0;
+    const width = (point.width ?? NODE_SIZE.width) - inset * 2;
+    const height = (point.height ?? NODE_SIZE.height) - inset * 2;
+    // Card tops and junction centers share the same input-port alignment line.
+    const alignTop = id.startsWith("junction:") ? point.y + 8 + NODE_INSET : point.y + inset;
+    return {
+      x: point.x + inset,
+      y: point.y + inset,
+      right: point.x + inset + width,
+      bottom: point.y + inset + height,
+      alignTop,
+    };
+  });
+  const top = Math.min(...visualBoxes.map((b) => b.alignTop));
+  const x = Math.min(...visualBoxes.map((b) => b.x)) - FRAME_PADDING;
+  const y = top - FRAME_TOP_PADDING;
+  const width = Math.max(180, Math.max(...visualBoxes.map((b) => b.right)) + FRAME_PADDING - x);
+  const height = Math.max(100, Math.max(...visualBoxes.map((b) => b.bottom)) + FRAME_PADDING - y);
   if (width > 8000 || height > 8000) {
     throw new Error("Frame contents are too far apart. Keep them within 8000 canvas units.");
   }

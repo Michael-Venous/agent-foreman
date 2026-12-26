@@ -106,23 +106,41 @@ describe("goal folders", () => {
 describe("what is open", () => {
   afterEach(() => void vi.unstubAllGlobals());
 
-  it("is remembered, opens the folders above a goal and closes a goal with its folder", async () => {
-    const saved = new Map<string, string>();
+  it("starts expanded by default, remembers explicit collapses, and reopens ancestors on pickGoal", async () => {
+    const saved = new Map<string, string>([
+      // Legacy opt-in open list should not leave junctions collapsed after upgrade.
+      ["t3:goal-folders", JSON.stringify({ folders: ["Left"], picked: null })],
+    ]);
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => void saved.set(key, value),
     });
     const goals = [goal("one", [task("1", "a")])];
     vi.stubGlobal("fetch", async () => ({ ok: true, json: async () => ({ goals }) }));
+    vi.resetModules();
     const store = await import("./goalsStore");
     const now = () => JSON.parse(saved.get("t3:goal-folders")!) as unknown;
     store.receiveFrames({ nodes: [], annotations: frames, legacyMeta: {} });
     await store.refreshGoals();
+
+    // Everything starts expanded, including newly spawned folders.
     store.pickGoal("one");
-    expect(now()).toEqual({ folders: ["Dev", "Left"], picked: "one" });
+    expect(now()).toEqual({ closed: [], picked: "one" });
+
+    // Intentionally clicking a junction collapses it and persists that collapsed state.
     store.toggleFolder("Helper");
-    expect(now()).toEqual({ folders: ["Dev", "Left", "Helper"], picked: "one" });
+    expect(now()).toEqual({ closed: ["Helper"], picked: "one" });
+
+    // Collapsing an ancestor closes the picked goal inside it.
     store.toggleFolder("Dev");
-    expect(now()).toEqual({ folders: ["Left", "Helper"], picked: null });
+    expect(now()).toEqual({ closed: ["Helper", "Dev"], picked: null });
+
+    // Picking a goal inside a collapsed ancestor re-expands its ancestors.
+    store.pickGoal("one");
+    expect(now()).toEqual({ closed: ["Helper"], picked: "one" });
+
+    // Clicking a collapsed junction again expands it.
+    store.toggleFolder("Helper");
+    expect(now()).toEqual({ closed: [], picked: "one" });
   });
 });

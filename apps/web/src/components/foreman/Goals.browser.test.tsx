@@ -29,7 +29,7 @@ vi.mock("./goalsStore", () => ({
     board: mocks.board,
     tree: null,
     error: null,
-    folders: new Set<string>(),
+    closedFolders: new Set<string>(),
     picked: null,
   }),
   goalAction: (body: Readonly<Record<string, unknown>>) => mocks.goalAction(body),

@@ -1,6 +1,11 @@
 import { memo, type CSSProperties, type KeyboardEvent } from "react";
 
-import type { NodeAnnotation, NodeAnnotationColor } from "@t3tools/shared/nodeFrames";
+import {
+  FRAME_PADDING,
+  FRAME_TOP_PADDING,
+  type NodeAnnotation,
+  type NodeAnnotationColor,
+} from "@t3tools/shared/nodeFrames";
 
 export const ANNOTATION_HEX: Record<NodeAnnotationColor, string> = {
   slate: "#64748b",
@@ -116,10 +121,10 @@ export const GraphAnnotationLayer = memo(function GraphAnnotationLayer({
             {a.kind === "frame"
               ? (
                   [
-                    ["left", { left: 0, top: 0, bottom: 0, width: 12 }],
-                    ["right", { right: 0, top: 0, bottom: 0, width: 12 }],
-                    ["bottom", { left: 0, right: 0, bottom: 0, height: 12 }],
-                    ["top", { left: 0, right: 0, top: 0, height: 28 }],
+                    ["left", { left: 0, top: 0, bottom: 0, width: FRAME_PADDING }],
+                    ["right", { right: 0, top: 0, bottom: 0, width: FRAME_PADDING }],
+                    ["bottom", { left: 0, right: 0, bottom: 0, height: FRAME_PADDING }],
+                    ["top", { left: 0, right: 0, top: 0, height: FRAME_TOP_PADDING }],
                   ] as const
                 ).map(([side, style]) => (
                   <div

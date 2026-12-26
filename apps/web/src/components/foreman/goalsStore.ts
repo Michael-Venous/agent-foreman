@@ -155,8 +155,8 @@ export interface GoalBoard {
 
 /** What the goals panel and the graph have open. Both show the same. */
 interface Opened {
-  /** Folders, by frame. */
-  readonly folders: ReadonlySet<string>;
+  /** Explicitly collapsed folders, by frame. Everything else starts expanded. */
+  readonly closedFolders: ReadonlySet<string>;
   /** The goal being read. */
   readonly picked: string | null;
 }
@@ -182,17 +182,19 @@ const OPENED_KEY = "t3:goal-folders";
 const readOpened = (): Opened => {
   try {
     const saved = JSON.parse(localStorage.getItem(OPENED_KEY) ?? "{}") as {
-      folders?: string[];
+      closed?: string[];
       picked?: string | null;
     };
-    return { folders: new Set(saved.folders), picked: saved.picked ?? null };
+    return { closedFolders: new Set(saved.closed), picked: saved.picked ?? null };
   } catch {
-    return { folders: new Set(), picked: null };
+    return { closedFolders: new Set(), picked: null };
   }
 };
 
 let state: State = {
-  ...(typeof window === "undefined" ? { folders: new Set<string>(), picked: null } : readOpened()),
+  ...(typeof window === "undefined"
+    ? { closedFolders: new Set<string>(), picked: null }
+    : readOpened()),
   open: typeof window !== "undefined" && readOpen(),
   tree: null,
   board: null,
@@ -261,7 +263,7 @@ const setOpened = (opened: Opened) => {
   try {
     localStorage.setItem(
       OPENED_KEY,
-      JSON.stringify({ folders: [...opened.folders], picked: opened.picked }),
+      JSON.stringify({ closed: [...opened.closedFolders], picked: opened.picked }),
     );
   } catch {
     // It still opens; it just won't be remembered.
@@ -269,22 +271,24 @@ const setOpened = (opened: Opened) => {
   set(opened);
 };
 
-/** Opens a goal and the folders above it, or closes it. */
+/** Opens a goal and any collapsed folders above it, or closes it. */
 export function pickGoal(goalId: string | null) {
   const above = goalId && state.tree ? folderPath(state.tree, goalId) : [];
-  setOpened({ picked: goalId, folders: new Set([...state.folders, ...above.map((f) => f.id)]) });
+  const closedFolders = new Set(state.closedFolders);
+  for (const folder of above) closedFolders.delete(folder.id);
+  setOpened({ picked: goalId, closedFolders });
 }
 
-/** Opens or closes a folder. A goal that is read in it closes with it. */
+/** Collapses or expands a folder. A goal that is read in it closes with it. */
 export function toggleFolder(id: string) {
-  const folders = new Set(state.folders);
-  if (!folders.delete(id)) folders.add(id);
+  const closedFolders = new Set(state.closedFolders);
+  if (!closedFolders.delete(id)) closedFolders.add(id);
   const hidden =
     state.picked !== null &&
     state.tree !== null &&
-    !folders.has(id) &&
+    closedFolders.has(id) &&
     folderPath(state.tree, state.picked).some((f) => f.id === id);
-  setOpened({ folders, picked: hidden ? null : state.picked });
+  setOpened({ closedFolders, picked: hidden ? null : state.picked });
 }
 
 /** An unchanged board keeps its identity, so an open board does not redraw on every read. */

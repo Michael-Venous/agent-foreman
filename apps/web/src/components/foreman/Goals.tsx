@@ -1303,7 +1303,7 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
 
 /** One of the owner's frames, with the frames and goals in it. */
 function Folder({ folder, goals }: { folder: GoalFolder; goals: readonly Goal[] }) {
-  const open = useGoals().folders.has(folder.id);
+  const open = !useGoals().closedFolders.has(folder.id);
   return (
     <section>
       <button

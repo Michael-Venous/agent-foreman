@@ -12,7 +12,7 @@ import {
   type GoalMapInput,
 } from "./goalMap";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
-import { NODE_INSET, type NodeAnnotation } from "@t3tools/shared/nodeFrames";
+import { fitNodeFrame, NODE_INSET, type NodeAnnotation } from "@t3tools/shared/nodeFrames";
 
 const task = (threadId: string | null, patch: Partial<GoalTask> = {}): GoalTask => ({
   id: `t-${threadId}`,
@@ -89,28 +89,28 @@ const positions = {
   loose: { x: 900, y: 0 },
 };
 const left = frame({
-  ...{ id: "left", text: "Left", x: -12, y: -28, width: 424, height: 200 },
+  ...{ id: "left", text: "Left", x: -4, y: -24, width: 408, height: 188 },
   members: ["a", "b", "c", "d"],
 });
 const right = frame({
-  ...{ id: "right", text: "Right", x: 408, y: -28, width: 224, height: 200 },
+  ...{ id: "right", text: "Right", x: 416, y: -24, width: 208, height: 188 },
   members: ["e", "f"],
 });
 const dev = frame({
-  ...{ id: "dev", text: "Dev", x: -24, y: -56, width: 668, height: 240 },
+  ...{ id: "dev", text: "Dev", x: -12, y: -52, width: 644, height: 224 },
   members: ["frame:left", "frame:right"],
 });
 const frames = [dev, left, right];
-const all = ["dev", "left", "right"];
+const noneClosed: readonly string[] = [];
 const layout = (
   goals: readonly Goal[],
-  open: readonly string[],
+  closed: readonly string[] = noneClosed,
   patch: Partial<GoalMapInput> = {},
 ) => {
   const annotations = patch.annotations ?? frames;
   return layoutGoals({
     tree: goalTree(goals, annotations, (id) => id),
-    open: new Set(open),
+    closed: new Set(closed),
     managerId: "manager",
     positions,
     annotations,
@@ -128,29 +128,78 @@ const some = [
 const keys = (map: ReturnType<typeof layout>) => map.lines.map((line) => line.key).toSorted();
 
 describe("goal map", () => {
-  it("draws one line to a closed folder, and branches as folders open", () => {
-    const closed = layout(some, []);
+  it("expands all junctions by default and collapses only explicitly closed folders", () => {
+    const expanded = layout(some);
+    expect(expanded.folders.map((f) => [f.folder.name, f.folder.count, f.open])).toEqual([
+      ["Dev", 4, true],
+      ["Left", 3, true],
+      ["Right", 1, true],
+    ]);
+    expect(expanded.dots).toHaveLength(4);
+
+    const closed = layout(some, ["dev"]);
     expect(closed.folders.map((f) => [f.folder.name, f.folder.count, f.open])).toEqual([
       ["Dev", 4, false],
     ]);
     expect(closed.dots).toEqual([]);
     expect(keys(closed)).toEqual(["folder:dev"]);
 
-    const outer = layout(some, ["dev"]);
+    const outer = layout(some, ["left", "right"]);
     expect(outer.folders.map((f) => f.folder.name)).toEqual(["Dev", "Left", "Right"]);
     expect(outer.dots).toEqual([]);
     expect(keys(outer)).toEqual(["folder:dev", "folder:left", "folder:right"]);
 
-    const right = layout(some, ["dev", "right"]);
-    expect(right.dots.map((d) => [d.goal.id, d.home, d.sessions])).toEqual([
+    const rightOnly = layout(some, ["left"]);
+    expect(rightOnly.dots.map((d) => [d.goal.id, d.home, d.sessions])).toEqual([
       ["four", "right", ["f"]],
     ]);
-    // A folder that stayed open inside a closed one doesn't show.
-    expect(layout(some, ["left", "right"]).folders).toHaveLength(1);
+  });
+
+  it("keeps 2+ expanded goal chips inside a narrow 1-column frame without covering its title", () => {
+    const narrowPositions = {
+      manager: { x: 100, y: -200 },
+      m1: { x: 0, y: 0 },
+      m2: { x: 0, y: 80 },
+      h1: { x: 220, y: 0 },
+    };
+    const media = fitNodeFrame(
+      frame({ id: "media", text: "Media", members: ["m1", "m2"] }),
+      narrowPositions,
+    );
+    const helpers = fitNodeFrame(
+      frame({ id: "helpers", text: "Helpers", members: ["h1"] }),
+      narrowPositions,
+    );
+    const map = layout(
+      [
+        goal("g1", [task("m1")], { title: "Photorealistic Koenigsegg CCGT" }),
+        goal("g2", [task("m2")], { title: "New Cars videos for Venous Creations" }),
+        goal("g3", [task("h1")], { title: "Power-saving GPU profiles" }),
+      ],
+      noneClosed,
+      { positions: narrowPositions, annotations: [media, helpers] },
+    );
+    const mediaDots = map.dots.filter((d) => d.home === "media").toSorted((a, b) => a.x - b.x);
+    expect(mediaDots).toHaveLength(2);
+    const titleRight = media.x + 16 + Math.ceil("Media".length * 7.5);
+    for (const dot of mediaDots) {
+      // Strictly right of the frame title.
+      expect(dot.x - 7).toBeGreaterThanOrEqual(titleRight);
+      // Strictly inside the narrow frame's right border (never spilling into Helpers).
+      const rightEdge = dot.labelWidth > 0 ? dot.x + 11 + dot.labelWidth : dot.x + 7;
+      expect(rightEdge).toBeLessThanOrEqual(media.x + media.width - 6);
+      expect(rightEdge).toBeLessThan(helpers.x);
+    }
+    // Chips do not overlap each other.
+    const firstRight =
+      mediaDots[0]!.labelWidth > 0
+        ? mediaDots[0]!.x + 11 + mediaDots[0]!.labelWidth
+        : mediaDots[0]!.x + 7;
+    expect(firstRight).toBeLessThan(mediaDots[1]!.x - 7);
   });
 
   it("covers no card and no frame title with everything open", () => {
-    const map = layout(some, all);
+    const map = layout(some);
     const boxes = [
       ...map.folders.map((f) => ({ x: f.x - 9, y: f.y - 9, width: 18, height: 18 })),
       ...map.dots.map((d) => ({ x: d.x - 7, y: d.y - 7, width: 18 + d.labelWidth, height: 14 })),
@@ -175,16 +224,16 @@ describe("goal map", () => {
     const note = frame({
       ...{ id: "n", kind: "text", x: 60, y: -40, width: 150, height: 30, members: [] },
     });
-    for (const dot of layout(some, all, { annotations: [...frames, note] }).dots)
+    for (const dot of layout(some, noneClosed, { annotations: [...frames, note] }).dots)
       if (dot.home === "left") expect(dot.x - 7).toBeGreaterThan(note.x + note.width);
     const many = Array.from({ length: 7 }, (_, i) => goal(`g${i}`, [task("f", { id: `t${i}` })]));
-    const xs = layout(many, all).dots.map((d) => [d.x, d.x + d.labelWidth]);
-    expect(Math.max(...xs.flat())).toBeLessThan(right.x + right.width - 6);
+    const xs = layout(many).dots.map((d) => [d.x, d.x + d.labelWidth]);
+    expect(Math.max(...xs.flat())).toBeLessThan(right.x + right.width - 5);
     expect(Math.min(...xs.flat())).toBeGreaterThan(right.x + 55);
   });
 
   it("reaches a covered card through the gap beside it, each line in its own lane", () => {
-    const map = layout(some, all);
+    const map = layout(some);
     const lanes = map.lines
       .filter((line) => line.key.endsWith(":d"))
       .map((line) => {
@@ -197,12 +246,12 @@ describe("goal map", () => {
 
   it("shows a goal's work in another folder only while it is read", () => {
     const wide = goal("wide", [task("b"), task("a", { id: "t2" }), task("f", { id: "t3" })]);
-    expect(keys(layout([wide], ["dev", "left"]))).not.toContain("wide:f");
-    expect(keys(layout([wide], ["dev", "left"], { picked: "wide" }))).toContain("wide:f");
+    expect(keys(layout([wide], ["right"]))).not.toContain("wide:f");
+    expect(keys(layout([wide], ["right"], { picked: "wide" }))).toContain("wide:f");
   });
 
   it("keeps a goal in no frame on its own above its card", () => {
-    const map = layout([goal("own", [task("loose")])], []);
+    const map = layout([goal("own", [task("loose")])]);
     expect(map.folders).toEqual([]);
     expect(map.dots[0]).toMatchObject({ home: null, y: -44 });
     expect(keys(map)).toEqual(["goal:own", "own:loose"]);
@@ -212,22 +261,22 @@ describe("goal map", () => {
     const note = frame({
       ...{ id: "n", kind: "text", x: 0, y: -120, width: 600, height: 60, members: [] },
     });
-    const { x, y } = layout(some, all, { annotations: [...frames, note] }).folders[0]!;
+    const { x, y } = layout(some, noneClosed, { annotations: [...frames, note] }).folders[0]!;
     expect(y).toBe(dev.y + 14);
     expect(x).toBeGreaterThan(dev.x + 30);
   });
 
   it("follows the owner's place and a dot in hand", () => {
     const placed = goal("one", [task("a")], { place: { dx: 50, dy: -100 } });
-    expect(layout([placed], all).dots[0]).toMatchObject({ x: 50, y: -100 });
+    expect(layout([placed]).dots[0]).toMatchObject({ x: 50, y: -100 });
     const moving = { goalId: "one", x: 7, y: 9 };
-    expect(layout([placed], all, { moving }).dots[0]).toMatchObject({ x: 7, y: 9 });
+    expect(layout([placed], noneClosed, { moving }).dots[0]).toMatchObject({ x: 7, y: 9 });
   });
 
   it("starts at the goals' own manager when they have one", () => {
     const mine = goal("one", [task("d")], { managerId: "loose" });
-    expect(layout([mine], []).lines[0]!.d).toMatch(/^M1000 /);
-    expect(layout([mine], [], { positions: { d: positions.d } }).lines).toEqual([]);
+    expect(layout([mine], ["dev"]).lines[0]!.d).toMatch(/^M1000 /);
+    expect(layout([mine], ["dev"], { positions: { d: positions.d } }).lines).toEqual([]);
   });
 
   it("shows why a session is not moving", () => {

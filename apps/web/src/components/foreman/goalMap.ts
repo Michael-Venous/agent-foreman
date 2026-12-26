@@ -2,6 +2,7 @@ import type { Goal } from "./goalsStore";
 import { goalStatus, liveTasks, ORDER, taskTone, type GoalTone } from "./goalStatus";
 import { frameName, holders, type GoalFolder, type GoalTree } from "./goalFolders";
 import {
+  FRAME_TOP_PADDING,
   NODE_INSET,
   NODE_SIZE,
   type GraphPoint,
@@ -29,7 +30,7 @@ export const GOAL_COLOR: Record<GoalTone, string> = {
 };
 
 const CARD = NODE_SIZE;
-const TITLE = 28;
+const TITLE = FRAME_TOP_PADDING;
 /** A folder junction's middle, above its frame's edge, and its size. */
 const RISE = 8;
 const JUNCTION = 9;
@@ -37,7 +38,7 @@ const JUNCTION = 9;
 const CLEAR = 8;
 const LABEL = { gap: 13, char: 6.3, max: 150, min: 34 };
 /** The strip under the goals' names, for lines that run side by side. */
-const STRIP = [24.5, 27, 29.5];
+const STRIP = [23, 25, 27];
 
 export interface GoalLine {
   readonly key: string;
@@ -328,8 +329,8 @@ export function fitLabels(widths: readonly number[], room: number): readonly num
 
 export interface GoalMapInput {
   readonly tree: GoalTree;
-  /** The open folders, by frame. */
-  readonly open: ReadonlySet<string>;
+  /** Explicitly collapsed folders, by frame. Everything else starts expanded. */
+  readonly closed?: ReadonlySet<string>;
   /** The goal being read. Its lines to other frames show. */
   readonly picked?: string | null;
   readonly managerId: string | null;
@@ -352,7 +353,9 @@ export function nameIn(folder: string | null, title: string): string {
 }
 
 export function layoutGoals(input: GoalMapInput): GoalMapLayout {
-  const { positions, annotations, tree, open } = input;
+  const { positions, annotations, tree } = input;
+  const closed = input.closed ?? new Set<string>();
+  const isOpen = (id: string) => !closed.has(id);
   const holder = holders(annotations);
   const frames = new Map(annotations.filter((a) => a.kind === "frame").map((f) => [f.id, f]));
   const cards = Object.entries(positions).map(([id, at]) => ({ id, ...card(at) }));
@@ -365,8 +368,9 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
     height: 16,
   }));
   const titleEnd = (f: NodeAnnotation) =>
-    f.x + Math.min(f.width - 30, 18 + frameName(f).length * 7);
+    f.x + Math.min(f.width - 28, 16 + Math.ceil(frameName(f).length * 7.5));
   const titles = [...frames.values()].map((f) => ({
+    frameId: f.id,
     x: f.x,
     y: f.y,
     width: titleEnd(f) - f.x,
@@ -422,7 +426,7 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
     entry(goal, null).map((e) => ({ ...e, home: null })),
   );
   const visit = (folder: GoalFolder) => {
-    if (!open.has(folder.id)) return;
+    if (!isOpen(folder.id)) return;
     for (const goal of folder.goals)
       shown.push(...entry(goal, folder.name).map((e) => ({ ...e, home: folder.id })));
     folder.folders.forEach(visit);
@@ -468,19 +472,28 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
         y: positions[e.anchor]!.y,
       }))
       .toSorted((a, b) => a.x - b.x || b.y - a.y || a.goal.id.localeCompare(b.goal.id));
-    // Without room for names the dots move closer, so that they stay inside.
-    const each = Math.min(LABEL.gap + 18, (to - from) / wants.length);
+    const room = Math.max(0, to - from);
+    const count = wants.length;
+    // Dot center sits 9px right of slot start; label starts at dot.x + 11 (slot + 20) with 4px between chips.
+    const labelOverhead = count * 20 + Math.max(0, count - 1) * 4;
     const labels = fitLabels(
       wants.map(({ name }) => width(name)),
-      to - from - each * wants.length,
+      Math.max(0, room - labelOverhead),
     );
+    const dotStep = Math.min(20, count > 0 ? room / count : 20);
+    const widths = labels.map((w, i) => (w > 0 ? 20 + w + (i < count - 1 ? 4 : 0) : dotStep));
     const xs = spread(
       wants.map((w) => w.x - 9),
-      labels.map((w) => w + each),
+      widths,
       from,
       to,
     );
-    return wants.map(({ goal }, i) => ({ goal, x: xs[i]! + 9, y, labelWidth: labels[i]! }));
+    return wants.map(({ goal }, i) => {
+      const maxLabel = Math.max(0, Math.floor(to - (xs[i]! + 20)));
+      const labelWidth =
+        labels[i]! > 0 && maxLabel >= LABEL.min ? Math.min(labels[i]!, maxLabel) : 0;
+      return { goal, x: xs[i]! + 9, y, labelWidth };
+    });
   };
   const place = (entries: readonly Entry[], auto: (rest: readonly Entry[]) => void) => {
     const rest = entries.filter(({ goal, name, anchor }) => {
@@ -579,8 +592,9 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
 
   const show = (folder: GoalFolder, at: GraphPoint) => {
     const frame = frames.get(folder.id)!;
-    folderDots.push({ folder, open: open.has(folder.id), ...at });
-    if (!open.has(folder.id)) return;
+    const expanded = isOpen(folder.id);
+    folderDots.push({ folder, open: expanded, ...at });
+    if (!expanded) return;
     const inTitle = at.y > frame.y;
     const children = folder.folders.map((child) => {
       const f = frames.get(child.id)!;
@@ -607,11 +621,13 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
     if (mine.length > 0) {
       const y = frame.y + TITLE / 2;
       place(mine, (rest) => {
-        // Where the title bar is free, at its widest.
-        const band = { x: frame.x, y: y - 9, width: frame.width - 4, height: 18 };
+        // Where the title bar is free, strictly after the title and inside the frame border.
+        const startX = (inTitle ? at.x + JUNCTION : titleEnd(frame)) + 4;
+        const endX = frame.x + frame.width - 6;
+        const band = { x: startX, y: y - 9, width: Math.max(0, endX - startX), height: 18 };
         const around = above(`frame:${folder.id}`).add(folder.id);
         const taken = [
-          ...solid,
+          ...solid.filter((other) => !("frameId" in other && other.frameId === folder.id)),
           ...[...frames.values()].filter((f) => !around.has(f.id)),
           ...children.map((c) => ({
             ...{ x: c.at.x - JUNCTION, y: c.at.y - JUNCTION },
@@ -620,13 +636,13 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
         ]
           .filter((other) => hits(band, other))
           .toSorted((a, b) => a.x - b.x);
-        const starts = [(inTitle ? at.x + JUNCTION : titleEnd(frame)) + 3];
+        const starts = [startX];
         const ends: number[] = [];
         for (const other of taken) {
-          ends.push(other.x - 3);
-          starts.push(Math.max(starts.at(-1)!, other.x + other.width + 3));
+          ends.push(Math.max(starts.at(-1)!, other.x - 4));
+          starts.push(Math.max(starts.at(-1)!, other.x + other.width + 4));
         }
-        ends.push(band.x + band.width);
+        ends.push(Math.max(starts.at(-1)!, endX));
         const best = starts
           .map((from, i) => ({ from, to: ends[i]! }))
           .reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a));
