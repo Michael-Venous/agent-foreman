@@ -121,7 +121,10 @@ export function splitParts(parts: readonly string[]): readonly string[] {
 export function partsAnswered(parts: readonly string[], reply: string): readonly string[] | null {
   if (/\b(except|besides|apart from|other than)\b/i.test(reply) && parts.length > 1) return null;
   const named = parts.filter((part) => names(part, reply));
-  if (named.length > 0) return named;
+  const coversRest =
+    /\b(everything|all of (them|it)|both( of them)?|the rest)\b/i.test(reply) &&
+    !/\bnot\b[^.!?]*\b(other|others|rest|all|both|everything|yet)\b/i.test(reply);
+  if (named.length > 0) return coversRest ? parts : named;
   if (parts.length < 2 || /\b(all|both|everything|neither)\b/i.test(reply)) return parts;
   const points = /\b(one|ones|first|second|third|last|others?|rest|only|some)\b/i.test(reply);
   return points || numbersIn(reply).size > 0 || answers(reply) === null ? null : parts;

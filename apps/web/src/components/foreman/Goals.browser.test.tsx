@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 import type { Goal, GoalBoard, GoalItem, GoalTask } from "./goalsStore";
 
@@ -240,6 +241,58 @@ describe("GoalsDrawer To check cards", () => {
       action: "answer",
       itemId: "i-decision",
       text: "Yes to all of it, do this instead.",
+      allParts: true,
     });
+  });
+
+  it("submits multi-part deviation replies with allParts, labels remaining count, and confirms progress", async () => {
+    mocks.goalAction.mockClear();
+    const multiPartItem = makeItem("i-multi", {
+      taskId: null,
+      kind: "question",
+      text: "Two agreed parts differ from the plan.",
+      parts: ["AI target from every v1 shot", "Mesa shot"],
+      files: [],
+    });
+    const buildBoard = (parts: readonly string[]): GoalBoard => ({
+      goals: [
+        makeGoal("g-multi", {
+          title: "Terraris showcase reel",
+          status: "active",
+          tasks: [makeTask("t-1", "Assemble reel", { status: "working" })],
+          items: [{ ...multiPartItem, parts }],
+        }),
+      ],
+      managerId: "mgr-1",
+      cleanup: { approved: false, running: false, last: null },
+    });
+    mocks.board = buildBoard(["AI target from every v1 shot", "Mesa shot"]);
+
+    await using screen = await render(<GoalsDrawer overGraph={false} />);
+
+    // Labels the remaining part count and makes clear the single reply covers all parts.
+    await expect.element(screen.getByText("2 parts left")).toBeVisible();
+    await expect.element(screen.getByText(/Your reply applies to all 2 parts/)).toBeVisible();
+
+    const input = screen.getByRole("textbox", { name: "What should happen instead?" });
+    await userEvent.type(input, "Careful with AI filter, otherwise good with everything");
+    await screen.getByRole("button", { name: "Answer all 2" }).click();
+
+    expect(mocks.goalAction).toHaveBeenCalledWith({
+      action: "answer",
+      itemId: "i-multi",
+      text: "Careful with AI filter, otherwise good with everything",
+      allParts: true,
+    });
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent("Answer sent for all 2 parts.");
+
+    // If a multi-step card narrows to 1 remaining part, progress is clearly displayed.
+    mocks.board = buildBoard(["Mesa shot"]);
+    await screen.rerender(<GoalsDrawer overGraph={false} />);
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent("1 of 2 answered · 1 part remaining.");
   });
 });

@@ -458,6 +458,10 @@ export const goalActionFields = {
   accepted: Schema.optional(Schema.Boolean).annotate({
     description: "On `answer` for a look: the owner's yes or no, if they said one.",
   }),
+  allParts: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "On `answer` from the board UI: apply the owner's reply to all remaining open parts on this item.",
+  }),
 };
 
 export const GoalActionInput = Schema.Struct({
@@ -1072,7 +1076,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       if (item.kind !== "look") {
         if (item.kind === "review")
           note = keptFrom(item.taskId ? store.getTask(item.taskId) : null, item) ?? note;
-        yield* engine.answer(item.id, reply, undefined, by);
+        const decided = owner && item.parts !== null && input.allParts ? item.parts : undefined;
+        yield* engine.answer(item.id, reply, undefined, by, decided);
         // The owner's words also lift the pause or the step that they are about.
         const asker = item.taskId ? store.getTask(item.taskId)?.threadId : null;
         if (asker && quoted?.found.length) yield* engine.passedOn(asker, quoted.found);

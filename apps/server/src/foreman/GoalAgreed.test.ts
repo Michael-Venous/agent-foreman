@@ -386,6 +386,30 @@ describe("found by the reviewer", () => {
     expect(deviates("Film 27")).toContain("Recorded");
   });
 
+  it("applies a board UI answer with allParts and 'otherwise good with everything' to all open parts", async () => {
+    const id = ask(["AI target from every v1 shot", "Mesa shot"]);
+    await act(
+      {
+        action: "answer",
+        itemId: id,
+        text: "mostly good. careful with running the minecraft shots through the AI filter",
+        allParts: true,
+      },
+      "owner",
+    );
+    expect(open()).toEqual([]);
+    expect(sent.at(-1)!.text).toContain("AI target from every v1 shot, Mesa shot");
+    expect(sent.at(-1)!.text).not.toContain("Still for the owner");
+
+    // Even without allParts, mentioning one part plus "otherwise good with everything" resolves all parts.
+    expect(
+      partsAnswered(
+        ["AI target from every v1 shot", "Mesa shot"],
+        "mostly good. careful with running the minecraft shots through the AI filter, otherwise good with everything",
+      ),
+    ).toEqual(["AI target from every v1 shot", "Mesa shot"]);
+  });
+
   it("a plain question about a film doesn't let it differ", () => {
     report({ state: "question", text: "Film 18: is a tree crash okay?" });
     says("yes, ok?");

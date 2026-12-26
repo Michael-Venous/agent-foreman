@@ -368,7 +368,21 @@ function DoneWhen({ goal }: { goal: Goal }) {
 function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const { busy, error, act } = useAction();
   const [replying, setReplying] = useState(false);
+  const [sentNotice, setSentNotice] = useState<string | null>(null);
   const { goal, item, kind, reference } = need;
+  const partsCount = item?.parts?.length ?? 0;
+  const initialPartsRef = useRef(partsCount);
+  const prevPartsRef = useRef(partsCount);
+  useEffect(() => {
+    if (partsCount > initialPartsRef.current) initialPartsRef.current = partsCount;
+    if (prevPartsRef.current > partsCount && partsCount > 0) {
+      const settled = initialPartsRef.current - partsCount;
+      setSentNotice(
+        `${settled} of ${initialPartsRef.current} answered · ${partsCount} ${partsCount === 1 ? "part" : "parts"} remaining.`,
+      );
+    }
+    prevPartsRef.current = partsCount;
+  }, [partsCount]);
   const task = need.task ? { taskId: need.task.id } : {};
   const threadId = need.task?.threadId ?? goal.managerId;
   const finished = kind === "review" || kind === "result";
@@ -411,6 +425,11 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
           <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">
             {kindLabel}
           </span>
+          {item?.parts && item.parts.length > 1 ? (
+            <span className="shrink-0 font-medium text-amber-500 tabular-nums">
+              {item.parts.length} parts left
+            </span>
+          ) : null}
           {showGoalContext ? (
             <span className="min-w-0 flex-1 truncate text-muted-foreground" title={goal.title}>
               {goal.title}
@@ -488,7 +507,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
         <p className="text-xs text-amber-500">
           This isn&apos;t what you agreed. Nothing replaces{" "}
           {item.parts.length > 0 ? item.parts.join(", ") : "it"} until you answer.
-          {item.parts.length > 1 ? " Name one to decide only that one." : null}
+          {item.parts.length > 1 ? ` Your reply applies to all ${item.parts.length} parts.` : null}
         </p>
       ) : null}
       {hasDetails ? (
@@ -515,9 +534,26 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
         <>
           <Reply
             placeholder={item?.parts ? "What should happen instead?" : "Your answer"}
-            send="Answer"
+            send={
+              item?.parts && item.parts.length > 1 ? `Answer all ${item.parts.length}` : "Answer"
+            }
             busy={busy}
-            onSend={(text) => act({ action: "answer", itemId: item!.id, text })}
+            onSend={async (text) => {
+              const ok = await act({
+                action: "answer",
+                itemId: item!.id,
+                text,
+                ...(item?.parts ? { allParts: true } : {}),
+              });
+              if (ok) {
+                setSentNotice(
+                  item?.parts && item.parts.length > 1
+                    ? `Answer sent for all ${item.parts.length} parts.`
+                    : "Answer sent.",
+                );
+              }
+              return ok;
+            }}
           />
           {item?.parts ? (
             <div className="flex gap-1.5">
@@ -530,7 +566,13 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                   size="xs"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => void act({ action: "answer", itemId: item.id, text })}
+                  onClick={() =>
+                    void act({ action: "answer", itemId: item.id, text, allParts: true }).then(
+                      (ok) => {
+                        if (ok) setSentNotice("Answer sent.");
+                      },
+                    )
+                  }
                 >
                   {label}
                 </Button>
@@ -563,6 +605,11 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
           </Button>
         </div>
       )}
+      {sentNotice && !error ? (
+        <p role="status" className="text-xs text-emerald-500">
+          {sentNotice}
+        </p>
+      ) : null}
       <Failure text={error} />
     </li>
   );
