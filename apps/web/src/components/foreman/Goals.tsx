@@ -234,13 +234,14 @@ function Reply(props: {
 }
 
 const KINDS: Record<OwnerNeed["kind"], string> = {
-  review: "Result",
-  result: "Result",
-  gate: "Result",
+  review: "Goal ready",
+  result: "Goal done",
+  gate: "Step check",
   look: "Early look",
   question: "Question",
   session: "Session",
 };
+const MAX_COMPACT_JUDGED = 3;
 const clock = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -256,18 +257,24 @@ function Judged({ task }: { task: GoalTask }) {
     ["Reached", task.standing],
   ].filter((row): row is [string, string] => !!row[1]);
   return (
-    <table className="w-full text-xs">
-      <tbody>
-        {rows.map(([name, value]) => (
-          <tr key={name} className="border-t border-border align-top first:border-t-0">
-            <th scope="row" className="w-32 py-1 pr-2 text-left font-normal text-muted-foreground">
-              {name}
-            </th>
-            <td className={cn("py-1", name === "Reached" && "font-medium")}>{value}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="space-y-1 rounded-lg border border-border/60 bg-background/50 p-2 text-foreground">
+      <div className="text-xs font-medium">{task.title}</div>
+      <table className="w-full text-xs">
+        <tbody>
+          {rows.map(([name, value]) => (
+            <tr key={name} className="border-t border-border/60 align-top first:border-t-0">
+              <th
+                scope="row"
+                className="w-28 py-1 pr-2 text-left font-normal text-muted-foreground"
+              >
+                {name}
+              </th>
+              <td className={cn("py-1", name === "Reached" && "font-medium")}>{value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -361,7 +368,31 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const task = need.task ? { taskId: need.task.id } : {};
   const threadId = need.task?.threadId ?? goal.managerId;
   const finished = kind === "review" || kind === "result";
-  const judged = need.task ? [need.task] : finished ? liveTasks(goal) : [];
+  const goalLevel = finished && !need.task;
+  const judged = (need.task ? [need.task] : finished ? liveTasks(goal) : []).filter(
+    (t) => !!t.judge,
+  );
+  const progress = goalLevel ? goalProgress(goal) : null;
+  const totalCriteria = goalLevel ? goal.doneWhen.length : 0;
+  const metCriteria = goalLevel ? goal.doneWhen.filter((line) => line.met).length : 0;
+  const openCriteria = totalCriteria - metCriteria;
+  const leadText = goalLevel ? plain(goal.result || need.text) : plain(need.text);
+  const latestNote =
+    goalLevel && goal.summary && goal.summary.trim() !== goal.result.trim()
+      ? plain(goal.summary)
+      : null;
+  const visibleJudged = judged.slice(0, MAX_COMPACT_JUDGED);
+  const hiddenJudged = judged.length - visibleJudged.length;
+  const detailParts = [
+    judged.length > 0 ? `${judged.length} ${judged.length === 1 ? "check" : "checks"}` : null,
+    totalCriteria > 0 ? `${totalCriteria} ${totalCriteria === 1 ? "criterion" : "criteria"}` : null,
+  ].filter(Boolean);
+  const hasDetails = judged.length > 0 || totalCriteria > 0 || !!latestNote;
+  const detailsLabel =
+    detailParts.length > 0 ? `Details · ${detailParts.join(" · ")}` : "Details · latest note";
+  const kindLabel = item?.parts ? "Your decision" : KINDS[kind];
+  const heading = need.task ? need.task.title : named ? goal.title : null;
+  const showGoalContext = named && !!need.task;
   // The files of a comparison often include the reference itself.
   const files = need.files.filter((file) => file !== reference);
   const accept = item
@@ -371,15 +402,67 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
       : { action: kind === "review" ? "finish" : "seen", goalId: goal.id };
   return (
     <li className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
-      <div className="text-[11px] font-medium text-muted-foreground">
-        {item?.parts ? "Your decision" : KINDS[kind]}
-        {named ? ` · ${goal.title}` : null}
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
+          <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">
+            {kindLabel}
+          </span>
+          {showGoalContext ? (
+            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={goal.title}>
+              {goal.title}
+            </span>
+          ) : null}
+          {progress && progress.total > 0 ? (
+            <span className="text-muted-foreground tabular-nums">
+              {progress.done === progress.total
+                ? `${progress.total} ${progress.total === 1 ? "task" : "tasks"} done`
+                : `${progress.done} of ${progress.total} tasks done`}
+            </span>
+          ) : null}
+          {totalCriteria > 0 ? (
+            <span
+              className={cn(
+                "tabular-nums",
+                openCriteria > 0 ? "font-medium text-amber-500" : "text-muted-foreground",
+              )}
+            >
+              {progress && progress.total > 0 ? "· " : null}
+              {metCriteria}/{totalCriteria} met
+              {openCriteria > 0 ? ` (${openCriteria} open)` : null}
+            </span>
+          ) : null}
+        </div>
+        {heading ? <div className="text-sm leading-snug font-semibold">{heading}</div> : null}
       </div>
-      <p className="text-sm whitespace-pre-wrap">{plain(need.text)}</p>
-      {judged.map((t) => (
-        <Judged key={t.id} task={t} />
-      ))}
-      {finished && goal.doneWhen.length > 0 ? <DoneWhen goal={goal} /> : null}
+      <p className="text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">{leadText}</p>
+      {visibleJudged.length > 0 ? (
+        <ul className="space-y-1 rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5 text-xs">
+          {visibleJudged.map((t) => {
+            const outcome =
+              t.standing ?? (t.judge?.target ? `Target: ${t.judge.target}` : "Not measured yet");
+            return (
+              <li
+                key={t.id}
+                className="flex items-baseline justify-between gap-2"
+                title={`${t.title} — ${outcome}`}
+              >
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{t.title}</span>
+                <span
+                  className={cn(
+                    "max-w-[52%] shrink-0 truncate tabular-nums",
+                    t.standing ? "font-medium text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  {outcome}
+                </span>
+              </li>
+            );
+          })}
+          {hiddenJudged > 0 ? (
+            <li className="text-[11px] text-muted-foreground">+{hiddenJudged} more in details</li>
+          ) : null}
+        </ul>
+      ) : null}
       {reference ? (
         <div className="grid grid-cols-2 gap-2">
           <Field label="This one">
@@ -403,6 +486,24 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
           {item.parts.length > 0 ? item.parts.join(", ") : "it"} until you answer.
           {item.parts.length > 1 ? " Name one to decide only that one." : null}
         </p>
+      ) : null}
+      {hasDetails ? (
+        <More label={detailsLabel}>
+          {latestNote ? (
+            <div className="space-y-0.5 text-foreground">
+              <div className="text-[11px] font-medium text-muted-foreground">Latest note</div>
+              <p className="text-xs whitespace-pre-wrap">{latestNote}</p>
+            </div>
+          ) : null}
+          {judged.map((t) => (
+            <Judged key={t.id} task={t} />
+          ))}
+          {totalCriteria > 0 ? (
+            <div className="text-foreground">
+              <DoneWhen goal={goal} />
+            </div>
+          ) : null}
+        </More>
       ) : null}
       {kind === "session" ? (
         <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
