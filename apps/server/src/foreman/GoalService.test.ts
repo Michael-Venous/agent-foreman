@@ -539,6 +539,47 @@ describe("goal actions", () => {
     ]);
   });
 
+  it("lets the owner dismiss a look or non-blocking question without messaging or accepting, and refuses holds", async () => {
+    await act({ action: "save_task", goalId: only().id, title: "one", sessionId: "worker" });
+    const taskId = only().tasks[0]!.id;
+    store.updateTask(taskId, { status: "working", startedAt: 1 });
+    applyReport(store, "worker", { state: "look", text: "Old still", about: "still", hold: true });
+    const lookItem = only().items.findLast((i) => i.kind === "look" && i.status === "open")!;
+    applyReport(store, "worker", { state: "question", text: "Any color preference?" });
+    const plainQuestion = only().items.findLast(
+      (i) => i.kind === "question" && i.status === "open",
+    )!;
+    const holdItem = store.addItem({
+      goalId: only().id,
+      taskId,
+      kind: "question",
+      text: "Replace body mesh?",
+      parts: ["Body mesh"],
+    });
+    sent = [];
+
+    // Non-owner cannot dismiss.
+    await expect(act({ action: "dismiss", itemId: lookItem.id }, manager)).rejects.toThrow(
+      /Only the owner/,
+    );
+    // Blocking agreed-part hold cannot be dismissed.
+    await expect(act({ action: "dismiss", itemId: holdItem.id })).rejects.toThrow(/agreed parts/);
+
+    // Owner dismisses look and non-blocking question silently with no verdict or session message.
+    await act({ action: "dismiss", itemId: lookItem.id });
+    await act({ action: "dismiss", itemId: plainQuestion.id });
+    expect(store.getItem(lookItem.id)).toMatchObject({
+      status: "closed",
+      answer: "Dismissed by owner",
+    });
+    expect(store.getItem(plainQuestion.id)).toMatchObject({
+      status: "closed",
+      answer: "Dismissed by owner",
+    });
+    expect(sent).toEqual([]);
+    expect(verdicts()).toEqual([]);
+  });
+
   it("puts a draft aside without approving it", async () => {
     const goalId = only().id;
     await act({ action: "pause", goalId });

@@ -2657,17 +2657,83 @@ describe("reviews before a start", () => {
 describe("looks", () => {
   const open = (g: Goal) => store.listItems(g.id).filter((i) => i.status === "open");
 
-  it("keeps only the newest look at the same thing", async () => {
+  it("keeps same-batch named looks together while superseding older rounds, builds, and whole-task looks", async () => {
     const g = goal();
     task(g, "film", { threadId: "a" });
+    task(g, "other", { threadId: "b" });
     await tick();
-    const look = (text: string, about?: string) =>
-      applyReport(store, "a", { state: "look", text, about, files: ["/x.png"] }, now);
-    look("first");
-    look("cliffs one", "cliffs");
-    look("second");
-    look("cliffs two", "cliffs");
-    expect(open(g).map((i) => i.text)).toEqual(["second", "cliffs two"]);
+    const look = (text: string, about?: string, build?: string, thread = "a") =>
+      applyReport(store, thread, { state: "look", text, about, build, files: ["/x.png"] }, now);
+
+    // Another task's look is never touched.
+    look("other task look", "hero", "b1", "b");
+
+    // Same-turn multi-shot batch stays open together; case-insensitive about replaces only its match.
+    look("shot 5 v1", "Shot 5", "b1");
+    now += MINUTE;
+    look("shot 6 v1", "Shot 6", "b1");
+    now += MINUTE;
+    look("shot 5 v2", "shot 5", "b1");
+    expect(open(g).map((i) => i.text)).toEqual(["other task look", "shot 6 v1", "shot 5 v2"]);
+
+    // Whole-task look (about: null) supersedes all older looks on the same task.
+    now += MINUTE;
+    look("whole pass");
+    expect(open(g).map((i) => i.text)).toEqual(["other task look", "whole pass"]);
+
+    // A named look also supersedes an older whole-task look.
+    now += MINUTE;
+    look("body panels", "body panels", "b1");
+    expect(open(g).map((i) => i.text)).toEqual(["other task look", "body panels"]);
+
+    // A different build supersedes earlier looks on the same task even within 10 minutes.
+    now += 2 * MINUTE;
+    look("n8 pass", "n8 pass", "b2");
+    expect(open(g).map((i) => i.text)).toEqual(["other task look", "n8 pass"]);
+
+    // A new named look after 10 minutes supersedes earlier-round looks on the same build.
+    now += 11 * MINUTE;
+    look("n8 final", "n8 final", "b2");
+    expect(open(g).map((i) => i.text)).toEqual(["other task look", "n8 final"]);
+  });
+
+  it("supersedes older looks on the same task when the owner answers a newer look", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    // Simulate two legacy older looks already open in the DB alongside a same-batch pair.
+    const oldRound = store.addItem({
+      goalId: g.id,
+      taskId: film.id,
+      kind: "look",
+      text: "body panels",
+      about: "body panels",
+      createdAt: now - 20 * MINUTE,
+    });
+    const batchA = store.addItem({
+      goalId: g.id,
+      taskId: film.id,
+      kind: "look",
+      text: "shot 5",
+      about: "Shot 5",
+      createdAt: now - 2 * MINUTE,
+    });
+    const batchB = store.addItem({
+      goalId: g.id,
+      taskId: film.id,
+      kind: "look",
+      text: "shot 6",
+      about: "Shot 6",
+      createdAt: now,
+    });
+    await Effect.runPromise(engine.answer(batchB.id, "", true, "owner"));
+    expect(store.getItem(oldRound.id)).toMatchObject({
+      status: "closed",
+      answer: "Superseded by answer on newer check",
+    });
+    // Distinct named look from the same 10-minute batch stays open for the owner.
+    expect(store.getItem(batchA.id)?.status).toBe("open");
+    expect(store.getItem(batchB.id)?.status).toBe("closed");
   });
 
   it("holds the session and the next task until the owner answers", async () => {

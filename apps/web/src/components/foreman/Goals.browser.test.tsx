@@ -369,4 +369,63 @@ describe("GoalsDrawer To check cards", () => {
     await expect.element(screen.getByText("Improve memory watchdog")).toBeVisible();
     await expect.element(screen.getByText("Check camera framing")).toBeVisible();
   });
+
+  it("offers one-click Dismiss on looks and non-blocking questions, and degrades gracefully before server restart", async () => {
+    mocks.goalAction.mockReset();
+    mocks.goalAction.mockResolvedValue(undefined);
+    mocks.board = {
+      goals: [
+        makeGoal("g-dismiss", {
+          title: "CCGT renders",
+          status: "active",
+          tasks: [makeTask("t-1", "Render body", { status: "working" })],
+          items: [
+            makeItem("i-look-old", {
+              taskId: "t-1",
+              kind: "look",
+              text: "Earlier body pass",
+              files: [],
+            }),
+            makeItem("i-q-plain", {
+              taskId: "t-1",
+              kind: "question",
+              text: "Any color preference?",
+              files: [],
+            }),
+            makeItem("i-q-hold", {
+              taskId: "t-1",
+              kind: "question",
+              text: "Change agreed wing?",
+              parts: ["Rear wing"],
+              files: [],
+            }),
+          ],
+        }),
+      ],
+      managerId: "mgr-1",
+      cleanup: { approved: false, running: false, last: null },
+    };
+
+    await using screen = await render(<GoalsDrawer overGraph={false} />);
+
+    // Exactly 2 Dismiss buttons: look + plain question (NOT the agreed-part hold).
+    const dismissButtons = screen.getByRole("button", { name: "Dismiss" });
+    await expect.element(dismissButtons.nth(0)).toBeVisible();
+    await expect.element(dismissButtons.nth(1)).toBeVisible();
+    await expect.element(dismissButtons.nth(2)).not.toBeInTheDocument();
+
+    // Clicking Dismiss sends the dismiss action without answering or accepting (questions sort ahead of looks).
+    await dismissButtons.nth(0).click();
+    expect(mocks.goalAction).toHaveBeenCalledWith({ action: "dismiss", itemId: "i-q-plain" });
+
+    // Before a server restart, a schema rejection on "dismiss" shows a clear fallback notice.
+    mocks.goalAction.mockRejectedValueOnce(
+      new Error('Expected "answer" | "seen" at ["action"], got "dismiss"'),
+    );
+    await dismissButtons.nth(1).click();
+    expect(mocks.goalAction).toHaveBeenCalledWith({ action: "dismiss", itemId: "i-look-old" });
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("Dismiss will be active after the waiting server restart.");
+  });
 });

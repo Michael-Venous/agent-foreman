@@ -679,11 +679,29 @@ export function expectPause(store: GoalStore, taskId: string, now = Date.now()):
 
 const OWES_PLAN = `The reviewer still waits for your answer: goal_report "plan" with a new approach, or with the number that shows it wrong.`;
 
-/** Closes older looks at the same thing, so the owner never judges an outdated one. */
-function replaceLooks(store: GoalStore, task: GoalTask, about: string | null, all = false): void {
-  for (const item of store.listItems(task.goalId))
-    if (item.kind === "look" && item.taskId === task.id && item.status === "open")
-      if (all || item.about === about) store.closeItem(item.id, "Replaced by a newer one");
+const LOOK_BATCH_MS = 10 * 60_000;
+const normAbout = (value: string | null | undefined) => value?.trim().toLowerCase() || null;
+
+/** Closes older looks on the same task that a newer look supersedes. */
+function replaceLooks(
+  store: GoalStore,
+  task: GoalTask,
+  about: string | null,
+  all = false,
+  now = Date.now(),
+  build: string | null = null,
+): void {
+  const key = normAbout(about);
+  const closeAll = all || key === null;
+  for (const item of store.listItems(task.goalId)) {
+    if (item.kind !== "look" || item.taskId !== task.id || item.status !== "open") continue;
+    const itemKey = normAbout(item.about);
+    const sameAbout = itemKey === key;
+    const olderRound = now - item.createdAt >= LOOK_BATCH_MS;
+    const differentBuild = (item.build ?? null) !== (build ?? null);
+    if (closeAll || itemKey === null || sameAbout || olderRound || differentBuild)
+      store.closeItem(item.id, "Replaced by a newer one");
+  }
 }
 
 /** Stops these parts until the owner decides. A newer question on the same parts replaces it. */
@@ -863,7 +881,8 @@ function record(
     }
     case "look": {
       const about = report.about?.trim() || null;
-      replaceLooks(store, task, about);
+      const build = report.build ?? null;
+      replaceLooks(store, task, about, about === null, now, build);
       store.addItem({
         goalId: goal.id,
         taskId: task.id,
@@ -872,8 +891,9 @@ function record(
         files,
         about,
         reference: report.reference ?? judge?.reference ?? null,
-        build: report.build ?? null,
+        build,
         holdUntil: report.hold ? now + LOOK_HOLD_MS : null,
+        createdAt: now,
       });
       return report.hold
         ? "The owner can see it. Do what doesn't depend on it, then end your turn. You are messaged when they answer, or after 4 hours to carry on without it."
@@ -1838,6 +1858,26 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const close = () => {
       if (parts !== null) decide(store, item, parts, reply);
       else store.closeItem(item.id, reply || (accepted ? "Accepted" : null));
+      if (item.kind === "look" && item.taskId && by === "owner") {
+        const answeredKey = normAbout(item.about);
+        for (const other of store.listItems(item.goalId)) {
+          if (
+            other.id === item.id ||
+            other.kind !== "look" ||
+            other.taskId !== item.taskId ||
+            other.status !== "open" ||
+            other.createdAt >= item.createdAt
+          )
+            continue;
+          const otherKey = normAbout(other.about);
+          const sameBatchDistinct =
+            answeredKey !== null &&
+            otherKey !== null &&
+            otherKey !== answeredKey &&
+            item.createdAt - other.createdAt < LOOK_BATCH_MS;
+          if (!sameBatchDistinct) store.closeItem(other.id, "Superseded by answer on newer check");
+        }
+      }
     };
     const words = reply || (accepted || item.holdUntil !== null ? "accepted. Carry on." : "");
     const goal = store.getGoal(item.goalId);

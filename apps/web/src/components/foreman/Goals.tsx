@@ -400,7 +400,7 @@ function DoneWhen({ goal }: { goal: Goal }) {
 
 /** One claim with its proof, the build it is about, and the owner's answer. */
 function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
-  const { busy, error, act } = useAction();
+  const { busy, error, run, act } = useAction();
   const [expanded, setExpanded] = useState(true);
   const [replying, setReplying] = useState(false);
   const [sentNotice, setSentNotice] = useState<string | null>(null);
@@ -453,6 +453,18 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
     : kind === "gate"
       ? { action: "accept", ...task }
       : { action: kind === "review" ? "finish" : "seen", goalId: goal.id };
+  const canDismiss = !!item && (kind === "look" || (kind === "question" && !item.parts));
+  const dismiss = () =>
+    void run(async () => {
+      try {
+        await goalAction({ action: "dismiss", itemId: item!.id });
+      } catch (cause) {
+        const text = message(cause);
+        if (/dismiss/i.test(text) && /expected|action|literal/i.test(text))
+          throw new Error("Dismiss will be active after the waiting server restart.");
+        throw cause;
+      }
+    });
   return (
     <li
       className={cn(
@@ -530,6 +542,19 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               </Button>
             )}
           </div>
+        ) : null}
+        {canDismiss ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            disabled={busy}
+            aria-label="Dismiss"
+            title="Dismiss without sending"
+            onClick={dismiss}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+          >
+            <XIcon />
+          </Button>
         ) : null}
       </div>
       {expanded ? (

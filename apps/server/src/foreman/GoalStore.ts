@@ -927,6 +927,7 @@ export class GoalStore {
     readonly build?: string | null;
     readonly holdUntil?: number | null;
     readonly parts?: readonly string[] | null;
+    readonly createdAt?: number;
   }): GoalItem {
     const itemId = id("i-");
     this.db
@@ -944,7 +945,7 @@ export class GoalStore {
         JSON.stringify(input.files ?? []),
         input.forManager ? 1 : 0,
         input.status ?? "open",
-        Date.now(),
+        input.createdAt ?? Date.now(),
         input.about ?? null,
         input.reference ?? null,
         input.build ?? null,

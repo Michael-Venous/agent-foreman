@@ -503,6 +503,7 @@ export const GoalActionInput = Schema.Struct({
     "redo",
     "accept",
     "answer",
+    "dismiss",
     "remove",
     "hold",
     "release",
@@ -1130,6 +1131,26 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       );
       note ??= quoted && unknown(quoted.missed);
       if (owner) verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted!);
+      break;
+    }
+    case "dismiss": {
+      if (!owner) return yield* refuse("Only the owner can dismiss a check.");
+      if (!input.itemId) return yield* refuse("Choose what to dismiss.");
+      const item = store.getItem(input.itemId);
+      if (!item) return yield* refuse("No such item.");
+      touched = store.getGoal(item.goalId);
+      if (item.status === "closed") break;
+      if (item.kind === "question") {
+        if (item.parts !== null)
+          return yield* refuse(
+            "That decision holds agreed parts. Answer it or keep as agreed instead.",
+          );
+        if (asksToGoOn(item))
+          return yield* refuse("That question controls a pause. Answer yes or no instead.");
+      } else if (item.kind !== "look" && item.kind !== "review") {
+        return yield* refuse(`Can't dismiss a ${item.kind} item.`);
+      }
+      store.closeItem(item.id, "Dismissed by owner");
       break;
     }
     case "remove": {
