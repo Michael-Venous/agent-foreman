@@ -14,10 +14,9 @@ import { useNodesPopoutController } from "../components/foreman/nodesPopoutBridg
 function ChatRouteLayout() {
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
-  useNodesPopoutController(
-    shownTarget?.kind === "server" ? shownTarget.threadRef.threadId : null,
-  );
+  useNodesPopoutController(shownTarget?.kind === "server" ? shownTarget.threadRef.threadId : null);
   const onGraph = useLocation({ select: (location) => location.pathname === "/graph" });
+  const onTasks = useLocation({ select: (location) => location.pathname === "/tasks" });
   return (
     <>
       {shownTarget?.kind === "server" && !modalOpen ? (
@@ -31,7 +30,7 @@ function ChatRouteLayout() {
         <Outlet />
       )}
       {modalOpen ? <Outlet /> : null}
-      <GoalsDrawer overGraph={onGraph} />
+      {onTasks ? null : <GoalsDrawer overGraph={onGraph} />}
       <GlobalVoiceInputIndicator hidden={modalOpen} />
     </>
   );

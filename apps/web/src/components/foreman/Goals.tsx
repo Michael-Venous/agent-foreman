@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId, type ChatImageAttachment } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import {
@@ -9,6 +9,7 @@ import {
   CircleDashedIcon,
   CircleIcon,
   ExternalLinkIcon,
+  ImagePlusIcon,
   ListTodoIcon,
   LoaderIcon,
   PauseIcon,
@@ -16,7 +17,7 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { cn } from "~/lib/utils";
@@ -26,9 +27,23 @@ import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 
 import ChatMarkdown from "../ChatMarkdown";
+import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import {
+  extractClipboardImages,
+  extractImageFiles,
+  forwardAttachmentsToThread,
+  uploadCheckImage,
+  type PendingCheckImage,
+} from "./checkAttachments";
+import {
+  COMPACT_DEVIATION_COUNT,
+  isLongCheckText,
+  isLongDeviationList,
+  parseDeviationMessage,
+} from "./checkFormat";
 import { folderText, waitsElsewhere, type GoalFolder } from "./goalFolders";
 import {
   goalAction,
@@ -55,6 +70,7 @@ import {
   ownerNeeds,
   pauseText,
   pausedTasks,
+  pausedToCheck,
   proofOf,
   requirementLines,
   taskHardware,
@@ -63,7 +79,7 @@ import {
   type GoalTone,
   type OwnerNeed,
 } from "./goalStatus";
-import { openThreadInOwnerWindow } from "./nodesPopoutBridge";
+import { isTasksPopoutWindow, openTasksPopout, openThreadInOwnerWindow } from "./nodesPopoutBridge";
 import { hasFailedSchedule } from "./schedules.logic";
 import { SchedulesPanel } from "./SchedulesPanel";
 
@@ -231,36 +247,157 @@ function Files({ files, threadId }: { files: readonly string[]; threadId: string
   );
 }
 
-/** Text plus a button, used for answers and change requests. */
+/** Text plus a button (with optional pasted/dropped/picked image attachments), used for answers and change requests. */
 function Reply(props: {
   readonly placeholder: string;
   readonly send: string;
-  readonly onSend: (text: string) => Promise<boolean>;
+  readonly onSend: (text: string, images: readonly PendingCheckImage[]) => Promise<boolean>;
   readonly onCancel?: () => void;
   readonly busy: boolean;
+  readonly allowImages?: boolean;
 }) {
   const [text, setText] = useState("");
+  const [images, setImages] = useState<readonly PendingCheckImage[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+
+  useEffect(
+    () => () => {
+      for (const img of imagesRef.current) URL.revokeObjectURL(img.previewUrl);
+    },
+    [],
+  );
+
+  const addFiles = (files: readonly File[]) => {
+    if (!props.allowImages || files.length === 0) return;
+    const next: PendingCheckImage[] = files.map((file, idx) => ({
+      id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      name: file.name || `pasted-image-${idx + 1}.png`,
+      mimeType: file.type || "image/png",
+      sizeBytes: file.size,
+    }));
+    setImages((prev) => [...prev, ...next]);
+  };
+
+  const removeImage = (id: string) => {
+    setImages((prev) => {
+      const target = prev.find((img) => img.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((img) => img.id !== id);
+    });
+  };
+
+  const canSubmit = text.trim().length > 0 || (props.allowImages === true && images.length > 0);
   const submit = async () => {
-    if (text.trim() && (await props.onSend(text.trim()))) setText("");
+    if (!canSubmit) return;
+    const current = images;
+    if (await props.onSend(text.trim(), current)) {
+      setText("");
+      for (const img of current) URL.revokeObjectURL(img.previewUrl);
+      setImages([]);
+    }
   };
   return (
-    <div className="space-y-1.5">
+    <div
+      className={cn(
+        "space-y-1.5 rounded-lg transition-colors",
+        dragging && "ring-2 ring-primary/60 bg-primary/5 p-1 -m-1",
+      )}
+      onDragOver={(event) => {
+        if (!props.allowImages) return;
+        event.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!props.allowImages) return;
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!props.allowImages) return;
+        event.preventDefault();
+        setDragging(false);
+        addFiles(extractImageFiles(event.dataTransfer?.files));
+      }}
+    >
       <Textarea
         size="sm"
         rows={2}
         autoFocus={props.onCancel !== undefined}
         value={text}
         aria-label={props.placeholder}
-        placeholder={props.placeholder}
+        placeholder={
+          props.allowImages ? `${props.placeholder} (paste or drop images)` : props.placeholder
+        }
         onChange={(event) => setText(event.target.value)}
+        onPaste={(event) => {
+          if (!props.allowImages) return;
+          const pasted = extractClipboardImages(event.clipboardData);
+          if (pasted.length > 0) {
+            event.preventDefault();
+            addFiles(pasted);
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void submit();
         }}
       />
-      <div className="flex gap-1.5">
-        <Button size="xs" disabled={props.busy || !text.trim()} onClick={() => void submit()}>
+      {images.length > 0 ? (
+        <ul aria-label="Attached images" className="flex flex-wrap gap-1.5">
+          {images.map((img) => (
+            <li
+              key={img.id}
+              className="group/thumb relative size-12 overflow-hidden rounded-md border border-border bg-muted/40"
+              title={img.name}
+            >
+              <img src={img.previewUrl} alt={img.name} className="size-full object-cover" />
+              <button
+                type="button"
+                aria-label={`Remove ${img.name}`}
+                disabled={props.busy}
+                onClick={() => removeImage(img.id)}
+                className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-full bg-background/90 text-foreground shadow-xs hover:bg-destructive hover:text-destructive-foreground"
+              >
+                <XIcon className="size-2.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="flex items-center gap-1.5">
+        <Button size="xs" disabled={props.busy || !canSubmit} onClick={() => void submit()}>
           {props.send}
         </Button>
+        {props.allowImages ? (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              aria-label="Attach image"
+              onChange={(event) => {
+                addFiles(extractImageFiles(event.target.files));
+                event.target.value = "";
+              }}
+            />
+            <Button
+              size="xs"
+              variant="ghost"
+              type="button"
+              disabled={props.busy}
+              aria-label="Attach image"
+              title="Attach image (or paste / drop)"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <ImagePlusIcon className="size-3.5" />
+            </Button>
+          </>
+        ) : null}
         {props.onCancel ? (
           <Button size="xs" variant="ghost" onClick={props.onCancel}>
             Cancel
@@ -401,7 +538,9 @@ function DoneWhen({ goal }: { goal: Goal }) {
 /** One claim with its proof, the build it is about, and the owner's answer. */
 function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const { busy, error, run, act } = useAction();
+  const environmentId = usePrimaryEnvironmentId();
   const [expanded, setExpanded] = useState(true);
+  const [showFullText, setShowFullText] = useState(false);
   const [replying, setReplying] = useState(false);
   const [sentNotice, setSentNotice] = useState<string | null>(null);
   const { goal, item, kind, reference } = need;
@@ -430,12 +569,17 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const metCriteria = goalLevel ? goal.doneWhen.filter((line) => line.met).length : 0;
   const openCriteria = totalCriteria - metCriteria;
   const leadText = goalLevel ? plain(goal.result || need.text) : plain(need.text);
+  const parsedDeviations = parseDeviationMessage(leadText);
+  const canToggleText = parsedDeviations
+    ? isLongDeviationList(parsedDeviations)
+    : isLongCheckText(leadText);
   const latestNote =
     goalLevel && goal.summary && goal.summary.trim() !== goal.result.trim()
       ? plain(goal.summary)
       : null;
-  const visibleJudged = judged.slice(0, MAX_COMPACT_JUDGED);
-  const hiddenJudged = judged.length - visibleJudged.length;
+  const visibleJudged = goalLevel ? judged.slice(0, MAX_COMPACT_JUDGED) : [];
+  const hiddenJudged = goalLevel ? judged.length - visibleJudged.length : 0;
+  const singleReached = !goalLevel && judged.length === 1 ? (judged[0]?.standing ?? null) : null;
   const detailParts = [
     judged.length > 0 ? `${judged.length} ${judged.length === 1 ? "check" : "checks"}` : null,
     totalCriteria > 0 ? `${totalCriteria} ${totalCriteria === 1 ? "criterion" : "criteria"}` : null,
@@ -453,6 +597,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
     : kind === "gate"
       ? { action: "accept", ...task }
       : { action: kind === "review" ? "finish" : "seen", goalId: goal.id };
+  const canPauseGoal = goal.status === "active";
   const canDismiss = !!item && (kind === "look" || (kind === "question" && !item.parts));
   const dismiss = () =>
     void run(async () => {
@@ -462,6 +607,31 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
         const text = message(cause);
         if (/dismiss/i.test(text) && /expected|action|literal/i.test(text))
           throw new Error("Dismiss will be active after the waiting server restart.");
+        throw cause;
+      }
+    });
+  const sendWithImages = (payload: Record<string, unknown>, images: readonly PendingCheckImage[]) =>
+    run(async () => {
+      let uploaded: ChatImageAttachment[] = [];
+      if (images.length > 0) {
+        if (!environmentId) throw new Error("No active environment to upload images.");
+        uploaded = [];
+        for (const img of images) uploaded.push(await uploadCheckImage(environmentId, img.file));
+      }
+      if (uploaded.length === 0) {
+        await goalAction(payload);
+        return;
+      }
+      try {
+        await goalAction({ ...payload, attachments: uploaded });
+      } catch (cause) {
+        const text = message(cause);
+        if (/attachments/i.test(text) && /unexpected|excess|expected|schema/i.test(text)) {
+          await goalAction(payload);
+          if (environmentId && threadId)
+            await forwardAttachmentsToThread(environmentId, threadId, uploaded);
+          return;
+        }
         throw cause;
       }
     });
@@ -543,6 +713,19 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
             )}
           </div>
         ) : null}
+        {canPauseGoal ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            disabled={busy}
+            aria-label="Pause goal"
+            title="Pause this goal"
+            onClick={() => void act({ action: "pause", goalId: goal.id })}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+          >
+            <PauseIcon />
+          </Button>
+        ) : null}
         {canDismiss ? (
           <Button
             size="icon-xs"
@@ -559,9 +742,73 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
       </div>
       {expanded ? (
         <>
-          <p className="text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">
-            {leadText}
-          </p>
+          {parsedDeviations ? (
+            <div className="space-y-1.5 text-xs">
+              <div className="font-medium text-foreground/90">{parsedDeviations.intro}:</div>
+              <ul className="space-y-1 rounded-lg border border-border/60 bg-background/50 px-2.5 py-2">
+                {(showFullText
+                  ? parsedDeviations.items
+                  : parsedDeviations.items.slice(0, COMPACT_DEVIATION_COUNT)
+                ).map((entry, idx) => (
+                  <li key={`${entry.label ?? "item"}-${idx}`} className="flex gap-1.5 leading-snug">
+                    <span className="mt-1 size-1 shrink-0 rounded-full bg-amber-500/80" />
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 text-foreground/90",
+                        !showFullText && "line-clamp-2",
+                      )}
+                    >
+                      {entry.label ? (
+                        <strong className="font-semibold text-foreground">{entry.label}: </strong>
+                      ) : null}
+                      {entry.detail}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {canToggleText ? (
+                <button
+                  type="button"
+                  onClick={() => setShowFullText((v) => !v)}
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  {showFullText
+                    ? "Show less"
+                    : parsedDeviations.items.length > COMPACT_DEVIATION_COUNT
+                      ? `Show more (+${parsedDeviations.items.length - COMPACT_DEVIATION_COUNT} more)`
+                      : "Show more"}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <p
+                className={cn(
+                  "text-xs leading-relaxed whitespace-pre-wrap text-foreground/90",
+                  !showFullText && canToggleText && "line-clamp-4",
+                )}
+              >
+                {leadText}
+              </p>
+              {canToggleText ? (
+                <button
+                  type="button"
+                  onClick={() => setShowFullText((v) => !v)}
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  {showFullText ? "Show less" : "Show more"}
+                </button>
+              ) : null}
+            </div>
+          )}
+          {singleReached ? (
+            <div className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-background/50 px-2 py-0.5 text-[11px]">
+              <span className="text-muted-foreground">Reached:</span>
+              <span className="truncate font-medium text-foreground tabular-nums">
+                {singleReached}
+              </span>
+            </div>
+          ) : null}
           {visibleJudged.length > 0 ? (
             <ul className="space-y-1 rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5 text-xs">
               {visibleJudged.map((t) => {
@@ -649,13 +896,17 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                     : "Answer"
                 }
                 busy={busy}
-                onSend={async (text) => {
-                  const ok = await act({
-                    action: "answer",
-                    itemId: item!.id,
-                    text,
-                    ...(item?.parts ? { allParts: true } : {}),
-                  });
+                allowImages
+                onSend={async (text, images) => {
+                  const ok = await sendWithImages(
+                    {
+                      action: "answer",
+                      itemId: item!.id,
+                      text: text || "See attached image(s).",
+                      ...(item?.parts ? { allParts: true } : {}),
+                    },
+                    images,
+                  );
                   if (ok) {
                     setSentNotice(
                       item?.parts && item.parts.length > 1
@@ -667,7 +918,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                 }}
               />
               {item?.parts ? (
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   {[
                     ["Keep all as agreed", "Keep all of it as we agreed."],
                     ["Do this instead", "Yes to all of it, do this instead."],
@@ -696,17 +947,29 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               placeholder="What is missing?"
               send="Send back"
               busy={busy}
+              allowImages
               onCancel={() => setReplying(false)}
-              onSend={(text) =>
-                act(
+              onSend={(text, images) =>
+                sendWithImages(
                   item
-                    ? { action: "answer", itemId: item.id, accepted: false, text }
-                    : { action: "redo", goalId: goal.id, ...task, text },
+                    ? {
+                        action: "answer",
+                        itemId: item.id,
+                        accepted: false,
+                        text: text || "See attached image(s).",
+                      }
+                    : {
+                        action: "redo",
+                        goalId: goal.id,
+                        ...task,
+                        text: text || "See attached image(s).",
+                      },
+                  images,
                 )
               }
             />
           ) : (
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <Button size="xs" disabled={busy} onClick={() => void act(accept)}>
                 <CheckIcon />
                 Accept
@@ -714,6 +977,17 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               <Button size="xs" variant="outline" onClick={() => setReplying(true)}>
                 Not yet
               </Button>
+              {canPauseGoal ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void act({ action: "pause", goalId: goal.id })}
+                >
+                  <PauseIcon />
+                  Pause
+                </Button>
+              ) : null}
             </div>
           )}
         </>
@@ -1543,8 +1817,45 @@ function BoardSettings({ board }: { board: GoalBoard }) {
   );
 }
 
-export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
-  const { open, tab, board, tree, error } = useGoals();
+const DRAWER_WIDTH_KEY = "t3:goals-width";
+const DEFAULT_DRAWER_WIDTH = 416;
+const MIN_DRAWER_WIDTH = 340;
+const MAX_DRAWER_WIDTH = 900;
+
+function clampDrawerWidth(width: number): number {
+  const max =
+    typeof window !== "undefined" && window.innerWidth > MIN_DRAWER_WIDTH + 48
+      ? Math.min(MAX_DRAWER_WIDTH, window.innerWidth - 48)
+      : MAX_DRAWER_WIDTH;
+  return Math.round(Math.min(max, Math.max(MIN_DRAWER_WIDTH, width)));
+}
+
+function readDrawerWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(DRAWER_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_DRAWER_WIDTH) return clampDrawerWidth(raw);
+  } catch {
+    // Ignore storage errors.
+  }
+  return DEFAULT_DRAWER_WIDTH;
+}
+
+function writeDrawerWidth(width: number): void {
+  try {
+    localStorage.setItem(DRAWER_WIDTH_KEY, String(Math.round(width)));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function TasksPanelContent({
+  onClose,
+  onPopout,
+}: {
+  readonly onClose: () => void;
+  readonly onPopout?: (() => void) | undefined;
+}) {
+  const { tab, board, tree, error } = useGoals();
   const navigate = useNavigate();
   const environmentId = usePrimaryEnvironmentId();
   const { open: openSession } = useSessions();
@@ -1552,11 +1863,11 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
   const start = useAction();
   const [adding, setAdding] = useState(false);
   const [checksOpen, setChecksOpen] = useState(true);
-  if (!open) return null;
   const goals = board?.goals ?? [];
   const drafts = goals.filter((g) => g.status === "draft");
   const finished = goals.filter((g) => g.status === "done");
   const checks = toCheck(goals);
+  const pausedChecks = pausedToCheck(goals);
   const handleNew = () => {
     if (tab === "schedules") {
       if (window.innerWidth < 1024) setGoalsOpen(false);
@@ -1568,33 +1879,28 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
     }
     setAdding(true);
   };
-  const panel = (
-    <aside
-      aria-label="Tasks"
-      data-graph-ui
-      data-goals-drawer
-      className={cn(
-        "flex h-dvh flex-col border-l border-border bg-background text-foreground [-webkit-app-region:no-drag]",
-        overGraph
-          ? "fixed inset-y-0 right-0 z-[210] w-full shadow-2xl sm:w-[26rem]"
-          : // The window's own buttons stay in the top right corner, above the panel.
-            "w-[26rem] shrink-0 lg:pt-[var(--workspace-topbar-height)] max-lg:fixed max-lg:inset-0 max-lg:z-[60] max-lg:w-full",
-      )}
-    >
-      <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border px-3 max-lg:pt-safe">
-        <ListTodoIcon className="size-4" />
+  return (
+    <>
+      <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1.5 border-b border-border px-3 max-lg:pt-safe">
+        <ListTodoIcon className="size-4 shrink-0" />
         <h2 className="flex-1 text-sm font-semibold">Tasks</h2>
         {board?.managerId ? <SessionLink threadId={board.managerId}>Manager</SessionLink> : null}
         <Button size="xs" variant="outline" onClick={handleNew}>
           <PlusIcon />
           New
         </Button>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Close tasks"
-          onClick={() => setGoalsOpen(false)}
-        >
+        {onPopout ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Pop out Tasks"
+            title="Open Tasks in new window"
+            onClick={onPopout}
+          >
+            <ExternalLinkIcon />
+          </Button>
+        ) : null}
+        <Button size="icon-xs" variant="ghost" aria-label="Close tasks" onClick={onClose}>
           <XIcon />
         </Button>
       </header>
@@ -1688,6 +1994,18 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
                 ) : null}
               </section>
             ) : null}
+            {pausedChecks.length > 0 ? (
+              <details className="rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5">
+                <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+                  Paused · {pausedChecks.length} waiting
+                </summary>
+                <ul className="mt-2 space-y-2">
+                  {pausedChecks.map((need) => (
+                    <Check key={need.key} need={need} named />
+                  ))}
+                </ul>
+              </details>
+            ) : null}
             {tree && tree.folders.length + tree.loose.length > 0 ? (
               <section aria-label="Open goals" className="space-y-1">
                 {tree.folders.map((folder) => (
@@ -1733,7 +2051,144 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
           </>
         )}
       </div>
+    </>
+  );
+}
+
+export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
+  const { open } = useGoals();
+  const [width, setWidth] = useState<number>(() => readDrawerWidth());
+  const [resizing, setResizing] = useState(false);
+  const widthRef = useRef(width);
+  widthRef.current = width;
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  useEffect(() => {
+    if (!resizing) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const onMove = (event: PointerEvent) => {
+      if (!dragRef.current) return;
+      const next = clampDrawerWidth(
+        dragRef.current.startWidth + (dragRef.current.startX - event.clientX),
+      );
+      widthRef.current = next;
+      setWidth(next);
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      setResizing(false);
+      writeDrawerWidth(widthRef.current);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [resizing]);
+
+  if (!open) return null;
+  const panel = (
+    <aside
+      aria-label="Tasks"
+      data-graph-ui
+      data-goals-drawer
+      style={{ "--goals-drawer-width": `${width}px` } as CSSProperties}
+      className={cn(
+        "relative flex h-dvh flex-col border-l border-border bg-background text-foreground [-webkit-app-region:no-drag]",
+        overGraph
+          ? "fixed inset-y-0 right-0 z-[210] w-full shadow-2xl sm:w-[var(--goals-drawer-width)]"
+          : // The window's own buttons stay in the top right corner, above the panel.
+            "shrink-0 lg:w-[var(--goals-drawer-width)] lg:pt-[var(--workspace-topbar-height)] max-lg:fixed max-lg:inset-0 max-lg:z-[60] max-lg:w-full",
+      )}
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize tasks panel"
+        aria-valuemin={MIN_DRAWER_WIDTH}
+        aria-valuemax={MAX_DRAWER_WIDTH}
+        aria-valuenow={width}
+        title="Drag to resize (double-click to reset)"
+        onPointerDown={(event) => {
+          event.preventDefault();
+          dragRef.current = { startX: event.clientX, startWidth: widthRef.current };
+          setResizing(true);
+        }}
+        onDoubleClick={() => {
+          setWidth(DEFAULT_DRAWER_WIDTH);
+          writeDrawerWidth(DEFAULT_DRAWER_WIDTH);
+        }}
+        className={cn(
+          "group/resize absolute inset-y-0 -left-1.5 z-20 w-3 cursor-col-resize touch-none select-none",
+          overGraph ? "hidden sm:block" : "hidden lg:block",
+        )}
+      >
+        <div
+          className={cn(
+            "mx-auto h-full w-0.5 transition-colors",
+            resizing ? "bg-primary" : "bg-transparent group-hover/resize:bg-primary/60",
+          )}
+        />
+      </div>
+      <TasksPanelContent
+        onClose={() => setGoalsOpen(false)}
+        onPopout={() => {
+          const win = openTasksPopout();
+          if (win) setGoalsOpen(false);
+        }}
+      />
     </aside>
   );
   return overGraph ? createPortal(panel, document.body) : panel;
+}
+
+export function TasksPage() {
+  const closeModal = useCloseAppModal();
+  const isPopout = isTasksPopoutWindow();
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = "Tasks · T3 Code";
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
+  const handleClose = () => {
+    if (isPopout) {
+      window.close();
+      if (!window.closed) closeModal();
+    } else {
+      closeModal();
+    }
+  };
+
+  return createPortal(
+    <div
+      data-graph-ui
+      data-goals-drawer
+      className="fixed inset-0 z-[200] flex flex-col bg-background text-foreground"
+    >
+      <TasksPanelContent
+        onClose={handleClose}
+        onPopout={
+          isPopout
+            ? undefined
+            : () => {
+                const win = openTasksPopout();
+                if (win) closeModal();
+              }
+        }
+      />
+    </div>,
+    document.body,
+  );
 }

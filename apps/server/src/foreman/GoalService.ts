@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  ChatAttachment,
   CommandId,
   MessageId,
   ProviderInstanceId,
@@ -268,7 +269,7 @@ export const makeRuntime = Effect.gen(function* () {
             ? { senderThreadId: ThreadId.make(input.from) }
             : {}),
           text: input.text,
-          attachments: [],
+          attachments: input.attachments ?? [],
           mode: input.mode,
           ...(input.fresh ? { freshContext: true } : {}),
           createdBy: "agent",
@@ -489,6 +490,9 @@ export const goalActionFields = {
   allParts: Schema.optional(Schema.Boolean).annotate({
     description:
       "On `answer` from the board UI: apply the owner's reply to all remaining open parts on this item.",
+  }),
+  attachments: Schema.optional(Schema.Array(ChatAttachment)).annotate({
+    description: "Optional uploaded image attachments delivered with owner feedback.",
   }),
 };
 
@@ -1042,6 +1046,8 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         ].join("\n\n"),
       );
       if (owner) store.updateTask(again.id, { pause: null });
+      if (input.attachments && input.attachments.length > 0)
+        store.setMeta(`redo-attachments:${again.id}`, JSON.stringify(input.attachments));
       store.updateGoal(target.id, {
         status: "active",
         checkFailures: 0,
@@ -1112,7 +1118,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         if (item.kind === "review")
           note = keptFrom(item.taskId ? store.getTask(item.taskId) : null, item) ?? note;
         const decided = owner && item.parts !== null && input.allParts ? item.parts : undefined;
-        yield* engine.answer(item.id, reply, undefined, by, decided);
+        yield* engine.answer(item.id, reply, undefined, by, decided, undefined, input.attachments);
         // The owner's words also lift the pause or the step that they are about.
         const asker = (item.taskId ? store.getTask(item.taskId)?.threadId : null) ?? null;
         if (asker && quoted?.found.length) yield* engine.passedOn(asker, quoted.found);
@@ -1128,6 +1134,9 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         accepted === false ? `Not yet. ${reply}`.trim() : reply,
         accepted,
         by,
+        undefined,
+        undefined,
+        input.attachments,
       );
       note ??= quoted && unknown(quoted.missed);
       if (owner) verdict("look", `${item.taskId ?? item.goalId}:${item.about ?? ""}`, accepted!);

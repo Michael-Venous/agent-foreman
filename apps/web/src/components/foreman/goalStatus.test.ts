@@ -6,6 +6,7 @@ import {
   heldSteps,
   pauseText,
   pausedTasks,
+  pausedToCheck,
   taskOfSession,
   goalsBefore,
   goalStatus,
@@ -75,6 +76,14 @@ describe("goal status", () => {
     const paused = goal({ status: "paused", tasks: [task({ wait: "Paused" })] });
     expect(taskTone(paused, paused.tasks[0]!)).toBe("paused");
     expect(goalStatus(paused)).toEqual({ tone: "paused", label: "Paused" });
+    const pausedWithNeed = goal({
+      id: "gp",
+      status: "paused",
+      tasks: [task()],
+      items: [item({ id: "ip" })],
+    });
+    expect(toCheck([pausedWithNeed])).toEqual([]);
+    expect(pausedToCheck([pausedWithNeed]).map((need) => need.key)).toEqual(["ip"]);
     const left = goal({ status: "done", tasks: [task({ status: "done" })], items: [item()] });
     expect(toCheck([left]).map((need) => need.kind)).toEqual(["question"]);
   });

@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 export const NODES_POPOUT_NAME = "foreman-nodes";
 export const SYSTEMS_POPOUT_NAME = "foreman-systems";
+export const TASKS_POPOUT_NAME = "foreman-tasks";
 export const CHAT_POPOUT_PREFIX = "foreman-chat-";
 const CHANNEL_NAME = "foreman-nodes-control";
 const OWNER_STORAGE_KEY = "foreman:window-owner-id";
@@ -114,6 +115,31 @@ export function openNodesPopoutUrl(): string {
 export function openSystemsPopout(): Window | null {
   if (typeof window === "undefined") return null;
   const win = window.open("/systems", SYSTEMS_POPOUT_NAME, "popup,width=760,height=780");
+  if (win) win.focus();
+  return win;
+}
+
+export function isTasksPopoutWindow(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.name === TASKS_POPOUT_NAME) return true;
+  try {
+    return (
+      window.location.pathname === "/tasks" &&
+      new URLSearchParams(window.location.search).has("owner")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function openTasksPopout(): Window | null {
+  if (typeof window === "undefined") return null;
+  const ownerId = getT3WindowId();
+  const win = window.open(
+    `/tasks?owner=${encodeURIComponent(ownerId)}`,
+    TASKS_POPOUT_NAME,
+    "popup,width=560,height=840",
+  );
   if (win) win.focus();
   return win;
 }
@@ -306,9 +332,7 @@ export function broadcastNodeGraphUpdated(workspaceId: string): void {
   }
 }
 
-export function subscribeNodeGraphUpdated(
-  onUpdated: (workspaceId: string) => void,
-): () => void {
+export function subscribeNodeGraphUpdated(onUpdated: (workspaceId: string) => void): () => void {
   if (typeof window === "undefined") return () => {};
   const selfWindowId = getT3WindowId();
   let channel: BroadcastChannel | null = null;

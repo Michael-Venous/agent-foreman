@@ -171,11 +171,22 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
 export const blocks = (need: OwnerNeed) =>
   need.kind === "look" ? !!need.item?.holdUntil : need.kind !== "result";
 
-/** The one list of what the owner has to check: what holds up work first, then oldest first. */
+/** The one list of what the owner has to check: active goals first (paused goals stay quiet), what holds up work first, then oldest first. */
 export function toCheck(goals: readonly Goal[]): readonly OwnerNeed[] {
   const since = (need: OwnerNeed) =>
     need.item?.createdAt ?? need.task?.startedAt ?? need.goal.finishedAt ?? 0;
   return goals
+    .filter((goal) => goal.status !== "paused")
+    .flatMap(ownerNeeds)
+    .toSorted((a, b) => Number(blocks(b)) - Number(blocks(a)) || since(a) - since(b));
+}
+
+/** Open checks on paused goals, kept quiet so pausing a goal stops nagging at the top. */
+export function pausedToCheck(goals: readonly Goal[]): readonly OwnerNeed[] {
+  const since = (need: OwnerNeed) =>
+    need.item?.createdAt ?? need.task?.startedAt ?? need.goal.finishedAt ?? 0;
+  return goals
+    .filter((goal) => goal.status === "paused")
     .flatMap(ownerNeeds)
     .toSorted((a, b) => Number(blocks(b)) - Number(blocks(a)) || since(a) - since(b));
 }

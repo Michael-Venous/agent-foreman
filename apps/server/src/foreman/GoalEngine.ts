@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import type { ChatAttachment } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import {
@@ -25,6 +26,7 @@ import {
   type Plan,
 } from "./GoalHardware.ts";
 import {
+  ASKS,
   agree,
   agreedText,
   allowed,
@@ -40,6 +42,7 @@ import {
   partsText,
   quotedFrom,
   saysWhat,
+  sentences,
   shared,
   splitParts,
   wordsIn,
@@ -173,6 +176,7 @@ export interface GoalRuntime extends GoalMail {
     readonly mode: "queue" | "auto";
     readonly fresh?: boolean;
     readonly from?: string | null;
+    readonly attachments?: readonly ChatAttachment[];
   }) => Effect.Effect<string, Error>;
   /** Gives the owner's message to a running turn if it still waits for that turn to end. */
   readonly hurry: (threadId: string, messageId: string) => Effect.Effect<void, Error>;
@@ -1264,6 +1268,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       goal: full || changed ? goalBlock(store, goal) : doneBlock(store, goal),
       news,
     });
+    const rawAttachments = store.getMeta(`redo-attachments:${task.id}`);
+    const redoAttachments = rawAttachments
+      ? (JSON.parse(rawAttachments) as readonly ChatAttachment[])
+      : [];
     const run = yield* attempt(
       task,
       goal,
@@ -1278,12 +1286,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         mode: "queue",
         fresh,
         from: managerOf(store, goal),
+        ...(redoAttachments.length > 0 ? { attachments: redoAttachments } : {}),
       }),
     );
     if (run === null) {
       if (changed) noteChange(task, "goal");
       return store.setMeta(newsKey(task.id), JSON.stringify([...news, ...newsOf(store, task.id)]));
     }
+    if (rawAttachments) store.setMeta(`redo-attachments:${task.id}`, "");
     store.updateTask(task.id, {
       status: "working",
       startedAt: runtime.now(),
@@ -1420,9 +1430,57 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       );
   });
 
+  /**
+   * Auto-closes stale owner `To check` items (looks and questions, including agreed-part holds)
+   * once the owner sends a direct chat message in that task's thread after the item was created
+   * and the session runs on it.
+   */
+  const clearAddressedInChat = (goal: Goal, task: GoalTask, session: SessionState) => {
+    if (!task.threadId || goal.status !== "active" || atRest(store, task)) return;
+    const spokeAt = session.lastOwnerMessageAt;
+    if (spokeAt === null) return;
+    const startedByOwnerMessage =
+      session.latestRunRequestedAt !== null &&
+      session.latestRunRequestedAt >= spokeAt - 5_000 &&
+      session.latestRunRequestedAt <= spokeAt + 30_000 &&
+      (!session.idle || (session.latestRunCompletedAt ?? 0) >= spokeAt);
+    const steeredMidTurn =
+      !session.idle &&
+      session.latestRunRequestedAt !== null &&
+      spokeAt >= session.latestRunRequestedAt;
+    if (!startedByOwnerMessage && !steeredMidTurn) return;
+    const hasPendingPermissionStep = task.words.some((w) => w.kind === "before");
+    const stale = store
+      .listItems(goal.id)
+      .filter(
+        (i) =>
+          i.taskId === task.id &&
+          i.status === "open" &&
+          !i.forManager &&
+          (i.kind === "look" ||
+            (i.kind === "question" &&
+              !asksToGoOn(i) &&
+              (i.parts !== null || !hasPendingPermissionStep))) &&
+          i.createdAt < spokeAt,
+      );
+    if (stale.length === 0) return;
+    const recentSaid = runtime.said([task.threadId], Math.min(...stale.map((i) => i.createdAt)));
+    for (const item of stale) {
+      const afterItem = recentSaid.filter((m) => Date.parse(m.at) > item.createdAt);
+      if (
+        item.kind === "question" &&
+        afterItem.length > 0 &&
+        afterItem.every((m) => sentences(m.text).every((line) => ASKS.test(line)))
+      )
+        continue;
+      store.closeItem(item.id, "Addressed in chat");
+    }
+  };
+
   const follow = Effect.fnUntraced(function* (goal: Goal, task: GoalTask) {
     const session = yield* runtime.session(task.threadId!);
     if (!session.exists) return block(task, goal, "its session was deleted or archived");
+    clearAddressedInChat(goal, task, session);
     // It was told to leave no job running, so what is left only waits for something outside.
     if (!session.idle && !(task.status === "preparing" && session.background)) {
       if (session.working) inWork.add(task.id);
@@ -1800,6 +1858,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     decided?: readonly string[],
     /** Where the owner said it, when the manager passes it on. */
     from?: Pick<OwnerWord, "at" | "thread" | "link">,
+    /** Optional image attachments uploaded by the owner with their feedback. */
+    attachments?: readonly ChatAttachment[],
   ) {
     const item = store.getItem(itemId);
     const task = item?.taskId ? store.getTask(item.taskId) : null;
@@ -1879,7 +1939,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         }
       }
     };
-    const words = reply || (accepted || item.holdUntil !== null ? "accepted. Carry on." : "");
+    const words =
+      reply ||
+      (accepted || item.holdUntil !== null
+        ? "accepted. Carry on."
+        : attachments && attachments.length > 0
+          ? "see attached reference image(s)."
+          : "");
     const goal = store.getGoal(item.goalId);
     const tellManager = Effect.sync(() => {
       if (goal && reply && by !== "manager")
@@ -1928,6 +1994,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         key: `goal-answer:${item.id}${left.length > 0 ? `:${left.length}` : ""}`,
         text: `[Goals] ${news}`,
         mode: "auto",
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
       });
       // The owner's word on a look counts, also when its session is gone.
       yield* item.kind === "look" ? sending.pipe(Effect.catch(() => tellManager)) : sending;
@@ -3510,8 +3577,24 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           yield* watch(view, task.id);
         } else if (task.status === "waiting" && task.threadId !== null) {
           const open = openQuestions(store, task);
-          if (open.length > 0)
-            yield* askOnce(view, task, open, yield* runtime.session(task.threadId));
+          if (open.length > 0) {
+            const session = yield* runtime.session(task.threadId);
+            clearAddressedInChat(view, task, session);
+            const remaining = openQuestions(store, task);
+            if (remaining.length > 0) yield* askOnce(view, task, remaining, session);
+          }
+        } else if (
+          (task.status === "done" || task.status === "gate") &&
+          task.threadId !== null &&
+          view.items.some(
+            (i) =>
+              i.taskId === task.id &&
+              i.status === "open" &&
+              !i.forManager &&
+              (i.kind === "look" || (i.kind === "question" && !asksToGoOn(i))),
+          )
+        ) {
+          clearAddressedInChat(view, task, yield* runtime.session(task.threadId));
         }
     }
     const views = store.listGoals({ finished: 0 }).filter((v) => v.status === "active");

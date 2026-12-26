@@ -1,16 +1,44 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import type { Goal, GoalBoard, GoalItem, GoalTask } from "./goalsStore";
 
 const mocks = vi.hoisted(() => ({
   goalAction: vi.fn<(body: Readonly<Record<string, unknown>>) => Promise<void>>(async () => {}),
+  setGoalsOpen: vi.fn(),
+  openTasksPopout: vi.fn<() => Window | null>(() => ({}) as Window),
+  uploadCheckImage: vi.fn(async (_env: unknown, file: File) => ({
+    type: "image" as const,
+    id: "pending-img-1",
+    name: file.name,
+    mimeType: file.type || "image/png",
+    sizeBytes: file.size,
+  })),
+  forwardAttachmentsToThread: vi.fn(async () => {}),
   board: {
     goals: [] as readonly Goal[],
     managerId: null as string | null,
     cleanup: { approved: false, running: false, last: null },
   } as GoalBoard,
 }));
+
+vi.mock("./nodesPopoutBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./nodesPopoutBridge")>();
+  return {
+    ...actual,
+    openTasksPopout: () => mocks.openTasksPopout(),
+  };
+});
+
+vi.mock("./checkAttachments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./checkAttachments")>();
+  return {
+    ...actual,
+    uploadCheckImage: (env: unknown, file: File) => mocks.uploadCheckImage(env, file),
+    forwardAttachmentsToThread: (...args: unknown[]) =>
+      mocks.forwardAttachmentsToThread(...(args as [])),
+  };
+});
 
 vi.mock("~/state/entities", () => ({
   useVisibleThreadShells: () => [],
@@ -37,7 +65,7 @@ vi.mock("./goalsStore", () => ({
   }),
   goalAction: (body: Readonly<Record<string, unknown>>) => mocks.goalAction(body),
   pickGoal: vi.fn(),
-  setGoalsOpen: vi.fn(),
+  setGoalsOpen: (open: boolean) => mocks.setGoalsOpen(open),
   setTasksTab: vi.fn(),
   startCleanup: vi.fn(),
   toggleFolder: vi.fn(),
@@ -427,5 +455,169 @@ describe("GoalsDrawer To check cards", () => {
     await expect
       .element(screen.getByRole("alert"))
       .toHaveTextContent("Dismiss will be active after the waiting server restart.");
+  });
+
+  it("renders verbose deviation walls as scannable bullets with Show more, a compact Reached chip, Pause button, pop-out, and resize handle", async () => {
+    mocks.goalAction.mockReset();
+    mocks.goalAction.mockResolvedValue(undefined);
+    mocks.setGoalsOpen.mockClear();
+    mocks.openTasksPopout.mockClear();
+    const longWall =
+      "Made differently from what you agreed: Raw render matches or beats NR: Tone is about 14% closer, but average pixel difference did not improve.; Four-way comparison: The fourth picture is the earlier look with NR on the old speed ramp.; Track edges checked: Checked eight frames plus a 48-frame clip.; Clearly less noise: Plain sky is 10% cleaner at the same size.; Smoke motion blur: Stays on as a deliberate choice.. Is that what you want?";
+    mocks.board = {
+      goals: [
+        makeGoal("g-drift", {
+          title: "Drift film, second pass in 4K",
+          status: "active",
+          tasks: [
+            makeTask("t-drift", "Drift film, second pass in 4K", {
+              status: "working",
+              standing: "best 0.0341 after 2 rounds",
+              judge: {
+                measure: "Blind side by side realism",
+                now: "Old hazier render",
+                target: "As real as NR",
+                minimum: "Clearly closer to NR",
+              },
+            }),
+          ],
+          items: [
+            makeItem("i-drift", {
+              taskId: "t-drift",
+              kind: "question",
+              text: longWall,
+              parts: ["Raw render", "Four-way comparison"],
+              files: [],
+            }),
+          ],
+        }),
+        makeGoal("g-paused", {
+          title: "Paused project",
+          status: "paused",
+          tasks: [makeTask("t-p", "Paused task", { status: "working" })],
+          items: [
+            makeItem("i-paused", {
+              taskId: "t-p",
+              kind: "look",
+              text: "Old paused check",
+              files: [],
+            }),
+          ],
+        }),
+      ],
+      managerId: "mgr-1",
+      cleanup: { approved: false, running: false, last: null },
+    };
+
+    await page.viewport(1280, 800);
+    await using _screen = await render(<GoalsDrawer overGraph />);
+
+    // Resize separator exists with sensible bounds.
+    const separator = page.getByRole("separator", { name: "Resize tasks panel" });
+    await expect.element(separator).toHaveAttribute("aria-valuemin", "340");
+    await expect.element(separator).toHaveAttribute("aria-valuemax", "900");
+
+    // Pop-out button opens Tasks window and closes inline drawer.
+    await page.getByRole("button", { name: "Pop out Tasks" }).click();
+    expect(mocks.openTasksPopout).toHaveBeenCalledTimes(1);
+    expect(mocks.setGoalsOpen).toHaveBeenCalledWith(false);
+
+    // Verbose deviation wall is parsed into concise bullets with only 3 shown initially.
+    await expect.element(page.getByText("Raw render matches or beats NR:")).toBeVisible();
+    await expect.element(page.getByText("Smoke motion blur:")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: /Show more \(\+2 more\)/ }).click();
+    await expect.element(page.getByText("Smoke motion blur:")).toBeVisible();
+
+    // Compact Reached chip shown while full rubric stays collapsed behind Details.
+    await expect.element(page.getByText("best 0.0341 after 2 rounds").first()).toBeVisible();
+    await expect.element(page.getByText("Blind side by side realism")).not.toBeVisible();
+
+    // One-click Pause button pauses the goal directly.
+    await page.getByRole("button", { name: "Pause goal" }).click();
+    expect(mocks.goalAction).toHaveBeenCalledWith({ action: "pause", goalId: "g-drift" });
+
+    // Paused goal's open check stays out of active To check and sits quietly in collapsed Paused details.
+    await expect.element(page.getByText("Paused · 1 waiting")).toBeVisible();
+    await expect.element(page.getByText("Old paused check")).not.toBeVisible();
+  });
+
+  it("attaches, previews, removes, and submits image files in To check feedback with pre-restart fallback", async () => {
+    mocks.goalAction.mockReset();
+    mocks.goalAction.mockResolvedValue(undefined);
+    mocks.uploadCheckImage.mockClear();
+    mocks.forwardAttachmentsToThread.mockClear();
+    mocks.board = {
+      goals: [
+        makeGoal("g-img", {
+          title: "CCGT renders",
+          status: "active",
+          tasks: [
+            makeTask("t-img", "Body shaders", { status: "working", threadId: "thread-ccgt" }),
+          ],
+          items: [
+            makeItem("i-img", {
+              taskId: "t-img",
+              kind: "question",
+              text: "Which paint finish?",
+              files: [],
+            }),
+          ],
+        }),
+      ],
+      managerId: "mgr-1",
+      cleanup: { approved: false, running: false, last: null },
+    };
+
+    await using screen = await render(<GoalsDrawer overGraph={false} />);
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const img1 = new File([new Uint8Array([137, 80, 78, 71])], "ref-a.png", { type: "image/png" });
+    const img2 = new File([new Uint8Array([137, 80, 78, 71])], "ref-b.png", { type: "image/png" });
+    await userEvent.upload(fileInput, [img1, img2]);
+
+    await expect.element(screen.getByRole("img", { name: "ref-a.png" })).toBeVisible();
+    await expect.element(screen.getByRole("img", { name: "ref-b.png" })).toBeVisible();
+
+    // Remove second thumbnail before sending.
+    await screen.getByRole("button", { name: "Remove ref-b.png" }).click();
+    await expect.element(screen.getByRole("img", { name: "ref-b.png" })).not.toBeInTheDocument();
+
+    // Simulate older live server rejecting `attachments` -> client retries without `attachments` and forwards via thread.
+    mocks.goalAction.mockRejectedValueOnce(
+      new Error('Unexpected property "attachments" in schema'),
+    );
+    const input = screen.getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(input, "Match this gloss");
+    await screen.getByRole("button", { name: "Answer" }).click();
+
+    expect(mocks.uploadCheckImage).toHaveBeenCalledTimes(1);
+    expect(mocks.goalAction).toHaveBeenCalledWith({
+      action: "answer",
+      itemId: "i-img",
+      text: "Match this gloss",
+      attachments: [
+        {
+          type: "image",
+          id: "pending-img-1",
+          name: "ref-a.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+        },
+      ],
+    });
+    expect(mocks.goalAction).toHaveBeenCalledWith({
+      action: "answer",
+      itemId: "i-img",
+      text: "Match this gloss",
+    });
+    expect(mocks.forwardAttachmentsToThread).toHaveBeenCalledWith("env-1", "thread-ccgt", [
+      {
+        type: "image",
+        id: "pending-img-1",
+        name: "ref-a.png",
+        mimeType: "image/png",
+        sizeBytes: 4,
+      },
+    ]);
   });
 });

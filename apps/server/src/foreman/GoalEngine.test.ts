@@ -2736,6 +2736,62 @@ describe("looks", () => {
     expect(store.getItem(batchB.id)?.status).toBe("closed");
   });
 
+  it("auto-clears stale look and agreed-part To check items once the owner addresses the session in chat and it runs", async () => {
+    const g = goal();
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    const lookItem = store.addItem({
+      goalId: g.id,
+      taskId: film.id,
+      kind: "look",
+      text: "Early lighting pass",
+      createdAt: now,
+    });
+    const holdItem = store.addItem({
+      goalId: g.id,
+      taskId: film.id,
+      kind: "question",
+      text: "Made differently from what you agreed: Smoke motion blur: kept on.",
+      parts: ["Smoke motion blur"],
+      createdAt: now,
+    });
+
+    // If the owner only asked a pure question in chat, the question hold stays open while the look clears on run.
+    now += MINUTE;
+    says("what sample count did you use?");
+    sessions.set("a", {
+      ...idle,
+      idle: false,
+      working: true,
+      busy: "Working",
+      lastOwnerMessageAt: now,
+      latestRunRequestedAt: now,
+    });
+    await tick();
+    expect(store.getItem(lookItem.id)).toMatchObject({
+      status: "closed",
+      answer: "Addressed in chat",
+    });
+    expect(store.getItem(holdItem.id)?.status).toBe("open");
+
+    // Once the owner gives direct feedback in chat and the session runs on it, the stale hold clears too.
+    now += MINUTE;
+    says("keep smoke motion blur and render 4K");
+    sessions.set("a", {
+      ...idle,
+      idle: false,
+      working: true,
+      busy: "Working",
+      lastOwnerMessageAt: now,
+      latestRunRequestedAt: now,
+    });
+    await tick();
+    expect(store.getItem(holdItem.id)).toMatchObject({
+      status: "closed",
+      answer: "Addressed in chat",
+    });
+  });
+
   it("holds the session and the next task until the owner answers", async () => {
     const g = goal();
     const film = task(g, "stills", { threadId: "a" });

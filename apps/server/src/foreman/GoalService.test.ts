@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ChatAttachmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -31,6 +32,7 @@ let store: GoalStore;
 let goals: Goals;
 let kicks = 0;
 let sent: string[] = [];
+let sentAttachments: Array<readonly unknown[] | undefined> = [];
 let ahead = 0;
 
 const act = (input: GoalActionInput, actor: GoalActor = owner) =>
@@ -45,6 +47,7 @@ const verdicts = () => {
 
 beforeEach(async () => {
   sent = [];
+  sentAttachments = [];
   ahead = 0;
   dir = mkdtempSync(join(tmpdir(), "goal-service-"));
   store = new GoalStore(join(dir, "goals.sqlite"));
@@ -64,7 +67,8 @@ beforeEach(async () => {
         latestRunCompletedAt: null,
         lastOwnerMessageAt: null,
       }),
-    send: ({ text }) => Effect.sync(() => (sent.push(text), "run")),
+    send: ({ text, attachments }) =>
+      Effect.sync(() => (sent.push(text), sentAttachments.push(attachments), "run")),
     queued: () => Effect.succeed([]),
     revise: () => Effect.succeed(false),
     hurry: () => Effect.void,
@@ -578,6 +582,29 @@ describe("goal actions", () => {
     });
     expect(sent).toEqual([]);
     expect(verdicts()).toEqual([]);
+  });
+
+  it("delivers uploaded image attachments with owner To check answers", async () => {
+    await act({ action: "save_task", goalId: only().id, title: "one", sessionId: "worker" });
+    const taskId = only().tasks[0]!.id;
+    store.updateTask(taskId, { status: "working", startedAt: 1 });
+    applyReport(store, "worker", { state: "question", text: "Which paint finish?" });
+    const item = only().items.findLast((i) => i.kind === "question" && i.status === "open")!;
+    sent = [];
+    sentAttachments = [];
+    const attachments = [
+      {
+        type: "image" as const,
+        id: ChatAttachmentId.make("pending-ref-1"),
+        name: "ref.png",
+        mimeType: "image/png",
+        sizeBytes: 128,
+      },
+    ];
+    await act({ action: "answer", itemId: item.id, text: "Match this", attachments });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("Match this");
+    expect(sentAttachments.at(-1)).toEqual(attachments);
   });
 
   it("puts a draft aside without approving it", async () => {
