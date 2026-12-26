@@ -71,10 +71,10 @@ const item = (patch: Partial<GoalItem> = {}): GoalItem => ({
 });
 
 describe("goal status", () => {
-  it("shows a paused goal's work as waiting, and what is left of a finished one", () => {
+  it("distinguishes a paused goal from waiting work, and shows what is left of a finished one", () => {
     const paused = goal({ status: "paused", tasks: [task({ wait: "Paused" })] });
-    expect(taskTone(paused, paused.tasks[0]!)).toBe("waiting");
-    expect(goalStatus(paused)).toEqual({ tone: "waiting", label: "Paused" });
+    expect(taskTone(paused, paused.tasks[0]!)).toBe("paused");
+    expect(goalStatus(paused)).toEqual({ tone: "paused", label: "Paused" });
     const left = goal({ status: "done", tasks: [task({ status: "done" })], items: [item()] });
     expect(toCheck([left]).map((need) => need.kind)).toEqual(["question"]);
   });
@@ -166,10 +166,17 @@ describe("a paused task", () => {
   it("shows on its goal while the others go on", () => {
     const both = goal({ tasks: [paused, task({ id: "u", title: "Post", threadId: "b" })] });
     expect(pausedTasks(both)).toBe("1 of 2 paused");
-    expect(taskTone(both, paused)).toBe("waiting");
+    expect(taskTone(both, paused)).toBe("paused");
     expect(goalStatus(both)).toEqual({ tone: "working", label: "Working" });
     expect(goalNow(both)).toBe("Post");
-    expect(goalStatus(goal({ tasks: [paused] })).label).toBe("1 of 1 paused");
+    expect(goalStatus(goal({ tasks: [paused] }))).toEqual({
+      tone: "paused",
+      label: "1 of 1 paused",
+    });
+    const withWaiting = goal({
+      tasks: [paused, task({ id: "w", title: "Queued", status: "waiting", threadId: "b" })],
+    });
+    expect(goalStatus(withWaiting)).toEqual({ tone: "waiting", label: "1 of 2 paused" });
     expect(pausedTasks(goal({ tasks: [task()] }))).toBeNull();
   });
 

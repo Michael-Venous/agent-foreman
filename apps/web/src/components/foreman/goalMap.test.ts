@@ -5,6 +5,7 @@ import {
   branchOut,
   findRoutes,
   fitLabels,
+  GOAL_COLOR,
   goalSessions,
   layoutGoals,
   nameIn,
@@ -277,6 +278,22 @@ describe("goal map", () => {
     const mine = goal("one", [task("d")], { managerId: "loose" });
     expect(layout([mine], ["dev"]).lines[0]!.d).toMatch(/^M1000 /);
     expect(layout([mine], ["dev"], { positions: { d: positions.d } }).lines).toEqual([]);
+  });
+
+  it("gives paused and waiting junctions distinct tones and colors, with waiting above paused", () => {
+    expect(GOAL_COLOR.paused).not.toBe(GOAL_COLOR.waiting);
+    const map = layout([
+      goal("paused-goal", [task("b")], { status: "paused" }),
+      goal("waiting-goal", [task("f", { status: "waiting", wait: "Waiting for 3090" })]),
+    ]);
+    const byName = new Map(map.folders.map((f) => [f.folder.name, f.folder.tone]));
+    expect(byName.get("Left")).toBe("paused");
+    expect(byName.get("Right")).toBe("waiting");
+    // Parent folder holding both waiting and paused shows waiting (queued work > parked work).
+    expect(byName.get("Dev")).toBe("waiting");
+    const dotsById = new Map(map.dots.map((d) => [d.goal.id, d.tone]));
+    expect(dotsById.get("paused-goal")).toBe("paused");
+    expect(dotsById.get("waiting-goal")).toBe("waiting");
   });
 
   it("shows why a session is not moving", () => {

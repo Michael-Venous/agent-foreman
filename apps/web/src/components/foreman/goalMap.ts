@@ -24,7 +24,8 @@ export const GOAL_COLOR: Record<GoalTone, string> = {
   attention: "#f59e0b",
   problem: "#ef4444",
   working: "#a78bfa",
-  waiting: "#8b95a7",
+  waiting: "#38bdf8",
+  paused: "#94a3b8",
   draft: "#8b95a7",
   done: "#34d399",
 };

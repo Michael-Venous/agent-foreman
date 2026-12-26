@@ -14,6 +14,7 @@ import type { GraphPoint } from "@t3tools/shared/nodeFrames";
 const DASH: Partial<Record<GoalTone, string>> = {
   working: "8 6",
   waiting: "3 6",
+  paused: "6 4",
   draft: "1 6",
 };
 
@@ -29,7 +30,7 @@ function Lines({ lines, over }: { lines: readonly GoalLine[]; over: boolean }) {
         strokeWidth={over ? 1.6 : 2}
         strokeLinecap="round"
         strokeDasharray={DASH[tone]}
-        opacity={tone === "waiting" ? 0.75 : tone === "draft" ? 0.6 : 1}
+        opacity={tone === "waiting" ? 0.85 : tone === "paused" ? 0.5 : tone === "draft" ? 0.6 : 1}
         className={
           tone === "working"
             ? "motion-safe:[animation:foremanWireFlow_0.9s_linear_infinite]"
@@ -93,45 +94,68 @@ export const GoalDots = memo(function GoalDots(props: {
             }),
           )}
       </svg>
-      {map.folders.map(({ folder, open, x, y }) => (
-        <button
-          key={folder.id}
-          type="button"
-          data-goal-folder={folder.id}
-          aria-expanded={open}
-          aria-label={`${folder.name}, ${folderText(folder)}`}
-          title={`${folder.name}: ${folderText(folder)}`}
-          onClick={() => toggleFolder(folder.id)}
-          style={
-            {
-              ...FOLDER_SIZE,
-              left: x - 11,
-              top: y - 11,
-              zIndex: 6,
-              "--goal": GOAL_COLOR[folder.tone],
-            } as CSSProperties
-          }
-          className="group/folder absolute flex size-[22px] cursor-pointer items-center justify-center rounded-full outline-none"
-        >
-          <span
-            className={cn(
-              "flex size-[18px] items-center justify-center rounded-full border-2 border-(--goal) text-[10px] leading-none font-bold tabular-nums transition-transform group-hover/folder:scale-115 group-focus-visible/folder:ring-2 group-focus-visible/folder:ring-blue-400",
-              open ? "bg-(--goal) text-[#0a0d12]" : "bg-[#0a0d12] text-slate-200",
-            )}
+      {map.folders.map(({ folder, open, x, y }) => {
+        const paused = folder.tone === "paused";
+        return (
+          <button
+            key={folder.id}
+            type="button"
+            data-goal-folder={folder.id}
+            data-goal-tone={folder.tone}
+            aria-expanded={open}
+            aria-label={`${folder.name}, ${folderText(folder)}`}
+            title={`${folder.name}: ${folderText(folder)}`}
+            onClick={() => toggleFolder(folder.id)}
+            style={
+              {
+                ...FOLDER_SIZE,
+                left: x - 11,
+                top: y - 11,
+                zIndex: 6,
+                "--goal": GOAL_COLOR[folder.tone],
+              } as CSSProperties
+            }
+            className="group/folder absolute flex size-[22px] cursor-pointer items-center justify-center rounded-full outline-none"
           >
-            {folder.count}
-          </span>
-          {folder.needs > 0 ? <span className={cn(NEEDS, "top-0 right-0")} /> : null}
-        </button>
-      ))}
+            <span
+              className={cn(
+                "flex size-[18px] items-center justify-center border-2 border-(--goal) text-[10px] leading-none font-bold tabular-nums transition-transform group-hover/folder:scale-115 group-focus-visible/folder:ring-2 group-focus-visible/folder:ring-blue-400",
+                paused ? "rounded-[5px]" : "rounded-full",
+                paused
+                  ? open
+                    ? "bg-[#1b2230] text-slate-300"
+                    : "border-dashed bg-[#0a0d12] text-slate-400"
+                  : open
+                    ? "bg-(--goal) text-[#0a0d12]"
+                    : "bg-[#0a0d12] text-slate-200",
+              )}
+            >
+              {folder.count}
+            </span>
+            {paused ? (
+              <span
+                aria-hidden
+                data-paused-glyph
+                className="absolute -right-0.5 -bottom-0.5 flex size-2.5 items-center justify-center gap-[1.5px] rounded-[2px] bg-[#0a0d12] ring-1 ring-(--goal)"
+              >
+                <span className="h-1.5 w-[1.5px] rounded-full bg-(--goal)" />
+                <span className="h-1.5 w-[1.5px] rounded-full bg-(--goal)" />
+              </span>
+            ) : null}
+            {folder.needs > 0 ? <span className={cn(NEEDS, "top-0 right-0")} /> : null}
+          </button>
+        );
+      })}
       {dots.map((dot) => {
         const on = active.includes(dot.goal.id);
+        const paused = dot.tone === "paused";
         const waits = waitsElsewhere(tree, dot.goal, goals).map((w) => w.text);
         const name = [`${dot.goal.title}: ${dot.label}`, ...waits].join(". ");
         return (
           <div
             key={dot.goal.id}
             data-goal-dot={dot.goal.id}
+            data-goal-tone={dot.tone}
             role="button"
             tabIndex={0}
             aria-expanded={on}
@@ -155,11 +179,28 @@ export const GoalDots = memo(function GoalDots(props: {
             <span
               style={GOAL_SIZE}
               className={cn(
-                "relative size-3.5 rounded-full border-[3px] border-(--goal) bg-[#0a0d12] shadow-[0_0_0_2px_#0a0d12] transition-transform group-hover/goal:scale-125 group-focus-visible/goal:ring-2 group-focus-visible/goal:ring-blue-400",
+                "relative flex size-3.5 items-center justify-center border-(--goal) bg-[#0a0d12] shadow-[0_0_0_2px_#0a0d12] transition-transform group-hover/goal:scale-125 group-focus-visible/goal:ring-2 group-focus-visible/goal:ring-blue-400",
+                paused ? "rounded-[4px] border-2" : "rounded-full border-[3px]",
                 dot.tone === "draft" ? "border-2 border-dashed" : null,
                 on ? "scale-125 bg-(--goal)" : null,
               )}
             >
+              {paused ? (
+                <span aria-hidden data-paused-glyph className="flex items-center gap-[2px]">
+                  <span
+                    className={cn(
+                      "h-1.5 w-[1.5px] rounded-full",
+                      on ? "bg-[#0a0d12]" : "bg-(--goal)",
+                    )}
+                  />
+                  <span
+                    className={cn(
+                      "h-1.5 w-[1.5px] rounded-full",
+                      on ? "bg-[#0a0d12]" : "bg-(--goal)",
+                    )}
+                  />
+                </span>
+              ) : null}
               {ownerNeeds(dot.goal).length > 0 && dot.tone !== "attention" ? (
                 <span className={cn(NEEDS, "-top-1.5 -right-1.5")} />
               ) : null}
@@ -171,7 +212,9 @@ export const GoalDots = memo(function GoalDots(props: {
                   "absolute left-[22px] max-w-(--room) truncate rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-4 font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
                   on
                     ? "text-white underline decoration-(--goal) underline-offset-2"
-                    : "text-slate-200",
+                    : paused
+                      ? "text-slate-400"
+                      : "text-slate-200",
                 )}
               >
                 {dot.name}

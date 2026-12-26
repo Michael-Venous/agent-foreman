@@ -1,6 +1,13 @@
 import type { Goal, GoalItem, GoalProof, GoalTask } from "./goalsStore";
 
-export type GoalTone = "attention" | "working" | "waiting" | "draft" | "done" | "problem";
+export type GoalTone =
+  | "attention"
+  | "working"
+  | "waiting"
+  | "paused"
+  | "draft"
+  | "done"
+  | "problem";
 
 /** Set by the server when only the owner can move a session on. */
 const OWNER_WAITS = new Set(["Waiting for your answer in its chat", "Stopped in its chat"]);
@@ -16,8 +23,9 @@ export function taskTone(goal: Goal, task: GoalTask): GoalTone {
   if (goal.status === "draft") return "draft";
   if (task.status === "done") return "done";
   if (task.status === "gate") return "attention";
-  if (task.status === "stuck") return task.pause ? "waiting" : "problem";
-  if (!running(task) || goal.status === "paused" || task.pause) return "waiting";
+  if (task.status === "stuck") return task.pause || goal.status === "paused" ? "paused" : "problem";
+  if (goal.status === "paused" || task.pause) return "paused";
+  if (!running(task)) return "waiting";
   const asked = goal.items.filter(
     (i) => i.taskId === task.id && i.kind === "question" && i.status === "open",
   );
@@ -180,15 +188,17 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
       ? { tone: "waiting", label: "Settling loose ends" }
       : { tone: "attention", label: "Ready for you" };
   if (ownerNeeds(goal).some(blocks)) return { tone: "attention", label: "Needs you" };
-  if (goal.status === "paused") return { tone: "waiting", label: "Paused" };
+  if (goal.status === "paused") return { tone: "paused", label: "Paused" };
   const tasks = liveTasks(goal);
   const tones = tasks.map((t) => taskTone(goal, t));
   if (tones.includes("problem")) return { tone: "problem", label: "Manager is on it" };
   const now = tasks[tones.indexOf("working")];
   if (now) return { tone: "working", label: now.kind === "check" ? "Being checked" : "Working" };
+  const paused = pausedTasks(goal);
+  if (paused && !tones.includes("waiting")) return { tone: "paused", label: paused };
   return {
     tone: "waiting",
-    label: pausedTasks(goal) ?? (tasks.length === 0 ? "Being planned" : "Waiting"),
+    label: paused ?? (tasks.length === 0 ? "Being planned" : "Waiting"),
   };
 }
 
@@ -229,8 +239,9 @@ export const ORDER: Record<GoalTone, number> = {
   problem: 1,
   working: 2,
   waiting: 3,
-  draft: 4,
-  done: 5,
+  paused: 4,
+  draft: 5,
+  done: 6,
 };
 
 /** What a session is working on now, or was paused in, or waits to start, for its node. */

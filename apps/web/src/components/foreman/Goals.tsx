@@ -68,7 +68,11 @@ export const TONES: Record<GoalTone, { readonly text: string; readonly dot: stri
   attention: { text: "text-amber-500", dot: "bg-amber-500" },
   problem: { text: "text-red-500", dot: "bg-red-500" },
   working: { text: "text-violet-500", dot: "bg-violet-500 motion-safe:animate-pulse" },
-  waiting: { text: "text-muted-foreground", dot: "bg-muted-foreground/50" },
+  waiting: { text: "text-sky-400", dot: "bg-sky-400" },
+  paused: {
+    text: "text-muted-foreground",
+    dot: "border border-muted-foreground bg-muted-foreground/30",
+  },
   draft: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
   done: { text: "text-emerald-500", dot: "bg-emerald-500" },
 };
