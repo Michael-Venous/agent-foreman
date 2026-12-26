@@ -298,4 +298,75 @@ describe("GoalsDrawer To check cards", () => {
       .element(screen.getByRole("status"))
       .toHaveTextContent("1 of 2 answered · 1 part remaining.");
   });
+
+  it("collapses individual To check cards with primary action intact and collapses the entire To check section", async () => {
+    mocks.goalAction.mockClear();
+    mocks.board = {
+      goals: [
+        makeGoal("g-one", {
+          title: "Improve memory watchdog",
+          result: "Catches low RAM and high swap pressure cleanly.",
+        }),
+        makeGoal("g-two", {
+          title: "Cars batch lighting",
+          status: "active",
+          tasks: [makeTask("t-2", "Check camera framing", { status: "working" })],
+          items: [
+            makeItem("i-q", {
+              taskId: "t-2",
+              kind: "question",
+              text: "Use 35mm or 50mm lens?",
+              files: [],
+            }),
+          ],
+        }),
+      ],
+      managerId: "mgr-1",
+      cleanup: { approved: false, running: false, last: null },
+    };
+
+    await using screen = await render(<GoalsDrawer overGraph={false} />);
+
+    // Both cards start expanded.
+    await expect
+      .element(screen.getByText("Catches low RAM and high swap pressure cleanly."))
+      .toBeVisible();
+    await expect.element(screen.getByText("Use 35mm or 50mm lens?")).toBeVisible();
+
+    // Collapse the first card: details hide, summary + quick Accept stay visible and working.
+    const firstCardToggle = screen.getByRole("button", { name: /Improve memory watchdog/ });
+    await expect.element(firstCardToggle).toHaveAttribute("aria-expanded", "true");
+    await firstCardToggle.click();
+    await expect.element(firstCardToggle).toHaveAttribute("aria-expanded", "false");
+    await expect
+      .element(screen.getByText("Catches low RAM and high swap pressure cleanly."))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Not yet" })).not.toBeInTheDocument();
+    const quickAccept = screen.getByRole("button", { name: "Accept" });
+    await expect.element(quickAccept).toBeVisible();
+    await quickAccept.click();
+    expect(mocks.goalAction).toHaveBeenCalledWith({ action: "finish", goalId: "g-one" });
+
+    // Expanding the card again restores full details and Not yet.
+    await firstCardToggle.click();
+    await expect.element(firstCardToggle).toHaveAttribute("aria-expanded", "true");
+    await expect
+      .element(screen.getByText("Catches low RAM and high swap pressure cleanly."))
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Not yet" })).toBeVisible();
+
+    // Collapse the entire To check section: count badge stays visible while cards hide.
+    const sectionToggle = screen.getByRole("button", { name: /To check\s*2/ });
+    await expect.element(sectionToggle).toHaveAttribute("aria-expanded", "true");
+    await sectionToggle.click();
+    await expect.element(sectionToggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Improve memory watchdog")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Check camera framing")).not.toBeInTheDocument();
+
+    // Re-expand the section restores the cards.
+    await sectionToggle.click();
+    await expect.element(sectionToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Improve memory watchdog")).toBeVisible();
+    await expect.element(screen.getByText("Check camera framing")).toBeVisible();
+  });
 });

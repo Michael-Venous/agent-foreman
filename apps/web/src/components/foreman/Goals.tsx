@@ -401,6 +401,7 @@ function DoneWhen({ goal }: { goal: Goal }) {
 /** One claim with its proof, the build it is about, and the owner's answer. */
 function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const { busy, error, act } = useAction();
+  const [expanded, setExpanded] = useState(true);
   const [replying, setReplying] = useState(false);
   const [sentNotice, setSentNotice] = useState<string | null>(null);
   const { goal, item, kind, reference } = need;
@@ -453,192 +454,245 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
       ? { action: "accept", ...task }
       : { action: kind === "review" ? "finish" : "seen", goalId: goal.id };
   return (
-    <li className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
-      <div className="space-y-1">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
-          <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">
-            {kindLabel}
-          </span>
-          {item?.parts && item.parts.length > 1 ? (
-            <span className="shrink-0 font-medium text-amber-500 tabular-nums">
-              {item.parts.length} parts left
-            </span>
-          ) : null}
-          {showGoalContext ? (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={goal.title}>
-              {goal.title}
-            </span>
-          ) : null}
-          {progress && progress.total > 0 ? (
-            <span className="text-muted-foreground tabular-nums">
-              {progress.done === progress.total
-                ? `${progress.total} ${progress.total === 1 ? "task" : "tasks"} done`
-                : `${progress.done} of ${progress.total} tasks done`}
-            </span>
-          ) : null}
-          {totalCriteria > 0 ? (
-            <span
-              className={cn(
-                "tabular-nums",
-                openCriteria > 0 ? "font-medium text-amber-500" : "text-muted-foreground",
-              )}
-            >
-              {progress && progress.total > 0 ? "· " : null}
-              {metCriteria}/{totalCriteria} met
-              {openCriteria > 0 ? ` (${openCriteria} open)` : null}
-            </span>
-          ) : null}
-        </div>
-        {heading ? <div className="text-sm leading-snug font-semibold">{heading}</div> : null}
-      </div>
-      <p className="text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">{leadText}</p>
-      {visibleJudged.length > 0 ? (
-        <ul className="space-y-1 rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5 text-xs">
-          {visibleJudged.map((t) => {
-            const outcome =
-              t.standing ?? (t.judge?.target ? `Target: ${t.judge.target}` : "Not measured yet");
-            return (
-              <li
-                key={t.id}
-                className="flex items-baseline justify-between gap-2"
-                title={`${t.title} — ${outcome}`}
-              >
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">{t.title}</span>
+    <li
+      className={cn(
+        "rounded-xl border border-amber-500/40 bg-amber-500/5",
+        expanded ? "space-y-2 p-3" : "space-y-1 px-3 py-2",
+      )}
+    >
+      <div className="flex items-start gap-2">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="-m-1 flex min-w-0 flex-1 items-start gap-1.5 rounded-lg p-1 text-left hover:bg-amber-500/10"
+        >
+          <ChevronRightIcon
+            className={cn(
+              "mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform",
+              expanded && "rotate-90",
+            )}
+          />
+          <span className="min-w-0 flex-1 space-y-1">
+            <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
+              <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">
+                {kindLabel}
+              </span>
+              {item?.parts && item.parts.length > 1 ? (
+                <span className="shrink-0 font-medium text-amber-500 tabular-nums">
+                  {item.parts.length} parts left
+                </span>
+              ) : null}
+              {showGoalContext ? (
+                <span className="min-w-0 flex-1 truncate text-muted-foreground" title={goal.title}>
+                  {goal.title}
+                </span>
+              ) : null}
+              {progress && progress.total > 0 ? (
+                <span className="text-muted-foreground tabular-nums">
+                  {progress.done === progress.total
+                    ? `${progress.total} ${progress.total === 1 ? "task" : "tasks"} done`
+                    : `${progress.done} of ${progress.total} tasks done`}
+                </span>
+              ) : null}
+              {totalCriteria > 0 ? (
                 <span
                   className={cn(
-                    "max-w-[52%] shrink-0 truncate tabular-nums",
-                    t.standing ? "font-medium text-foreground" : "text-muted-foreground",
+                    "tabular-nums",
+                    openCriteria > 0 ? "font-medium text-amber-500" : "text-muted-foreground",
                   )}
                 >
-                  {outcome}
+                  {progress && progress.total > 0 ? "· " : null}
+                  {metCriteria}/{totalCriteria} met
+                  {openCriteria > 0 ? ` (${openCriteria} open)` : null}
                 </span>
-              </li>
-            );
-          })}
-          {hiddenJudged > 0 ? (
-            <li className="text-[11px] text-muted-foreground">+{hiddenJudged} more in details</li>
-          ) : null}
-        </ul>
-      ) : null}
-      {reference ? (
-        <div className="grid grid-cols-2 gap-2">
-          <Field label="This one">
-            <Files files={files.slice(0, 1)} threadId={threadId} />
-          </Field>
-          <Field label="Reference">
-            <Files files={[reference]} threadId={threadId} />
-          </Field>
-        </div>
-      ) : null}
-      <Files files={reference ? files.slice(1) : files} threadId={threadId} />
-      {need.build ? <p className="text-xs text-muted-foreground">Build: {need.build}</p> : null}
-      {item?.holdUntil ? (
-        <p className="text-xs text-amber-500">
-          The next task waits for you until {clock(item.holdUntil)}
-        </p>
-      ) : null}
-      {item?.parts ? (
-        <p className="text-xs text-amber-500">
-          This isn&apos;t what you agreed. Nothing replaces{" "}
-          {item.parts.length > 0 ? item.parts.join(", ") : "it"} until you answer.
-          {item.parts.length > 1 ? ` Your reply applies to all ${item.parts.length} parts.` : null}
-        </p>
-      ) : null}
-      {hasDetails ? (
-        <More label={detailsLabel}>
-          {latestNote ? (
-            <div className="space-y-0.5 text-foreground">
-              <div className="text-[11px] font-medium text-muted-foreground">Latest note</div>
-              <p className="text-xs whitespace-pre-wrap">{latestNote}</p>
-            </div>
-          ) : null}
-          {judged.map((t) => (
-            <Judged key={t.id} task={t} />
-          ))}
-          {totalCriteria > 0 ? (
-            <div className="text-foreground">
-              <DoneWhen goal={goal} />
-            </div>
-          ) : null}
-        </More>
-      ) : null}
-      {kind === "session" ? (
-        <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
-      ) : kind === "question" ? (
+              ) : null}
+            </span>
+            {heading ? (
+              <span
+                className={cn("block text-sm leading-snug font-semibold", !expanded && "truncate")}
+              >
+                {heading}
+              </span>
+            ) : !expanded ? (
+              <span className="block truncate text-xs text-foreground/90">{leadText}</span>
+            ) : null}
+          </span>
+        </button>
+        {!expanded && kind !== "question" ? (
+          <div className="shrink-0 pt-0.5">
+            {kind === "session" ? (
+              <SessionLink threadId={need.task!.threadId!}>Open</SessionLink>
+            ) : (
+              <Button size="xs" disabled={busy} onClick={() => void act(accept)}>
+                <CheckIcon />
+                Accept
+              </Button>
+            )}
+          </div>
+        ) : null}
+      </div>
+      {expanded ? (
         <>
-          <Reply
-            placeholder={item?.parts ? "What should happen instead?" : "Your answer"}
-            send={
-              item?.parts && item.parts.length > 1 ? `Answer all ${item.parts.length}` : "Answer"
-            }
-            busy={busy}
-            onSend={async (text) => {
-              const ok = await act({
-                action: "answer",
-                itemId: item!.id,
-                text,
-                ...(item?.parts ? { allParts: true } : {}),
-              });
-              if (ok) {
-                setSentNotice(
-                  item?.parts && item.parts.length > 1
-                    ? `Answer sent for all ${item.parts.length} parts.`
-                    : "Answer sent.",
+          <p className="text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">
+            {leadText}
+          </p>
+          {visibleJudged.length > 0 ? (
+            <ul className="space-y-1 rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5 text-xs">
+              {visibleJudged.map((t) => {
+                const outcome =
+                  t.standing ??
+                  (t.judge?.target ? `Target: ${t.judge.target}` : "Not measured yet");
+                return (
+                  <li
+                    key={t.id}
+                    className="flex items-baseline justify-between gap-2"
+                    title={`${t.title} — ${outcome}`}
+                  >
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground">{t.title}</span>
+                    <span
+                      className={cn(
+                        "max-w-[52%] shrink-0 truncate tabular-nums",
+                        t.standing ? "font-medium text-foreground" : "text-muted-foreground",
+                      )}
+                    >
+                      {outcome}
+                    </span>
+                  </li>
                 );
-              }
-              return ok;
-            }}
-          />
-          {item?.parts ? (
-            <div className="flex gap-1.5">
-              {[
-                ["Keep all as agreed", "Keep all of it as we agreed."],
-                ["Do this instead", "Yes to all of it, do this instead."],
-              ].map(([label, text]) => (
-                <Button
-                  key={label}
-                  size="xs"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    void act({ action: "answer", itemId: item.id, text, allParts: true }).then(
-                      (ok) => {
-                        if (ok) setSentNotice("Answer sent.");
-                      },
-                    )
-                  }
-                >
-                  {label}
-                </Button>
-              ))}
+              })}
+              {hiddenJudged > 0 ? (
+                <li className="text-[11px] text-muted-foreground">
+                  +{hiddenJudged} more in details
+                </li>
+              ) : null}
+            </ul>
+          ) : null}
+          {reference ? (
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="This one">
+                <Files files={files.slice(0, 1)} threadId={threadId} />
+              </Field>
+              <Field label="Reference">
+                <Files files={[reference]} threadId={threadId} />
+              </Field>
             </div>
           ) : null}
+          <Files files={reference ? files.slice(1) : files} threadId={threadId} />
+          {need.build ? <p className="text-xs text-muted-foreground">Build: {need.build}</p> : null}
+          {item?.holdUntil ? (
+            <p className="text-xs text-amber-500">
+              The next task waits for you until {clock(item.holdUntil)}
+            </p>
+          ) : null}
+          {item?.parts ? (
+            <p className="text-xs text-amber-500">
+              This isn&apos;t what you agreed. Nothing replaces{" "}
+              {item.parts.length > 0 ? item.parts.join(", ") : "it"} until you answer.
+              {item.parts.length > 1
+                ? ` Your reply applies to all ${item.parts.length} parts.`
+                : null}
+            </p>
+          ) : null}
+          {hasDetails ? (
+            <More label={detailsLabel}>
+              {latestNote ? (
+                <div className="space-y-0.5 text-foreground">
+                  <div className="text-[11px] font-medium text-muted-foreground">Latest note</div>
+                  <p className="text-xs whitespace-pre-wrap">{latestNote}</p>
+                </div>
+              ) : null}
+              {judged.map((t) => (
+                <Judged key={t.id} task={t} />
+              ))}
+              {totalCriteria > 0 ? (
+                <div className="text-foreground">
+                  <DoneWhen goal={goal} />
+                </div>
+              ) : null}
+            </More>
+          ) : null}
+          {kind === "session" ? (
+            <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
+          ) : kind === "question" ? (
+            <>
+              <Reply
+                placeholder={item?.parts ? "What should happen instead?" : "Your answer"}
+                send={
+                  item?.parts && item.parts.length > 1
+                    ? `Answer all ${item.parts.length}`
+                    : "Answer"
+                }
+                busy={busy}
+                onSend={async (text) => {
+                  const ok = await act({
+                    action: "answer",
+                    itemId: item!.id,
+                    text,
+                    ...(item?.parts ? { allParts: true } : {}),
+                  });
+                  if (ok) {
+                    setSentNotice(
+                      item?.parts && item.parts.length > 1
+                        ? `Answer sent for all ${item.parts.length} parts.`
+                        : "Answer sent.",
+                    );
+                  }
+                  return ok;
+                }}
+              />
+              {item?.parts ? (
+                <div className="flex gap-1.5">
+                  {[
+                    ["Keep all as agreed", "Keep all of it as we agreed."],
+                    ["Do this instead", "Yes to all of it, do this instead."],
+                  ].map(([label, text]) => (
+                    <Button
+                      key={label}
+                      size="xs"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() =>
+                        void act({ action: "answer", itemId: item.id, text, allParts: true }).then(
+                          (ok) => {
+                            if (ok) setSentNotice("Answer sent.");
+                          },
+                        )
+                      }
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+            </>
+          ) : replying ? (
+            <Reply
+              placeholder="What is missing?"
+              send="Send back"
+              busy={busy}
+              onCancel={() => setReplying(false)}
+              onSend={(text) =>
+                act(
+                  item
+                    ? { action: "answer", itemId: item.id, accepted: false, text }
+                    : { action: "redo", goalId: goal.id, ...task, text },
+                )
+              }
+            />
+          ) : (
+            <div className="flex gap-1.5">
+              <Button size="xs" disabled={busy} onClick={() => void act(accept)}>
+                <CheckIcon />
+                Accept
+              </Button>
+              <Button size="xs" variant="outline" onClick={() => setReplying(true)}>
+                Not yet
+              </Button>
+            </div>
+          )}
         </>
-      ) : replying ? (
-        <Reply
-          placeholder="What is missing?"
-          send="Send back"
-          busy={busy}
-          onCancel={() => setReplying(false)}
-          onSend={(text) =>
-            act(
-              item
-                ? { action: "answer", itemId: item.id, accepted: false, text }
-                : { action: "redo", goalId: goal.id, ...task, text },
-            )
-          }
-        />
-      ) : (
-        <div className="flex gap-1.5">
-          <Button size="xs" disabled={busy} onClick={() => void act(accept)}>
-            <CheckIcon />
-            Accept
-          </Button>
-          <Button size="xs" variant="outline" onClick={() => setReplying(true)}>
-            Not yet
-          </Button>
-        </div>
-      )}
+      ) : null}
       {sentNotice && !error ? (
         <p role="status" className="text-xs text-emerald-500">
           {sentNotice}
@@ -1472,6 +1526,7 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
   const failedSchedule = useHasFailedSchedule();
   const start = useAction();
   const [adding, setAdding] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(true);
   if (!open) return null;
   const goals = board?.goals ?? [];
   const drafts = goals.filter((g) => g.status === "draft");
@@ -1581,15 +1636,31 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
               </p>
             ) : null}
             {checks.length > 0 ? (
-              <section className="space-y-2">
-                <h3 className="px-1 text-xs font-medium text-muted-foreground">
-                  To check · {checks.length}
-                </h3>
-                <ul className="space-y-2">
-                  {checks.map((need) => (
-                    <Check key={need.key} need={need} named />
-                  ))}
-                </ul>
+              <section aria-label="To check" className="space-y-2">
+                <button
+                  type="button"
+                  aria-expanded={checksOpen}
+                  onClick={() => setChecksOpen((v) => !v)}
+                  className="flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                >
+                  <ChevronRightIcon
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform",
+                      checksOpen && "rotate-90",
+                    )}
+                  />
+                  <span>To check</span>
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold text-amber-500 tabular-nums">
+                    {checks.length}
+                  </span>
+                </button>
+                {checksOpen ? (
+                  <ul className="space-y-2">
+                    {checks.map((need) => (
+                      <Check key={need.key} need={need} named />
+                    ))}
+                  </ul>
+                ) : null}
               </section>
             ) : null}
             {tree && tree.folders.length + tree.loose.length > 0 ? (
