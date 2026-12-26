@@ -392,6 +392,33 @@ let primary: Goals | null = null;
 /** MCP handlers and routes reach the running service here, as they do the node graph's store. */
 export const getPrimaryGoals = (): Goals | null => primary;
 
+export const SCHEDULE_CHECKS_KEY = "schedule-checks";
+export interface ScheduleCheckRecord {
+  readonly at: string;
+  readonly note: string;
+}
+
+export function readScheduleChecks(store: GoalStore): Record<string, ScheduleCheckRecord> {
+  try {
+    const parsed = JSON.parse(store.getMeta(SCHEDULE_CHECKS_KEY) ?? "{}") as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, ScheduleCheckRecord>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function recordScheduleCheck(
+  store: GoalStore | null | undefined,
+  taskId: string,
+  record: ScheduleCheckRecord,
+): void {
+  if (!store) return;
+  const current = readScheduleChecks(store);
+  store.setMeta(SCHEDULE_CHECKS_KEY, JSON.stringify({ ...current, [taskId]: record }));
+}
+
 const text = Schema.optional(Schema.String);
 const texts = Schema.optional(Schema.Array(Schema.String));
 

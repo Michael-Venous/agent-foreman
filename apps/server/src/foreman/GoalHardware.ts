@@ -178,8 +178,8 @@ export function hardwareLine(task: GoalTask): string | null {
  */
 export const IDLE_MS = 30 * 60_000;
 const LOW = 0.08;
-/** The owner keeps 200 GB free on the main PC, about 15% of its disk. */
-const LOW_DISK: Record<string, number> = { main: 0.15 };
+/** The owner keeps 200 GB free on the main PC, so the 12% backstop (~173 GB) wakes the manager only if the disk cleanup sweep didn't act first. */
+const LOW_DISK: Record<string, number> = { main: 0.12 };
 const COMPUTERS: Record<string, string> = {
   main: "main PC",
   render: "render PC",

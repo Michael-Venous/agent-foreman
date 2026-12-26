@@ -11,6 +11,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 
+import { readScheduleChecks } from "../foreman/GoalService.ts";
+import { GoalStore } from "../foreman/GoalStore.ts";
 import { LIMITS } from "../foreman/Limits.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -23,9 +25,16 @@ import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const decodeInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 let hub: string;
+let goalStore: GoalStore;
+
+vi.mock("../foreman/GoalService.ts", async (original) => ({
+  ...(await original()),
+  getPrimaryGoals: () => (goalStore ? { store: goalStore } : null),
+}));
 
 beforeEach(() => {
   hub = mkdtempSync(join(tmpdir(), "hub-"));
+  goalStore = new GoalStore(join(hub, "goals.sqlite"));
   for (const { file, heading, text } of LIMITS) {
     mkdirSync(dirname(join(hub, file)), { recursive: true });
     writeFileSync(join(hub, file), `${heading}\n\n${text}\n`);
@@ -33,6 +42,7 @@ beforeEach(() => {
   vi.stubEnv("FOREMAN_HUB", hub);
 });
 afterEach(() => {
+  goalStore?.close();
   vi.unstubAllEnvs();
   rmSync(hub, { recursive: true, force: true });
 });
@@ -107,12 +117,26 @@ it.live("starts a due task only when its own check finds something", () =>
       });
 
       writeFileSync(answer, "75");
-      expect(yield* due).toMatchObject({ runCount: 0, lastRunStatus: "never" });
+      expect(yield* due).toMatchObject({ runCount: 0, lastRunStatus: "never", lastRunAt: null });
       expect(prompts).toEqual([]);
+      const skipped = readScheduleChecks(goalStore)["scheduled-task:loop"];
+      expect(skipped).toMatchObject({ note: "looked" });
+      expect(Date.parse(skipped!.at)).toBeGreaterThan(0);
 
       writeFileSync(answer, "0");
       expect(yield* due).toMatchObject({ runCount: 1 });
       expect(prompts).toEqual(["Review it.\n\nThe start check found:\nlooked"]);
+
+      // A later skipped check records its own timestamp without overwriting the previous run stats.
+      const beforeSkip = (yield* service.list()).tasks[0]!;
+      writeFileSync(answer, "75");
+      expect(yield* due).toMatchObject({
+        runCount: beforeSkip.runCount,
+        lastRunStatus: beforeSkip.lastRunStatus,
+        lastRunAt: beforeSkip.lastRunAt,
+      });
+      const skippedAgain = readScheduleChecks(goalStore)["scheduled-task:loop"];
+      expect(Date.parse(skippedAgain!.at)).toBeGreaterThanOrEqual(Date.parse(skipped!.at));
 
       // Started by hand, it runs although nothing is new.
       writeFileSync(answer, "75");

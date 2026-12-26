@@ -2003,10 +2003,13 @@ describe("hardware", () => {
     };
     await read(0.05, 0.5);
     expect(wakes()).toEqual([]);
-    await read(0.05, 0.14);
-    await read(0.05, 0.14);
+    // 14% is above main PC's 12% backstop, so disk cleanup handles it without waking the manager.
+    await read(0.5, 0.14);
+    expect(wakes()).toEqual([]);
+    await read(0.05, 0.11);
+    await read(0.05, 0.11);
     expect(wakes()).toEqual([
-      expect.stringContaining("main PC is low on disk: 14% free"),
+      expect.stringContaining("main PC is low on disk: 11% free"),
       expect.stringContaining("main PC is low on memory"),
     ]);
     await read(0.5, 0.09);

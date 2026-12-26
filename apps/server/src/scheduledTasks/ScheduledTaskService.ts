@@ -50,6 +50,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { getPrimaryGoals, recordScheduleCheck } from "../foreman/GoalService.ts";
 import { runStartCheck, startCheckOf } from "../foreman/StartCheck.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -1198,7 +1199,12 @@ export const layer = Layer.effect(
         if (checked?.start === false) {
           if (trigger === "manual")
             return yield* taskError(`Not started: ${checked.reason}`, { taskId: task.id });
-          yield* rescheduleMissedRun(active, yield* localNow, checked.reason);
+          const checkedAt = yield* localNow;
+          recordScheduleCheck(getPrimaryGoals()?.store, active.id, {
+            at: DateTime.formatIso(checkedAt),
+            note: checked.reason || "nothing to do",
+          });
+          yield* rescheduleMissedRun(active, checkedAt, checked.reason);
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.

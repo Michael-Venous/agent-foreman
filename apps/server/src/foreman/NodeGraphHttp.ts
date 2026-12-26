@@ -25,7 +25,13 @@ import {
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
-import { getPrimaryGoals, goalAction, GoalActionInput, type Goals } from "./GoalService.ts";
+import {
+  getPrimaryGoals,
+  goalAction,
+  GoalActionInput,
+  readScheduleChecks,
+  type Goals,
+} from "./GoalService.ts";
 import { latestProofs } from "./GoalProof.ts";
 import { standing } from "./GoalRounds.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
@@ -39,6 +45,8 @@ import {
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, previewCleanup } from "./SessionCleanup.ts";
 import {
   archiveOffGraphThreads,
+  AUTO_PRUNE_OFF_GRAPH_DAYS_KEY,
+  AUTO_PRUNE_OFF_GRAPH_LAST_KEY,
   DEFAULT_OFF_GRAPH_INACTIVE_DAYS,
   listArchivedThreadIds,
   previewArchiveOffGraph,
@@ -118,22 +126,45 @@ const runningGoals = Effect.suspend(() => {
     ? Effect.succeed(goals)
     : Effect.fail(new BriefReadError({ message: "The goal board is not running." }));
 });
-const goalBoard = (goals: Goals) => ({
-  goals: goals.store.listGoals({ finished: 30 }).map((goal) => ({
-    ...goal,
-    proofs: latestProofs(goal),
-    tasks: goal.tasks.map(({ progress, ...task }) => ({
-      ...task,
-      standing: standing({ judge: task.judge, progress }),
+const goalBoard = (goals: Goals, graph: T3NodeGraphStore) => {
+  const rawOffGraphDays = graph.getMeta(AUTO_PRUNE_OFF_GRAPH_DAYS_KEY);
+  const offGraphEnabled = rawOffGraphDays !== "0";
+  const parsedOffGraphDays = rawOffGraphDays
+    ? Number(rawOffGraphDays)
+    : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+  const offGraphMinInactiveDays =
+    Number.isFinite(parsedOffGraphDays) && parsedOffGraphDays >= 1
+      ? Math.floor(parsedOffGraphDays)
+      : DEFAULT_OFF_GRAPH_INACTIVE_DAYS;
+  let offGraphLast: unknown = null;
+  try {
+    offGraphLast = JSON.parse(graph.getMeta(AUTO_PRUNE_OFF_GRAPH_LAST_KEY) ?? "null") as unknown;
+  } catch {
+    offGraphLast = null;
+  }
+  return {
+    goals: goals.store.listGoals({ finished: 30 }).map((goal) => ({
+      ...goal,
+      proofs: latestProofs(goal),
+      tasks: goal.tasks.map(({ progress, ...task }) => ({
+        ...task,
+        standing: standing({ judge: task.judge, progress }),
+      })),
     })),
-  })),
-  managerId: goals.store.getMeta("manager"),
-  cleanup: {
-    approved: goals.store.getMeta(CLEANUP_APPROVED_KEY) !== null,
-    running: goals.cleaning(),
-    last: JSON.parse(goals.store.getMeta(CLEANUP_LAST_KEY) ?? "null") as unknown,
-  },
-});
+    managerId: goals.store.getMeta("manager"),
+    cleanup: {
+      approved: goals.store.getMeta(CLEANUP_APPROVED_KEY) !== null,
+      running: goals.cleaning(),
+      last: JSON.parse(goals.store.getMeta(CLEANUP_LAST_KEY) ?? "null") as unknown,
+      offGraph: {
+        enabled: offGraphEnabled,
+        minInactiveDays: offGraphMinInactiveDays,
+        last: offGraphLast,
+      },
+    },
+    scheduleChecks: readScheduleChecks(goals.store),
+  };
+};
 const requireOwner = Effect.fn("foreman.goals.owner")(function* () {
   const session = yield* requireAuthenticatedSession();
   if (!session.scopes.includes(AuthOrchestrationOperateScope))
@@ -148,7 +179,9 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
       const session = yield* requireAuthenticatedSession();
       if (!session.scopes.includes(AuthOrchestrationReadScope))
         return jsonOk({ error: "Read access required" }, 403);
-      return jsonOk(goalBoard(yield* runningGoals));
+      const config = yield* ServerConfig;
+      const graph = getNodeGraphStoreForStateDir(config.stateDir);
+      return jsonOk(goalBoard(yield* runningGoals, graph));
     }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(
@@ -157,9 +190,11 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
     Effect.gen(function* () {
       yield* requireOwner();
       const goals = yield* runningGoals;
+      const config = yield* ServerConfig;
+      const graph = getNodeGraphStoreForStateDir(config.stateDir);
       const input = yield* Schema.decodeUnknownEffect(GoalActionInput)(yield* readJsonBody());
       yield* goalAction(goals, input, { kind: "owner" });
-      return jsonOk(goalBoard(goals));
+      return jsonOk(goalBoard(goals, graph));
     }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(
@@ -183,11 +218,13 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
     Effect.gen(function* () {
       yield* requireOwner();
       const goals = yield* runningGoals;
+      const config = yield* ServerConfig;
+      const graph = getNodeGraphStoreForStateDir(config.stateDir);
       const body = yield* readJsonBody();
       if (!Array.isArray(body.ids)) return jsonOk({ error: "Expected the reviewed list." }, 400);
       const ids = body.ids.filter((id): id is string => typeof id === "string");
       yield* goals.startCleanup(ids);
-      return jsonOk(goalBoard(goals));
+      return jsonOk(goalBoard(goals, graph));
     }).pipe(Effect.catch(handleError)),
   ),
   HttpRouter.add(
