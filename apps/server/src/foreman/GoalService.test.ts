@@ -171,6 +171,27 @@ describe("usage limits", () => {
 });
 
 describe("goal actions", () => {
+  it("limits withdrawal to the actual goal manager and never grants an exception", async () => {
+    const goalId = only().id;
+    const taskId = store.createTask(goalId, { title: "Preview", threadId: "s" }).id;
+    const itemId = store.addItem({
+      goalId,
+      taskId,
+      kind: "question",
+      text: "Accept 720p?",
+      parts: ["Resolution"],
+    }).id;
+    const input = { action: "withdraw", itemId, text: "Retired preview" } as const;
+    await expect(act(input, worker)).rejects.toThrow(/manager/);
+    const other = store.createGoal({ title: "Other goal", result: "Other" });
+    await expect(act({ ...input, goalId: other.id }, manager)).rejects.toThrow(/different goal/);
+    await expect(act({ ...input, text: " " }, manager)).rejects.toThrow(/replaces/);
+    expect(store.getItem(itemId)?.status).toBe("open");
+    await act(input, manager);
+    expect(store.getItem(itemId)?.answer).toContain("No exception granted");
+    expect(verdicts()).toEqual([]);
+  });
+
   it("says when the answer to a review doesn't reach the session", async () => {
     const goalId = only().id;
     const work = store.createTask(goalId, { title: "Publish it", threadId: "s" });

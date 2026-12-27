@@ -508,6 +508,7 @@ export const GoalActionInput = Schema.Struct({
     "accept",
     "answer",
     "dismiss",
+    "withdraw",
     "remove",
     "hold",
     "release",
@@ -631,12 +632,20 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
 ) {
   const { store, engine, kick } = goals;
   const owner = actor.kind === "owner";
-  if (!owner && store.getMeta("manager") === null) store.setMeta("manager", actor.threadId);
+  if (!owner && input.action === "save_goal" && store.getMeta("manager") === null)
+    store.setMeta("manager", actor.threadId);
   const goal = input.goalId ? store.getGoal(input.goalId) : null;
   const task = input.taskId ? store.getTask(input.taskId) : null;
   if (input.goalId && !goal) return yield* refuse(`No goal ${input.goalId}.`);
   if (input.taskId && !task) return yield* refuse(`No task ${input.taskId}.`);
-  const target: Goal | null = goal ?? (task && store.getGoal(task.goalId));
+  const proposal = input.action === "withdraw" && input.itemId ? store.getItem(input.itemId) : null;
+  const target =
+    goal ?? (task && store.getGoal(task.goalId)) ?? (proposal && store.getGoal(proposal.goalId));
+  if (
+    target &&
+    ((task && task.goalId !== target.id) || (proposal && proposal.goalId !== target.id))
+  )
+    return yield* refuse("That item or task belongs to a different goal.");
   const manages =
     owner ||
     actor.threadId === store.getMeta("manager") ||
@@ -1054,6 +1063,13 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         finishedAt: null,
         seen: true,
       });
+      break;
+    }
+    case "withdraw": {
+      const from = proposal?.taskId && store.getTask(proposal.taskId);
+      if (!proposal || !from || (task && task.id !== from.id))
+        return yield* refuse("Name the proposal by itemId.");
+      note = yield* goals.together(engine.withdraw(from, proposal.id, input.text ?? ""));
       break;
     }
     case "answer": {

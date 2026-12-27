@@ -561,7 +561,7 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `agreed` with goalId reads the kept versions of what the owner agreed. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. A `doneWhen` line keeps its proof when it starts with its id: `r-1a2b3c: new words`. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They, `brief` and `judge` can change while it runs; its session is told. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `pause` stops a goal's sessions, or one task with taskId, until `resume`; the owner can still chat with them. Quote the owner exactly when you pass on their words, here or to a session: code marks them and lifts what they settle. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` (the goal is done, whatever still runs) need the owner's words quoted in text; accepting a goal's last work finishes it too. `redo` sends work back with text. Changing an approved goal's result, boundaries or doneWhen lines, or answering a question about agreed parts, takes the owner's exact words quoted in text; code looks them up. `answer` closes an itemId; for a question or a plan review, its session gets your text; for a look, only pass on what the owner said; for a loose end, give the taskId that has it or the reason to drop it in text.",
+    "The owner's goal board. `board` reads it; with goalId, one goal in full with its briefs. `agreed` with goalId reads the kept versions of what the owner agreed. `save_goal` creates (title, result) or edits a goal by goalId; new ones stay drafts until the owner approves. A `doneWhen` line keeps its proof when it starts with its id: `r-1a2b3c: new words`. `save_task` plans work on a goal: sessionId for an existing session, or omitted for a new temporary one (`under` = the node it helps). `after` lists task or goal ids to wait for; on a goal, goal ids. `itemId` on `save_task` names the question this work settles, so the session that asked continues when it is done, or the loose end it takes on. `ownerGate` holds later tasks until the owner approves this one. Say what hardware each task needs with `devices`, `allDevices` and `heavy`; a device belongs to one task at a time. They, `brief` and `judge` can change while it runs; its session is told. `hold` keeps a waiting task back with the reason in text, `release` lets it start. `pause` stops a goal's sessions, or one task with taskId, until `resume`; the owner can still chat with them. Quote the owner exactly when you pass on their words, here or to a session: code marks them and lifts what they settle. `batch` saves several `changes` in order, each with its own action; `#1` stands for the id the first one made. Code starts tasks and wakes you, so never poll. `approve`, `accept` (a gated task) and `finish` (the goal is done, whatever still runs) need the owner's words quoted in text; accepting a goal's last work finishes it too. `redo` sends work back with text. Changing an approved goal's result, boundaries or doneWhen lines, or answering a question about agreed parts, takes the owner's exact words quoted in text; code looks them up. `withdraw` retires one obsolete agreed-part proposal by itemId, explaining its replacement in text. It grants no exception. `answer` closes an itemId; for a question or a plan review, its session gets your text; for a look, only pass on what the owner said; for a loose end, give the taskId that has it or the reason to drop it in text.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
@@ -575,6 +575,7 @@ const GoalsTool = Tool.make("goals", {
       "finish",
       "redo",
       "answer",
+      "withdraw",
       "remove",
       "hold",
       "release",
@@ -595,7 +596,7 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
+    "Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `withdraw`: retire your superseded proposal by its id in about and explain what replaces it in text. This grants no exception. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
   parameters: Schema.Struct({
     state: Schema.Literals([
       "done",
@@ -603,6 +604,7 @@ const GoalReportTool = Tool.make("goal_report", {
       "plan",
       "question",
       "answered",
+      "withdraw",
       "look",
       "idea",
       "changed",

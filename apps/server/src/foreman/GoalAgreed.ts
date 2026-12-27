@@ -323,6 +323,16 @@ export function answerTo(
   }
   const found = parts.flatMap((part) => {
     const decision = decisionOn(said, text, part, item.createdAt);
+    // "Made with Terraris" reduces to the project name alone. Merely naming the
+    // project in a new direction is not a decision on this proposed exception.
+    if (
+      decision &&
+      numbersIn(part).size === 0 &&
+      wordsIn(part).size === 1 &&
+      plain(part).includes(" ") &&
+      !plain(decision).includes(plain(part))
+    )
+      return [];
     // "Send me film 18 when it is ready" names it and decides nothing.
     return decision && answers(aboutPart(part, decision)) !== null
       ? [{ part, words: decision }]

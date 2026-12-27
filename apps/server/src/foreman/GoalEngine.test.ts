@@ -2736,7 +2736,7 @@ describe("looks", () => {
     expect(store.getItem(batchB.id)?.status).toBe("closed");
   });
 
-  it("auto-clears stale look and agreed-part To check items once the owner addresses the session in chat and it runs", async () => {
+  it("keeps unrelated checks and permission gates when the owner steers a running session", async () => {
     const g = goal();
     const film = task(g, "film", { threadId: "a" });
     await tick();
@@ -2756,40 +2756,41 @@ describe("looks", () => {
       createdAt: now,
     });
 
-    // If the owner only asked a pure question in chat, the question hold stays open while the look clears on run.
-    now += MINUTE;
-    says("what sample count did you use?");
-    sessions.set("a", {
-      ...idle,
-      idle: false,
-      working: true,
-      busy: "Working",
-      lastOwnerMessageAt: now,
-      latestRunRequestedAt: now,
+    const permission = store.addItem({
+      goalId: g.id,
+      taskId: film.id,
+      kind: "question",
+      text: "May I rent a box?",
+      createdAt: now,
     });
-    await tick();
+    const steer = async (text: string) => {
+      says(text);
+      sessions.set("a", {
+        ...idle,
+        idle: false,
+        working: true,
+        busy: "Working",
+        lastOwnerMessageAt: now,
+        latestRunRequestedAt: now,
+      });
+      await tick();
+    };
+    await steer("what sample count did you use?");
+    await steer("remove the credits from the intro");
+    expect(store.getItem(lookItem.id)?.status).toBe("open");
+    expect(store.getItem(holdItem.id)?.status).toBe("open");
+    expect(store.getItem(permission.id)?.status).toBe("open");
+    await steer("make the early lighting pass darker");
     expect(store.getItem(lookItem.id)).toMatchObject({
       status: "closed",
-      answer: "Addressed in chat",
+      answer: expect.stringContaining("early lighting pass"),
     });
+    await steer("keep smoke motion blur and render 4K");
+    // The worker can still quote the feedback. A scheduler tick must not discard it.
     expect(store.getItem(holdItem.id)?.status).toBe("open");
-
-    // Once the owner gives direct feedback in chat and the session runs on it, the stale hold clears too.
-    now += MINUTE;
-    says("keep smoke motion blur and render 4K");
-    sessions.set("a", {
-      ...idle,
-      idle: false,
-      working: true,
-      busy: "Working",
-      lastOwnerMessageAt: now,
-      latestRunRequestedAt: now,
-    });
-    await tick();
-    expect(store.getItem(holdItem.id)).toMatchObject({
-      status: "closed",
-      answer: "Addressed in chat",
-    });
+    applyReport(store, "a", { state: "answered", about: holdItem.id, text: said.at(-1)!.text });
+    expect(store.getItem(holdItem.id)?.answer).toContain("keep smoke motion blur");
+    expect(store.getItem(permission.id)?.status).toBe("open");
   });
 
   it("holds the session and the next task until the owner answers", async () => {

@@ -26,7 +26,6 @@ import {
   type Plan,
 } from "./GoalHardware.ts";
 import {
-  ASKS,
   agree,
   agreedText,
   allowed,
@@ -42,7 +41,6 @@ import {
   partsText,
   quotedFrom,
   saysWhat,
-  sentences,
   shared,
   splitParts,
   wordsIn,
@@ -469,6 +467,7 @@ export interface GoalReport {
         | "plan"
         | "question"
         | "answered"
+        | "withdraw"
         | "look"
         | "idea"
         | "changed"
@@ -708,6 +707,28 @@ function replaceLooks(
   }
 }
 
+/** Withdrawal retires a proposal. It is never an answer or a new agreed version. */
+function proposal(store: GoalStore, task: GoalTask, id: string | undefined, reason: string) {
+  const item = store.getItem(id?.trim() ?? "");
+  if (
+    !item ||
+    item.taskId !== task.id ||
+    item.goalId !== task.goalId ||
+    item.kind !== "question" ||
+    item.parts === null ||
+    item.forManager ||
+    asksToGoOn(item)
+  )
+    throw new Error("Name the exact agreed-part proposal from this task.");
+  if (!reason.trim()) throw new Error("Explain what replaces this proposal in text.");
+  if (item.status === "closed" && !item.answer?.startsWith(`Withdrawn ${item.id} by `))
+    throw new Error("This question was already settled.");
+  return item;
+}
+
+const withdrawal = (item: GoalItem, by: "manager" | "session", reason: string) =>
+  `Withdrawn ${item.id} by ${by}. No exception granted. Keep all agreed requirements. ${reason.trim()}`;
+
 /** Stops these parts until the owner decides. A newer question on the same parts replaces it. */
 function hold(
   store: GoalStore,
@@ -717,8 +738,11 @@ function hold(
   files: readonly string[] = [],
 ): string {
   for (const old of openHolds(store, task.goalId, task.id))
-    if (JSON.stringify(old.parts) === JSON.stringify(parts))
+    if (JSON.stringify(old.parts) === JSON.stringify(parts)) {
+      if (old.text === text && JSON.stringify(old.files) === JSON.stringify(files))
+        return `Already asked as ${old.id}. Keep the files and wait for the owner's decision on these parts.`;
       store.closeItem(old.id, "Replaced by a newer one");
+    }
   const { id } = store.addItem({
     ...{ goalId: task.goalId, taskId: task.id, kind: "question", text, files, parts },
   });
@@ -795,7 +819,7 @@ export function applyReport(
   const reply = record(store, threadId, task, goal, report, now, said);
   if (["done", "pass", "fail"].includes(report.state)) return reply;
   if (goal.status !== "paused" && task.pause === null) {
-    if (["question", "answered", "changed"].includes(report.state)) return reply;
+    if (["question", "answered", "withdraw", "changed"].includes(report.state)) return reply;
     const edited = editedFiles(store, goal.id);
     return [
       reply,
@@ -825,7 +849,7 @@ function record(
   const { judge, progress } = task;
   const checking = task.kind === "check";
   if (checking !== ["failing", "pass", "fail"].includes(report.state))
-    if (!["question", "answered", "waiting"].includes(report.state))
+    if (!["question", "answered", "withdraw", "waiting"].includes(report.state))
       throw new Error(
         checking ? 'Report "failing", "pass" or "fail".' : `"${report.state}" is for checkers.`,
       );
@@ -957,6 +981,14 @@ function record(
         wakeManager(store, goal, `“${task.title}” (${task.id}) asks ${id}: ${report.text}`, [id]);
       return `Asked as ${id}. The answer arrives as a message. If the owner answers in this chat instead, use goal_report "answered" with their exact words in quotes. Do what doesn't depend on it, then end your turn.`;
     }
+    case "withdraw": {
+      const item = proposal(store, task, report.about, report.text);
+      if (item.status === "closed") return "Already withdrawn.";
+      const note = withdrawal(item, "session", report.text);
+      store.closeItem(item.id, note);
+      wakeManager(store, goal, note);
+      return note;
+    }
     case "answered": {
       const open = store.questionsOfThread(threadId);
       const about = report.about?.trim();
@@ -1018,6 +1050,10 @@ function record(
       const since = task.startedAt ?? 0;
       const parts = splitParts(report.about ? [report.about] : []);
       const found = quotedFrom(said, report.text, since);
+      if (parts.length && !found.length && /["“][^"”]+["”]/.test(report.text))
+        throw new Error(
+          "Nothing was saved and no hold was opened. Quote the owner's exact change, or use update_brief for progress. Ask with question and parts before departing from the agreement.",
+        );
       if (parts.length === 0 && found.length > 0)
         throw new Error(
           "Nothing was saved. Name in about the one part the owner changed, the way they called it.",
@@ -1037,6 +1073,13 @@ function record(
       }
       const words = [...new Set(decided.map((d) => d.words))].join(" ");
       if (decided.length > 0) {
+        const latest = store.listAgreed(goal.id).at(-1);
+        if (
+          !open.length &&
+          latest?.words === words &&
+          (!latest.parts || parts.every((part) => latest.parts!.includes(part)))
+        )
+          return "Already recorded. The agreement is unchanged.";
         agree(store, { goalId: goal.id, words, parts: decided.map((d) => d.part) });
         wakeManager(
           store,
@@ -1430,57 +1473,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       );
   });
 
-  /**
-   * Auto-closes stale owner `To check` items (looks and questions, including agreed-part holds)
-   * once the owner sends a direct chat message in that task's thread after the item was created
-   * and the session runs on it.
-   */
-  const clearAddressedInChat = (goal: Goal, task: GoalTask, session: SessionState) => {
-    if (!task.threadId || goal.status !== "active" || atRest(store, task)) return;
-    const spokeAt = session.lastOwnerMessageAt;
-    if (spokeAt === null) return;
-    const startedByOwnerMessage =
-      session.latestRunRequestedAt !== null &&
-      session.latestRunRequestedAt >= spokeAt - 5_000 &&
-      session.latestRunRequestedAt <= spokeAt + 30_000 &&
-      (!session.idle || (session.latestRunCompletedAt ?? 0) >= spokeAt);
-    const steeredMidTurn =
-      !session.idle &&
-      session.latestRunRequestedAt !== null &&
-      spokeAt >= session.latestRunRequestedAt;
-    if (!startedByOwnerMessage && !steeredMidTurn) return;
-    const hasPendingPermissionStep = task.words.some((w) => w.kind === "before");
-    const stale = store
-      .listItems(goal.id)
-      .filter(
-        (i) =>
-          i.taskId === task.id &&
-          i.status === "open" &&
-          !i.forManager &&
-          (i.kind === "look" ||
-            (i.kind === "question" &&
-              !asksToGoOn(i) &&
-              (i.parts !== null || !hasPendingPermissionStep))) &&
-          i.createdAt < spokeAt,
-      );
-    if (stale.length === 0) return;
-    const recentSaid = runtime.said([task.threadId], Math.min(...stale.map((i) => i.createdAt)));
-    for (const item of stale) {
-      const afterItem = recentSaid.filter((m) => Date.parse(m.at) > item.createdAt);
-      if (
-        item.kind === "question" &&
-        afterItem.length > 0 &&
-        afterItem.every((m) => sentences(m.text).every((line) => ASKS.test(line)))
-      )
-        continue;
-      store.closeItem(item.id, "Addressed in chat");
-    }
-  };
-
   const follow = Effect.fnUntraced(function* (goal: Goal, task: GoalTask) {
     const session = yield* runtime.session(task.threadId!);
     if (!session.exists) return block(task, goal, "its session was deleted or archived");
-    clearAddressedInChat(goal, task, session);
     // It was told to leave no job running, so what is left only waits for something outside.
     if (!session.idle && !(task.status === "preparing" && session.background)) {
       if (session.working) inWork.add(task.id);
@@ -1847,7 +1842,29 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     };
   });
 
-  /** Sends an answer to the session that asked. */
+  /** A withdrawal leaves the agreement and the evidence untouched. */
+  const withdraw = Effect.fnUntraced(function* (task: GoalTask, itemId: string, reason: string) {
+    const item = yield* Effect.try({
+      try: () => proposal(store, task, itemId, reason),
+      catch: (error) => error as Error,
+    });
+    if (item.status === "closed") return "Already withdrawn.";
+    const note = withdrawal(item, "manager", reason);
+    if (task.threadId && !FINISHED.has(task.status)) {
+      if (atRest(store, task) || task.status === "waiting" || task.status === "stuck") {
+        store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), note]));
+      } else
+        yield* runtime.send({
+          threadId: task.threadId,
+          key: `goal-withdraw:${item.id}`,
+          text: `[Goals] ${note}`,
+          mode: "auto",
+        });
+    }
+    store.closeItem(item.id, note);
+    return note;
+  });
+
   const answer = Effect.fnUntraced(function* (
     itemId: string,
     reply: string,
@@ -3294,7 +3311,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   };
 
   /** "Approved" in the chat of the session that made it, when it can only mean one thing. */
-  const acceptInChat = Effect.fnUntraced(function* (threadId: string, text: string) {
+  const acceptInChat = Effect.fnUntraced(function* (threadId: string, text: string, at: number) {
     const own = store.tasksOfThread(threadId);
     const gates = own.filter((t) => t.status === "gate");
     if (gates.length > 0) {
@@ -3329,14 +3346,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           .listItems(t.goalId)
           .filter((i) => i.taskId === t.id && i.kind === "look" && i.status === "open"),
       );
-    if (looks.length === 1 && approves(text, looks[0]!.text)) {
+    if (looks.length === 1 && looks[0]!.createdAt < at && approves(text, looks[0]!.text)) {
       const [look] = looks;
       store.closeItem(look!.id, text);
       store.addVerdict({
         ...{ kind: "look", subject: `${look!.taskId}:${look!.about ?? ""}` },
         ...{ accepted: true, by: "owner", text },
       });
+      return;
     }
+    // Targeted feedback can retire a preview. Permission gates and agreed parts need
+    // their own explicit answer, even when the owner steers a turn in this chat.
+    const addressed = looks.filter(
+      (i) => i.createdAt < at && i.holdUntil === null && sameThing(i.about ?? i.text, text) >= 2,
+    );
+    if (addressed.length === 1) store.closeItem(addressed[0]!.id, text);
   });
 
   /** Pauses that may still wait in their chat's queue. */
@@ -3420,7 +3444,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         if (!said.includes(words) && kept && saysMore(words)) said.push(words);
       }
     }
-    if (chat !== null && !settled) yield* acceptInChat(threadId, text);
+    if (chat !== null && !settled) yield* acceptInChat(threadId, text, at);
     const task = taskInChat(threadId);
     if (chat !== null && ordered && task?.pause && task.pause.at < at && !task.pause.asked)
       store.updateTask(task.id, { pause: { ...task.pause, asked: "due" } });
@@ -3577,24 +3601,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           yield* watch(view, task.id);
         } else if (task.status === "waiting" && task.threadId !== null) {
           const open = openQuestions(store, task);
-          if (open.length > 0) {
-            const session = yield* runtime.session(task.threadId);
-            clearAddressedInChat(view, task, session);
-            const remaining = openQuestions(store, task);
-            if (remaining.length > 0) yield* askOnce(view, task, remaining, session);
-          }
-        } else if (
-          (task.status === "done" || task.status === "gate") &&
-          task.threadId !== null &&
-          view.items.some(
-            (i) =>
-              i.taskId === task.id &&
-              i.status === "open" &&
-              !i.forManager &&
-              (i.kind === "look" || (i.kind === "question" && !asksToGoOn(i))),
-          )
-        ) {
-          clearAddressedInChat(view, task, yield* runtime.session(task.threadId));
+          if (open.length > 0)
+            yield* askOnce(view, task, open, yield* runtime.session(task.threadId));
         }
     }
     const views = store.listGoals({ finished: 0 }).filter((v) => v.status === "active");
@@ -3606,6 +3614,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   return {
     tick,
+    withdraw,
     answer,
     finish,
     pause,

@@ -4,7 +4,14 @@ import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { heldReminder, names, partsAnswered, quotedFrom, splitParts } from "./GoalAgreed.ts";
+import {
+  allowed,
+  heldReminder,
+  names,
+  partsAnswered,
+  quotedFrom,
+  splitParts,
+} from "./GoalAgreed.ts";
 import {
   applyReport,
   makeGoalEngine,
@@ -604,5 +611,148 @@ describe("mid-turn owner steering and single-part chat replies (CCGT incident)",
         deviations: [{ part: "Rear wing", text: "replaced it" }],
       }),
     ).toContain("Not done yet");
+  });
+});
+
+describe("Terraris revamp, i-21c279f9 and i-532f8afa", () => {
+  const parts = [
+    "Photorealism score",
+    "Made with Terraris",
+    "Terraris package",
+    "Motion previews",
+    "Small changes to the accepted looks",
+  ];
+  const proposal = () =>
+    store.addItem({
+      goalId,
+      taskId: films().id,
+      kind: "question",
+      parts,
+      text: "Eight-shot preview below 8.5 with changes to the package",
+      files: ["eight-shot.mp4"],
+      createdAt: now,
+    });
+  const text = "The 17-cut revamp replaces the eight-shot preview. All quality checks remain.";
+  it("withdraws only the retired cut through the manager, once, without agreeing to exceptions", async () => {
+    const old = proposal();
+    const other = store.addItem({
+      goalId,
+      taskId: films().id,
+      kind: "question",
+      parts: ["Preview approval"],
+      text: "Approve before rendering?",
+    });
+    says("i believe i already weighed in on this. terraris should be working on the revamp.");
+    await expect(
+      act({ action: "answer", itemId: old.id, text: said.at(-1)!.text }),
+    ).rejects.toThrow(/Only the owner/);
+    const before = store.listAgreed(goalId);
+    const withdraw = () => act({ action: "withdraw", itemId: old.id, text });
+    await withdraw();
+    await withdraw();
+    expect(store.getItem(old.id)).toEqual({
+      ...old,
+      status: "closed",
+      answer: expect.stringContaining(text),
+    });
+    expect(store.listAgreed(goalId)).toEqual(before);
+    expect(open()).toEqual([other]);
+    expect(sent.filter((s) => s.text.includes(text))).toHaveLength(1);
+  });
+
+  it("withdraws the duplicate in the asking session after a version update, preserving proof across restart", async () => {
+    const old = proposal();
+    const taskId = films().id;
+    const duplicate = store.addItem({
+      goalId,
+      taskId,
+      kind: "question",
+      parts: ["Creative direction of the 17-cut revamp"],
+      text: "The owner asked for a revamp.",
+    });
+    store.addProof({
+      goalId,
+      taskId,
+      criterionId: null,
+      text: "Preview test",
+      proof: "preview.log",
+      at: now,
+      wording: "Preview",
+    });
+    const proof = store.listProofs(goalId);
+    const prior = version();
+    await act(
+      { action: "save_goal", goalId, result: "17-cut revamp with the same quality checks" },
+      "owner",
+    );
+    expect(version()).toBeGreaterThan(prior);
+    const before = store.listAgreed(goalId);
+    const withdraw = (about: string) => report({ state: "withdraw", about, text });
+    withdraw(duplicate.id);
+    expect(open()).toEqual([old]);
+    withdraw(old.id);
+    store.close();
+    store = new GoalStore(join(dir, "goals.sqlite"));
+    expect(withdraw(old.id)).toContain("Already withdrawn");
+    expect(store.listWakes().filter((w) => w.text.includes(old.id))).toHaveLength(1);
+    expect(store.listAgreed(goalId)).toEqual(before);
+    expect(store.listProofs(goalId)).toEqual(proof);
+    for (const part of parts) expect(allowed(store, goalId, part)).toBeNull();
+    expect(() => report({ state: "done", text: "ok", version: prior, deviations: [] })).toThrow(
+      /version/,
+    );
+    const retry = () =>
+      report({
+        state: "done",
+        text: "ok",
+        version: version(),
+        deviations: [{ part: parts[0]!, text: "7.05" }],
+      });
+    expect(retry()).toContain("Not done yet");
+    const reopened = open()[0]!;
+    expect(retry()).toContain(reopened.id);
+    expect(open()).toEqual([reopened]);
+  });
+
+  it("keeps unrelated tasks, direct answers and non-proposals out of withdrawal", async () => {
+    const old = proposal();
+    const other = store.createTask(goalId, { title: "Another cut" });
+    const hold = store.addItem({
+      goalId,
+      taskId: other.id,
+      kind: "question",
+      parts: ["Audio"],
+      text: "Different music?",
+    });
+    const gate = store.addItem({
+      goalId,
+      taskId: films().id,
+      kind: "question",
+      text: "Rent a machine?",
+    });
+    for (const about of [hold.id, gate.id, ""])
+      expect(() => report({ state: "withdraw", about, text })).toThrow();
+    await expect(act({ action: "withdraw", itemId: gate.id, text })).rejects.toThrow();
+    await act(
+      { action: "answer", itemId: old.id, text: "Keep as agreed", allParts: true },
+      "owner",
+    );
+    await expect(act({ action: "withdraw", itemId: old.id, text })).rejects.toThrow(
+      /already settled/,
+    );
+    expect(store.getItem(old.id)?.answer).toBe("Keep as agreed");
+    expect(open()).toEqual([hold, gate]);
+  });
+
+  it("does not turn a missing manager quote into another owner question", () => {
+    const old = proposal();
+    expect(() =>
+      report({
+        state: "changed",
+        about: "Creative direction of the 17-cut revamp",
+        text: "The owner said “i want gpt 6.3 astra to do its own pass of the revamp and to use its full judgement”.",
+      }),
+    ).toThrow(/no hold/i);
+    expect(open()).toEqual([old]);
   });
 });
