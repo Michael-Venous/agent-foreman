@@ -468,6 +468,51 @@ describe("goal engine", () => {
     expect(placed.find(([id]) => id.startsWith("new-"))?.[1].near?.[0]).toBe("a");
   });
 
+  it("routes a task timer to the manager once without authorizing a change", async () => {
+    const g = goal();
+    const a = task(g, "Mac samples", { threadId: "a", judge: { measure: "times", hours: 3 } });
+    await tick();
+    const timer =
+      a.id + " • three-hour limit for completing five alternating pairs per flagged file";
+    const report = {
+      state: "question" as const,
+      parts: [timer],
+      text: "May I use 15 additional minutes to finish the same runs?",
+    };
+    const first = applyReport(store, "a", report, now);
+    const again = applyReport(store, "a", report, now);
+    const questions = () =>
+      store.listItems(g.id).filter((i) => i.kind === "question" && i.status === "open");
+    expect(questions()).toHaveLength(1);
+    const q = questions()[0]!;
+    expect(q.forManager).toBe(true);
+    expect(q.parts).toBeNull();
+    expect(first).toContain(q.id);
+    expect(again).toContain(q.id);
+    expect(store.listWakes().filter((w) => w.text.includes(q.id))).toHaveLength(1);
+    expect(store.getTask(a.id)?.judge?.hours).toBe(3);
+    applyReport(store, "a", { ...report, text: "May I rent a GPU for 15 more minutes?" }, now);
+    expect(questions().at(-1)).toMatchObject({ forManager: false, parts: [timer] });
+    applyReport(store, "a", { ...report, parts: [timer, "Image quality"] }, now);
+    applyReport(
+      store,
+      "a",
+      { ...report, ask: "owner", text: "Extend the owner's hard deadline?" },
+      now,
+    );
+    expect(questions().filter((i) => !i.forManager)).toHaveLength(2);
+  });
+
+  it("keeps separate evidence and decisions while deduplicating question retries", async () => {
+    const g = goal();
+    task(g, "test", { threadId: "a" });
+    await tick();
+    const q = { state: "question" as const, text: "Which picture?", files: ["one.png"] };
+    for (const report of [q, q, { ...q, files: ["two.png"] }, { ...q, ask: "manager" as const }])
+      applyReport(store, "a", report, now);
+    expect(store.listItems(g.id).filter((i) => i.kind === "question")).toHaveLength(3);
+  });
+
   it("continues a blocked session when the work it needs is done", async () => {
     const g = goal();
     const blocked = task(g, "Final build", { threadId: "a" });
@@ -1388,6 +1433,20 @@ describe("loose ends", () => {
     await tick();
     expect(status(later.id)).toBe("working");
     expect(sent.filter((m) => m.threadId === "manager")).toHaveLength(1);
+  });
+
+  it("keeps post-restart verification out of owner checks but still asks about posting", async () => {
+    const g = await passed("Verify", [
+      "T3 dev owns installation and post-restart validation.",
+      "Post the video",
+    ]);
+    await Effect.runPromise(engine.approve(g, true));
+    const questions = store
+      .listItems(g.id)
+      .filter((i) => i.kind === "question" && i.status === "open");
+    expect(questions.map((i) => i.text)).toEqual([
+      "This is left, and needs your word: Post the video",
+    ]);
   });
 
   it("wait for the manager after the owner accepted, without asking the owner again", async () => {

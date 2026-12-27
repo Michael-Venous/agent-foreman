@@ -367,7 +367,10 @@ const facts = (tasks: readonly GoalTask[]) => {
 
 const judged = (task: GoalTask, judge: GoalJudge) => {
   const stands = standing(task);
-  return `Judged on: ${judgeLine(judge)}.${stands ? ` So far: ${stands}.` : ""} Report each measured round with goal_report "round" and its proof, and the final number with "done".`;
+  const checkpoint = judge.hours
+    ? " The manager handles this work estimate. For more time on unchanged work ask the manager without parts. Keep owner deadlines and spending limits."
+    : "";
+  return `Judged on: ${judgeLine(judge)}.${checkpoint}${stands ? ` So far: ${stands}.` : ""} Report each measured round with goal_report "round" and its proof, and the final number with "done".`;
 };
 
 const changedPart = (store: GoalStore, task: GoalTask) =>
@@ -990,12 +993,27 @@ function record(
       add("idea");
       return "The owner will decide. Carry on with your task.";
     case "question": {
-      if (report.parts) return hold(store, task, report.text, splitParts(report.parts), files);
+      const timer = isTaskTimer(task, report) && !!managerOf(store, goal);
+      if (report.parts && !timer)
+        return hold(store, task, report.text, splitParts(report.parts), files);
+      const forManager = timer || report.ask === "manager";
       const old = replaced(store, threadId, report);
-      const { id } = add("question", report.ask === "manager");
+      const duplicate = openQuestions(store, task).find(
+        (item) =>
+          item.parts === null &&
+          item.forManager === forManager &&
+          !asksToGoOn(item) &&
+          item.text === report.text &&
+          JSON.stringify(item.files) === JSON.stringify(files),
+      );
+      if (duplicate && (!old || old.id === duplicate.id))
+        return `Already asked as ${duplicate.id}. Keep working on independent steps.`;
+      const { id } = add("question", forManager);
       if (old) store.closeItem(old.id, `Replaced by ${id}`);
-      if (report.ask === "manager")
+      if (forManager) {
         wakeManager(store, goal, `“${task.title}” (${task.id}) asks ${id}: ${report.text}`, [id]);
+        return `Asked the manager as ${id}. No exception granted. Continue independent work while waiting.`;
+      }
       return `Asked as ${id}. The answer arrives as a message. If the owner answers in this chat instead, use goal_report "answered" with their exact words in quotes. Do what doesn't depend on it, then end your turn.`;
     }
     case "withdraw": {
@@ -1238,7 +1256,26 @@ const PUBLISHES = /\b(publish|upload|releas|launch|go(es)? live)/i;
 
 /** Needs more from the owner than their approval of the result. */
 const NEEDS_MORE =
-  /\b(ship|post|e-?mail|contact|buy|purchase|pay|spend|rent|subscribe|pric(e|ing)|licen[cs]e)\b|\bowner('s)? (decides|decision|choice|picks|chooses)\b/i;
+  /\b(ship|post(?!-restart\b)|e-?mail|contact|buy|purchase|pay|spend|rent|subscribe|pric(e|ing)|licen[cs]e)\b|\bowner('s)? (decides|decision|choice|picks|chooses)\b/i;
+/** A worker may label its own time estimate as a deliverable. Routing only asks
+ * the manager; it does not extend the estimate or authorize an exception. */
+function isTaskTimer(task: GoalTask, report: GoalReport): boolean {
+  if (!task.judge?.hours || report.ask === "owner" || report.parts?.length !== 1) return false;
+  const part = report.parts[0]!.trim();
+  if (!part.startsWith(task.id + " ")) return false;
+  const label = part.slice(task.id.length).trim();
+  if (!/^[•:–-]?\s*(?:time|work|[\w.]+[- ]hours?) (?:limit|budget)\b/i.test(label)) return false;
+  if (!/\b(?:extra|more|additional) (?:minutes?|hours?|time)\b/i.test(report.text)) return false;
+  const question = label + " " + report.text;
+  return (
+    !PUBLISHES.test(question) &&
+    !NEEDS_MORE.test(question) &&
+    !/\b(?:owner|deadline|price|cost|credits?|permission|skip|reduce|waive|instead|drop|replace|r-[a-f0-9]+)\b|[$€£]/i.test(
+      question,
+    )
+  );
+}
+
 /** Settled by the approval itself. */
 const APPROVED = /^(optional\b|owner: *(approve|accept)\b)/i;
 

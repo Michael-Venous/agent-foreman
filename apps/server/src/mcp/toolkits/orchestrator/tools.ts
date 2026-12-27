@@ -670,7 +670,10 @@ const GoalReportTool = Tool.make("goal_report", {
       description:
         "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none.",
     }),
-    ask: Schema.optional(Schema.Literals(["owner", "manager"])),
+    ask: Schema.optional(Schema.Literals(["owner", "manager"])).annotate({
+      description:
+        "Choose manager without parts for scheduling, devices and extra time on unchanged work. Use owner for owner decisions, including explicit deadlines, spending, publishing and changes to agreed results.",
+    }),
     minutes: Schema.optional(Schema.Finite),
   }),
   success: Schema.Struct({ result: Schema.String }),
