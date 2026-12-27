@@ -1,3 +1,4 @@
+import { isResultWithChanges } from "./checkFormat";
 import type { Goal, GoalItem, GoalProof, GoalTask } from "./goalsStore";
 
 export type GoalTone =
@@ -107,6 +108,7 @@ export const requirementLines = (
 
 export interface OwnerNeed {
   readonly key: string;
+  readonly previews?: readonly GoalItem[];
   readonly kind: "review" | "gate" | "question" | "session" | "look" | "result";
   readonly goal: Goal;
   readonly text: string;
@@ -116,6 +118,30 @@ export interface OwnerNeed {
   readonly reference: string | null;
   /** The version the claim is about, and where it is installed. */
   readonly build: string | null;
+}
+
+export type CheckType = "ready" | "partial" | "blocked" | "decision" | "preview";
+
+export function checkType({ kind, task, text, goal }: OwnerNeed): CheckType {
+  if (kind === "look") return "preview";
+  if (kind === "session") return text === "Stopped in its chat" ? "blocked" : "decision";
+  if (kind === "question") {
+    if (isResultWithChanges(text)) return "partial";
+    if (
+      task?.status === "stuck" ||
+      /\b(?:blocked|cannot (?:continue|proceed|start)|can['’]t (?:continue|proceed|start)|crashed|out of memory|access denied)\b/i.test(
+        text,
+      )
+    )
+      return "blocked";
+    return "decision";
+  }
+  const missed = (t: GoalTask) => /below the minimum|target missed/i.test(t.standing ?? "");
+  return (
+    task ? missed(task) : goal.doneWhen.some((line) => !line.met) || liveTasks(goal).some(missed)
+  )
+    ? "partial"
+    : "ready";
 }
 
 /** Everything in a goal that waits for the owner's eyes or word. It drives the badge. */
@@ -164,7 +190,43 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
       build: work.findLast((t) => t.build)?.build ?? null,
     });
   }
-  return needs;
+  // A final submission supersedes optional progress looks on the same task.
+  // Closed submissions still count so answering one never revives old previews.
+  // Never merge held looks, unrelated tasks or independent decisions.
+  if (!needs.some((need) => need.kind === "look")) return needs;
+  const latest = new Map<string, GoalItem>();
+  for (const item of goal.items) {
+    if (
+      item.kind !== "question" ||
+      item.forManager ||
+      !item.taskId ||
+      !isResultWithChanges(item.text)
+    )
+      continue;
+    const previous = latest.get(item.taskId);
+    if (!previous || previous.createdAt < item.createdAt) latest.set(item.taskId, item);
+  }
+  const previews = new Map<string, GoalItem[]>();
+  const cards = needs.filter((need) => {
+    if (need.kind !== "look" || !need.task || !need.item || need.item.holdUntil != null)
+      return true;
+    const result = latest.get(need.task.id);
+    let destination: string | undefined;
+    if (result && result.createdAt >= need.item.createdAt && result.status === "open")
+      destination = result.id;
+    else if (need.task.status === "gate") destination = passed ? goal.id : need.task.id;
+    else if (need.task.status === "done" && (passed || !open)) destination = goal.id;
+    else if (result && result.createdAt >= need.item.createdAt) return false;
+    if (!destination) return true;
+    const earlier = previews.get(destination) ?? [];
+    earlier.push(need.item);
+    previews.set(destination, earlier);
+    return false;
+  });
+  return cards.map((card) => {
+    const earlier = previews.get(card.key);
+    return earlier ? { ...card, previews: earlier } : card;
+  });
 }
 
 /** Work stands still until the owner answers. An early look or a finished result can wait. */
@@ -175,10 +237,11 @@ export const blocks = (need: OwnerNeed) =>
 export function toCheck(goals: readonly Goal[]): readonly OwnerNeed[] {
   const since = (need: OwnerNeed) =>
     need.item?.createdAt ?? need.task?.startedAt ?? need.goal.finishedAt ?? 0;
+  const priority = (need: OwnerNeed) => (checkType(need) === "blocked" ? 2 : Number(blocks(need)));
   return goals
     .filter((goal) => goal.status !== "paused")
     .flatMap(ownerNeeds)
-    .toSorted((a, b) => Number(blocks(b)) - Number(blocks(a)) || since(a) - since(b));
+    .toSorted((a, b) => priority(b) - priority(a) || since(a) - since(b));
 }
 
 /** Open checks on paused goals, kept quiet so pausing a goal stops nagging at the top. */

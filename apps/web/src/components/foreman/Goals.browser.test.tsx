@@ -163,7 +163,7 @@ describe("GoalsDrawer To check cards", () => {
     await using screen = await render(<GoalsDrawer overGraph={false} />);
 
     // Clear heading, kind pill, task & criteria counts, and goal.result (not the last sub-task note).
-    await expect.element(screen.getByText("Goal ready")).toBeVisible();
+    await expect.element(screen.getByText("Ready for review")).toBeVisible();
     await expect.element(screen.getByText("9 tasks done")).toBeVisible();
     await expect.element(screen.getByText("· 2/2 met")).toBeVisible();
     await expect
@@ -211,6 +211,54 @@ describe("GoalsDrawer To check cards", () => {
     expect(mocks.goalAction).toHaveBeenCalledWith({ action: "finish", goalId: "g-10f31ebb" });
   });
 
+  it("shows a single mobile result with earlier previews, other files and one answer", async () => {
+    mocks.goalAction.mockClear();
+    mocks.board = {
+      goals: [
+        makeGoal("g-car", {
+          title: "Photorealistic Koenigsegg CCGT",
+          status: "active",
+          tasks: [
+            makeTask("t-1", "Make the Koenigsegg CCGT photorealistic", { status: "working" }),
+          ],
+          items: [
+            makeItem("first", { text: "First two views", files: ["/tmp/rear.jpg"] }),
+            makeItem("second", { text: "Seven views", files: ["/tmp/front.jpg"] }),
+            makeItem("current", {
+              kind: "question",
+              createdAt: 20,
+              parts: ["r-abcd", "White studio reference match"],
+              text: "Made differently from what you agreed: r-abcd: Four of five whole-car views and four of five detail pairs passed. Side panels and paint fell short.; White studio reference match: The nose and roof are brighter. Is that what you want?",
+              files: ["/tmp/car.blend", "/tmp/overview.jpg", "/tmp/detail.jpg"],
+            }),
+          ],
+        }),
+      ],
+      managerId: "mgr-1",
+      cleanup: { approved: false, running: false, last: null },
+    };
+    await page.viewport(390, 844);
+    await using screen = await render(<GoalsDrawer overGraph={false} />);
+    await expect.element(screen.getByRole("button", { name: "To check 1" })).toBeVisible();
+    await expect.element(screen.getByText("Partial result")).toBeVisible();
+    await expect.element(screen.getByText(/overview.jpg/)).toBeVisible();
+    await expect.element(screen.getByText("First two views")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Earlier previews (2)" }).click();
+    await expect.element(screen.getByText("First two views")).toBeVisible();
+    await expect.element(screen.getByText(/front.jpg/)).toBeVisible();
+    await screen.getByRole("button", { name: "More files (2)" }).click();
+    await expect.element(screen.getByText(/car.blend/)).toBeVisible();
+    expect(mocks.goalAction).not.toHaveBeenCalled();
+    await screen.getByRole("button", { name: "Accept as shown" }).click();
+    expect(mocks.goalAction).toHaveBeenCalledExactlyOnceWith({
+      action: "answer",
+      itemId: "current",
+      allParts: true,
+      text: "Yes to all of it, do this instead.",
+    });
+    await page.viewport(1280, 800);
+  });
+
   it("shows task-level gates, early looks, and decisions with existing actions intact", async () => {
     mocks.goalAction.mockClear();
     const gateTask = makeTask("t-gate", "Verify quit.blend guard", {
@@ -252,22 +300,22 @@ describe("GoalsDrawer To check cards", () => {
 
     await using screen = await render(<GoalsDrawer overGraph={false} />);
 
-    // Step check leads with task title and shows goal context.
-    await expect.element(screen.getByText("Step check")).toBeVisible();
+    // Step ready leads with task title and shows goal context.
+    await expect.element(screen.getByText("Step ready")).toBeVisible();
     await expect.element(screen.getByText("Verify quit.blend guard").first()).toBeVisible();
     await expect.element(screen.getByText("Build: 10a4c9d6 on render PC")).toBeVisible();
 
     // Early look preserves side-by-side reference and holdUntil notice.
-    await expect.element(screen.getByText("Early look")).toBeVisible();
+    await expect.element(screen.getByText("Preview")).toBeVisible();
     await expect.element(screen.getByText("Render opening shot")).toBeVisible();
     await expect.element(screen.getByText("This one")).toBeVisible();
     await expect.element(screen.getByText("Reference")).toBeVisible();
     await expect.element(screen.getByText(/The next task waits for you until/)).toBeVisible();
 
     // Decision preserves parts notice and quick buttons.
-    await expect.element(screen.getByText("Your decision")).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Keep all as agreed" })).toBeVisible();
-    await screen.getByRole("button", { name: "Do this instead" }).click();
+    await expect.element(screen.getByText("Decision needed")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Keep current plan" })).toBeVisible();
+    await screen.getByRole("button", { name: "Approve change" }).click();
     expect(mocks.goalAction).toHaveBeenCalledWith({
       action: "answer",
       itemId: "i-decision",
@@ -302,7 +350,7 @@ describe("GoalsDrawer To check cards", () => {
     await using screen = await render(<GoalsDrawer overGraph={false} />);
 
     // Labels the remaining part count and makes clear the single reply covers all parts.
-    await expect.element(screen.getByText("2 parts left")).toBeVisible();
+    await expect.element(screen.getByText("2 parts")).toBeVisible();
     await expect.element(screen.getByText(/Your reply applies to all 2 parts/)).toBeVisible();
 
     const input = screen.getByRole("textbox", { name: "What should happen instead?" });
@@ -457,7 +505,7 @@ describe("GoalsDrawer To check cards", () => {
       .toHaveTextContent("Dismiss will be active after the waiting server restart.");
   });
 
-  it("renders verbose deviation walls as scannable bullets with Show more, a compact Reached chip, Pause button, pop-out, and resize handle", async () => {
+  it("renders verbose deviation walls as scannable bullets with Show more, historical scores in Details, Pause button, pop-out, and resize handle", async () => {
     mocks.goalAction.mockReset();
     mocks.goalAction.mockResolvedValue(undefined);
     mocks.setGoalsOpen.mockClear();
@@ -531,13 +579,13 @@ describe("GoalsDrawer To check cards", () => {
     expect(mocks.setGoalsOpen).toHaveBeenCalledWith(false);
 
     // Verbose deviation wall is parsed into concise bullets with only 3 shown initially.
-    await expect.element(page.getByText("Raw render matches or beats NR:")).toBeVisible();
-    await expect.element(page.getByText("Smoke motion blur:")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Raw render matches or beats NR")).toBeVisible();
+    await expect.element(page.getByText("Smoke motion blur")).not.toBeInTheDocument();
     await page.getByRole("button", { name: /Show more \(\+2 more\)/ }).click();
-    await expect.element(page.getByText("Smoke motion blur:")).toBeVisible();
+    await expect.element(page.getByText("Smoke motion blur")).toBeVisible();
 
-    // Compact Reached chip shown while full rubric stays collapsed behind Details.
-    await expect.element(page.getByText("best 0.0341 after 2 rounds").first()).toBeVisible();
+    // Historical best belongs inside Details, away from the current result.
+    await expect.element(page.getByText("best 0.0341 after 2 rounds").first()).not.toBeVisible();
     await expect.element(page.getByText("Blind side by side realism")).not.toBeVisible();
 
     // One-click Pause button pauses the goal directly.

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   goalNow,
   canPause,
+  checkType,
   heldSteps,
   pauseText,
   pausedTasks,
@@ -147,6 +148,70 @@ describe("goal status", () => {
     expect(list[0]).toMatchObject({ kind: "gate", files: ["/p.png"], build: "f41" });
     expect(list[3]!.reference).toBe("/ref.png");
     expect(list[4]).toMatchObject({ reference: "/new.png", build: "1.2 on the main PC" });
+  });
+
+  it("folds only previous optional looks into their own result and does not revive them after an answer", () => {
+    const result = item({
+      id: "result",
+      createdAt: 4,
+      text: "Made differently from what you agreed: Paint: too bright.",
+    });
+    const current = goal({
+      tasks: [task(), task({ id: "other" })],
+      items: [
+        item({ id: "early", kind: "look" }),
+        item({ id: "held", kind: "look", holdUntil: 10 }),
+        item({ id: "later", kind: "look", createdAt: 5 }),
+        item({ id: "separate", taskId: "other", kind: "look" }),
+        item({ id: "choice" }),
+        result,
+      ],
+    });
+    const cards = ownerNeeds(current);
+    expect(cards.map((card) => card.key)).toEqual([
+      "held",
+      "later",
+      "separate",
+      "choice",
+      "result",
+    ]);
+    expect(cards.at(-1)?.previews?.map((preview) => preview.id)).toEqual(["early"]);
+    expect(cards.map(checkType)).toEqual(["preview", "preview", "preview", "decision", "partial"]);
+    expect(
+      ownerNeeds({ ...current, items: [current.items[0]!, { ...result, status: "closed" }] }),
+    ).toEqual([]);
+  });
+
+  it("keeps a preview accessible as the review moves from task to goal", () => {
+    const early = item({ kind: "look" });
+    const step = goal({ tasks: [task({ status: "gate" })], items: [early] });
+    expect(ownerNeeds(step)).toMatchObject([{ kind: "gate", previews: [early] }]);
+    expect(ownerNeeds({ ...step, status: "review" })).toMatchObject([
+      { kind: "review", previews: [early] },
+    ]);
+    expect(
+      ownerNeeds({ ...step, status: "done", seen: false, tasks: [task({ status: "done" })] }),
+    ).toMatchObject([{ kind: "result", previews: [early] }]);
+  });
+
+  it("prioritizes blockers and flags target misses and unverified criteria", () => {
+    const cards = toCheck([
+      goal({
+        items: [
+          item(),
+          item({ id: "error", text: "Cannot proceed without a device", createdAt: 10 }),
+        ],
+      }),
+      goal({
+        id: "review",
+        status: "review",
+        doneWhen: [{ id: "r", text: "Smoke", met: false, metBy: null }],
+      }),
+      goal({ tasks: [task({ status: "gate", standing: "5, minimum reached, target missed" })] }),
+      goal({ status: "done", seen: false }),
+    ]);
+    expect(cards[0]?.key).toBe("error");
+    expect(cards.map(checkType)).toEqual(["blocked", "partial", "decision", "partial", "ready"]);
   });
 
   it("keeps a goal at work while an early look is open, unless the look holds it", () => {

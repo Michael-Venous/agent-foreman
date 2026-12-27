@@ -10,6 +10,8 @@ export interface ParsedDeviationMessage {
 }
 
 const DEVIATION_PREFIX = /^Made differently from what you agreed:\s*/i;
+export const isResultWithChanges = (text: string) => DEVIATION_PREFIX.test(text.trim());
+
 const DEVIATION_FOOTER = /\s+(Is that what you want\?)\s*$/i;
 const MAX_VISIBLE_DEVIATIONS = 3;
 const LONG_DETAIL_CHARS = 120;
@@ -28,6 +30,8 @@ function splitEntries(body: string): string[] {
     if (ch === "(") depth++;
     else if (ch === ")" && depth > 0) depth--;
     else if (depth === 0 && (ch === ";" || ch === "\n")) {
+      // A semicolon inside a description can separate clauses of the same point.
+      if (ch === ";" && !/^\s*[^:;\n]{2,90}:\s+/.test(body.slice(i + 1))) continue;
       const part = cleanText(body.slice(start, i));
       if (part) entries.push(part);
       start = i + 1;
@@ -42,7 +46,10 @@ function splitEntries(body: string): string[] {
  * Parses verbose `"Made differently from what you agreed: A: ...; B: ... Is that what you want?"`
  * text into a scannable list of labeled items. Returns null for ordinary messages.
  */
-export function parseDeviationMessage(text: string): ParsedDeviationMessage | null {
+export function parseDeviationMessage(
+  text: string,
+  parts?: readonly string[] | null,
+): ParsedDeviationMessage | null {
   const trimmed = text.trim();
   if (!DEVIATION_PREFIX.test(trimmed)) return null;
   let body = trimmed.replace(DEVIATION_PREFIX, "");
@@ -59,9 +66,18 @@ export function parseDeviationMessage(text: string): ParsedDeviationMessage | nu
     if (!match) return { label: null, detail: cleanText(entry) };
     return { label: match[1]!.trim(), detail: cleanText(match[2]!) };
   });
+  // A partial answer narrows parts but leaves the full original message intact.
+  // Filter only when the labels match every outstanding part exactly.
+  const remaining = parts?.length
+    ? items.filter((entry) => entry.label && parts.includes(entry.label))
+    : [];
+  const exact =
+    remaining.length > 0 &&
+    items.every((entry) => entry.label) &&
+    parts?.every((part) => remaining.some((entry) => entry.label === part));
   return {
-    intro: "Made differently from what you agreed",
-    items,
+    intro: "What fell short",
+    items: exact ? remaining : items,
     footer,
   };
 }
