@@ -332,3 +332,45 @@ describe("what a fresh review found", () => {
     expect(met("Under .5 s at < 5 MW")).toBe(false);
   });
 });
+
+it("rolls back a failed proof migration and can retry on the same database", () => {
+  const path = join(dir, "interrupted.sqlite");
+  new GoalStore(path).close();
+  const db = new DatabaseSync(path);
+  const legacy = JSON.stringify([{ text: "Timing", evidence: "8 ms" }]);
+  try {
+    for (const id of ["g-a", "g-b"])
+      db.prepare(
+        "INSERT INTO goals (id,title,result,rank,created_at,updated_at,done_when) VALUES (?, 'A','B',1,1,1,?)",
+      ).run(id, legacy);
+    db.exec(
+      "CREATE TRIGGER fail_second BEFORE UPDATE ON goals WHEN OLD.id='g-b' BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+    );
+    expect(() => new GoalStore(path)).toThrow(/interrupted/);
+    expect(db.prepare("SELECT count(*) AS n FROM goal_proofs").get()?.n).toBe(0);
+    expect(db.prepare("SELECT count(*) AS n FROM goals WHERE done_when=?").get(legacy)?.n).toBe(2);
+    db.exec("DROP TRIGGER fail_second");
+    const recovered = new GoalStore(path);
+    try {
+      expect(recovered.listGoals().map((g) => g.proofs.length)).toEqual([1, 1]);
+    } finally {
+      recovered.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
+it("reads an older goal by ID outside the board history window and sees later edits", () => {
+  const first = store.createGoal({ title: "First", result: "first" });
+  store.updateGoal(first.id, { status: "done", finishedAt: 1 });
+  for (let i = 0; i < 21; i++) {
+    const recent = store.createGoal({ title: "Recent", result: "more" });
+    store.updateGoal(recent.id, { status: "done", finishedAt: i + 2 });
+  }
+  expect(store.listGoals().some((g) => g.id === first.id)).toBe(false);
+  expect(store.listGoals({ goalId: first.id })).toEqual([store.view(store.getGoal(first.id)!)]);
+  store.updateGoal(first.id, { title: "Edited" });
+  expect(store.listGoals({ goalId: first.id })[0]?.title).toBe("Edited");
+  expect(store.listGoals({ goalId: "missing" })).toEqual([]);
+});

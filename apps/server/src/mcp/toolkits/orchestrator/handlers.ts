@@ -96,7 +96,7 @@ const handlers = {
         return {
           result: describeGoals(
             input.goalId
-              ? goals.store.listGoals().filter((g) => g.id === input.goalId)
+              ? goals.store.listGoals({ goalId: input.goalId })
               : goals.store.listGoals({ finished: 5 }),
             yield* goals.sessionNames,
             input.goalId !== undefined,

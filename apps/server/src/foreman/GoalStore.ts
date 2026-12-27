@@ -506,15 +506,29 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
 
 export class GoalStore {
   private readonly db: DatabaseSync;
+  private readonly reads;
 
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
+    try {
+      this.initialize();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      // Closing the connection also rolls back a partially applied migration.
+      this.db.close();
+      throw error;
+    }
+    this.reads = this.db.createTagStore(16);
+  }
+
+  private initialize(): void {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 5000;
       PRAGMA synchronous = NORMAL;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS goals (
         id TEXT PRIMARY KEY, manager_id TEXT, title TEXT NOT NULL, result TEXT NOT NULL,
         done_when TEXT NOT NULL DEFAULT '[]', boundaries TEXT NOT NULL DEFAULT '',
@@ -616,7 +630,6 @@ export class GoalStore {
       const old = parse<Old[]>(row.done_when, []);
       if (old.every((c) => c.id && !c.evidence)) continue;
       const goalId = text(row.id);
-      this.db.exec("BEGIN IMMEDIATE");
       for (const { evidence, text: wording } of old)
         if (evidence)
           this.addProof({
@@ -631,7 +644,6 @@ export class GoalStore {
           ),
           goalId,
         );
-      this.db.exec("COMMIT");
     }
   }
 
@@ -646,9 +658,7 @@ export class GoalStore {
   }
 
   getMeta(key: string): string | null {
-    const row = this.db.prepare("SELECT value FROM goal_meta WHERE key = ?").get(key) as
-      | Row
-      | undefined;
+    const row = this.reads.get`SELECT value FROM goal_meta WHERE key = ${key}` as Row | undefined;
     return row ? text(row.value) : null;
   }
 
@@ -657,26 +667,29 @@ export class GoalStore {
   }
 
   getGoal(goalId: string): Goal | null {
-    const row = this.db.prepare("SELECT * FROM goals WHERE id = ?").get(goalId) as Row | undefined;
+    const row = this.reads.get`SELECT * FROM goals WHERE id = ${goalId}` as Row | undefined;
     return row ? toGoal(row) : null;
   }
 
   getTask(taskId: string): GoalTask | null {
-    const row = this.db.prepare("SELECT * FROM goal_tasks WHERE id = ?").get(taskId) as
-      | Row
-      | undefined;
+    const row = this.reads.get`SELECT * FROM goal_tasks WHERE id = ${taskId}` as Row | undefined;
     return row ? toTask(row) : null;
   }
 
   getItem(itemId: string): GoalItem | null {
-    const row = this.db.prepare("SELECT * FROM goal_items WHERE id = ?").get(itemId) as
-      | Row
-      | undefined;
+    const row = this.reads.get`SELECT * FROM goal_items WHERE id = ${itemId}` as Row | undefined;
     return row ? toItem(row) : null;
   }
 
   /** Open goals by rank, then the most recently finished. */
-  listGoals(options?: { readonly finished?: number }): readonly GoalView[] {
+  listGoals(options?: {
+    readonly finished?: number;
+    readonly goalId?: string;
+  }): readonly GoalView[] {
+    if (options?.goalId !== undefined) {
+      const goal = this.getGoal(options.goalId);
+      return goal ? [this.view(goal)] : [];
+    }
     const open = this.db
       .prepare("SELECT * FROM goals WHERE status != 'done' ORDER BY rank, created_at")
       .all() as Row[];
@@ -697,26 +710,23 @@ export class GoalStore {
 
   listTasks(goalId: string): readonly GoalTask[] {
     return (
-      this.db
-        .prepare("SELECT * FROM goal_tasks WHERE goal_id = ? ORDER BY created_at, rowid")
-        .all(goalId) as Row[]
+      this.reads
+        .all`SELECT * FROM goal_tasks WHERE goal_id = ${goalId} ORDER BY created_at, rowid` as Row[]
     ).map(toTask);
   }
 
   listItems(goalId: string): readonly GoalItem[] {
     return (
-      this.db
-        .prepare("SELECT * FROM goal_items WHERE goal_id = ? ORDER BY created_at, rowid")
-        .all(goalId) as Row[]
+      this.reads
+        .all`SELECT * FROM goal_items WHERE goal_id = ${goalId} ORDER BY created_at, rowid` as Row[]
     ).map(toItem);
   }
 
   /** Oldest first. */
   listProofs(goalId: string): readonly GoalProof[] {
     return (
-      this.db
-        .prepare("SELECT * FROM goal_proofs WHERE goal_id = ? ORDER BY at, rowid")
-        .all(goalId) as Row[]
+      this.reads
+        .all`SELECT * FROM goal_proofs WHERE goal_id = ${goalId} ORDER BY at, rowid` as Row[]
     ).map(toProof);
   }
 
