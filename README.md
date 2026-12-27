@@ -6,6 +6,9 @@ This custom T3 Code branch is referred to by the owner as **Manager**. Legacy `a
 
 ## Highlights
 
+- **Reply narration** — Click the speaker beside a chat title to hear new finished replies while that chat is focused. Click again to turn off automatic reading. The choice is remembered per chat on this device. If speech is off, the first click selects the local model. Change voices in Settings → Voice → Read aloud. Changing provider or environment requires opting in for that source.
+
+
 - **Always-visible Node Graph (`Nodes`)**: Visual multi-workspace canvas with parent→child oversight edges, junctions, color-coded frames/notes, Freeze toggles, marquee multi-select, undo/redo, and auto-layout.
 - **Native Provider Integrations**: Direct Claude Agent SDK, Codex App Server, Antigravity ACP (sharing `~/.gemini/antigravity-cli` history & native keyring auth), and OpenCode support with accurate context windows, live subagent tracking, usage limits, branching/forking, edit-from-here, streaming `/btw` side chats, and mid-thread provider switching.
 - **Native Multi-Agent Coordination**: Built-in MCP tools (`t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_thread_wait`, `foreman_node_graph`) with strict Freeze enforcement, `@` thread reference chips, per-thread Scratchlist notes, and Scheduled Sends.
