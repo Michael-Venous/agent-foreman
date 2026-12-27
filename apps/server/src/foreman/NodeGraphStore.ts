@@ -1167,6 +1167,7 @@ export class T3NodeGraphStore {
 
   public close(): void {
     this.db.close();
+    for (const [path, cached] of storeCache) if (cached === this) storeCache.delete(path);
   }
 
   public resolveWorkspaceId(requested?: string | null): string {

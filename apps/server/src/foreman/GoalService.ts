@@ -1508,7 +1508,12 @@ export const layer = Layer.effect(
       cleaning: () => cleaning,
     };
     primary = goals;
-    yield* Effect.addFinalizer(() => Effect.sync(() => void (primary = null)));
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (primary === goals) primary = null;
+        store.close();
+      }),
+    );
     yield* Effect.forever(Effect.sleep("10 seconds").pipe(Effect.andThen(run)), {
       disableYield: true,
     }).pipe(Effect.forkScoped);

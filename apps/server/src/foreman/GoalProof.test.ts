@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { applyReport, needsOwner, taskPrompt } from "./GoalEngine.ts";
 import { editRequirements, latestProofs, noteReworded, unmatched } from "./GoalProof.ts";
-import { GoalStore, criterion } from "./GoalStore.ts";
+import { GoalStore, criterion, getGoalStoreForStateDir, getPrimaryGoalStore } from "./GoalStore.ts";
 
 let dir: string;
 let store: GoalStore;
@@ -373,4 +373,19 @@ it("reads an older goal by ID outside the board history window and sees later ed
   store.updateGoal(first.id, { title: "Edited" });
   expect(store.listGoals({ goalId: first.id })[0]?.title).toBe("Edited");
   expect(store.listGoals({ goalId: "missing" })).toEqual([]);
+});
+
+it("removes a closed state directory from the primary store cache", () => {
+  const cached = getGoalStoreForStateDir(dir);
+  cached.setMeta("saved", "proof");
+  expect(getPrimaryGoalStore()).toBe(cached);
+  cached.close();
+  expect(getPrimaryGoalStore()).toBeNull();
+  const fresh = getGoalStoreForStateDir(dir);
+  try {
+    expect(fresh !== cached).toBe(true);
+    expect(fresh.getMeta("saved")).toBe("proof");
+  } finally {
+    fresh.close();
+  }
 });

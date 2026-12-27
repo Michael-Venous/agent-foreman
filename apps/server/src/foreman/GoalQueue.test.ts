@@ -190,7 +190,18 @@ const setup = Effect.fnUntraced(function* (
   };
 });
 const live = <A, E>(name: string, test: Effect.Effect<A, E, Layer.Success<typeof layerTest>>) =>
-  it.live(name, () => test.pipe(Effect.provide(layerTest)));
+  it.live(name, () =>
+    test.pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          const { stateDir } = yield* ServerConfig;
+          getGoalStoreForStateDir(stateDir).close();
+          getNodeGraphStoreForStateDir(stateDir).close();
+        }),
+      ),
+      Effect.provide(layerTest),
+    ),
+  );
 
 live(
   "delivers only the last of two device changes",

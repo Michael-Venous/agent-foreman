@@ -1113,6 +1113,7 @@ export class GoalStore {
 
   close(): void {
     this.db.close();
+    for (const [path, cached] of stores) if (cached === this) stores.delete(path);
   }
 }
 
