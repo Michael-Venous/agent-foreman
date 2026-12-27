@@ -105,7 +105,10 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 function useAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const running = useRef(false);
   const run = async (work: () => Promise<unknown>) => {
+    if (running.current) return false;
+    running.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -115,6 +118,7 @@ function useAction() {
       setError(message(cause));
       return false;
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -271,7 +275,7 @@ function Reply(props: {
   );
 
   const addFiles = (files: readonly File[]) => {
-    if (!props.allowImages || files.length === 0) return;
+    if (props.busy || !props.allowImages || files.length === 0) return;
     const next: PendingCheckImage[] = files.map((file, idx) => ({
       id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
       file,
@@ -328,6 +332,7 @@ function Reply(props: {
         rows={2}
         autoFocus={props.onCancel !== undefined}
         value={text}
+        readOnly={props.busy}
         aria-label={props.placeholder}
         placeholder={
           props.allowImages ? `${props.placeholder} (paste or drop images)` : props.placeholder
@@ -342,7 +347,10 @@ function Reply(props: {
           }
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void submit();
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            if (!event.repeat && !props.busy) void submit();
+          }
         }}
       />
       {images.length > 0 ? (
@@ -2064,7 +2072,7 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   useEffect(() => {
-    if (!resizing) return;
+    if (!resizing || !open) return;
     const prevCursor = document.body.style.cursor;
     const prevSelect = document.body.style.userSelect;
     document.body.style.cursor = "col-resize";
@@ -2092,8 +2100,13 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
     };
-  }, [resizing]);
+  }, [resizing, open]);
 
+  const saveWidth = (next: number) => {
+    const value = clampDrawerWidth(next);
+    setWidth(value);
+    writeDrawerWidth(value);
+  };
   if (!open) return null;
   const panel = (
     <aside
@@ -2114,20 +2127,30 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
         aria-orientation="vertical"
         aria-label="Resize tasks panel"
         aria-valuemin={MIN_DRAWER_WIDTH}
-        aria-valuemax={MAX_DRAWER_WIDTH}
+        aria-valuemax={clampDrawerWidth(MAX_DRAWER_WIDTH)}
         aria-valuenow={width}
-        title="Drag to resize (double-click to reset)"
+        tabIndex={0}
+        title="Drag or use arrow keys to resize. Double-click or press Enter to reset."
+        onKeyDown={(event) => {
+          const next = new Map([
+            ["ArrowLeft", width + 20],
+            ["ArrowRight", width - 20],
+            ["Home", MIN_DRAWER_WIDTH],
+            ["End", MAX_DRAWER_WIDTH],
+            ["Enter", DEFAULT_DRAWER_WIDTH],
+          ]).get(event.key);
+          if (next === undefined) return;
+          event.preventDefault();
+          saveWidth(next);
+        }}
         onPointerDown={(event) => {
           event.preventDefault();
           dragRef.current = { startX: event.clientX, startWidth: widthRef.current };
           setResizing(true);
         }}
-        onDoubleClick={() => {
-          setWidth(DEFAULT_DRAWER_WIDTH);
-          writeDrawerWidth(DEFAULT_DRAWER_WIDTH);
-        }}
+        onDoubleClick={() => saveWidth(DEFAULT_DRAWER_WIDTH)}
         className={cn(
-          "group/resize absolute inset-y-0 -left-1.5 z-20 w-3 cursor-col-resize touch-none select-none",
+          "group/resize focus-visible:outline-2 focus-visible:outline-ring absolute inset-y-0 -left-1.5 z-20 w-3 cursor-col-resize touch-none select-none",
           overGraph ? "hidden sm:block" : "hidden lg:block",
         )}
       >

@@ -517,6 +517,14 @@ describe("GoalsDrawer To check cards", () => {
     await expect.element(separator).toHaveAttribute("aria-valuemin", "340");
     await expect.element(separator).toHaveAttribute("aria-valuemax", "900");
 
+    await expect.element(separator).toHaveAttribute("tabindex", "0");
+    separator.element().focus();
+    await userEvent.keyboard("{Home}{ArrowLeft}");
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "360");
+    await userEvent.keyboard("{End}{ArrowRight}");
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "880");
+    await userEvent.keyboard("{Enter}");
+
     // Pop-out button opens Tasks window and closes inline drawer.
     await page.getByRole("button", { name: "Pop out Tasks" }).click();
     expect(mocks.openTasksPopout).toHaveBeenCalledTimes(1);
@@ -539,6 +547,32 @@ describe("GoalsDrawer To check cards", () => {
     // Paused goal's open check stays out of active To check and sits quietly in collapsed Paused details.
     await expect.element(page.getByText("Paused · 1 waiting")).toBeVisible();
     await expect.element(page.getByText("Old paused check")).not.toBeVisible();
+  });
+
+  it("sends one answer on repeated shortcuts and keeps the draft on failure", async () => {
+    const pending = Promise.withResolvers<void>();
+    mocks.goalAction.mockReset().mockReturnValueOnce(pending.promise).mockResolvedValue(undefined);
+    mocks.board = {
+      goals: [
+        makeGoal("g", {
+          status: "active",
+          tasks: [makeTask("t-1", "Preview", { status: "working" })],
+          items: [makeItem("q", { kind: "question", files: [], text: "Which cut?" })],
+        }),
+      ],
+      managerId: "mgr",
+      cleanup: { approved: false, running: false, last: null },
+    };
+    await using screen = await render(<GoalsDrawer overGraph />);
+    const input = screen.getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(input, "Second cut");
+    await userEvent.keyboard("{Control>}{Enter}{Enter}{/Control}");
+    expect(mocks.goalAction).toHaveBeenCalledTimes(1);
+    pending.reject(new Error("Delivery failed"));
+    await expect.element(screen.getByText("Delivery failed")).toBeVisible();
+    await expect.element(input).toHaveValue("Second cut");
+    await screen.getByRole("button", { name: "Answer" }).click();
+    expect(mocks.goalAction).toHaveBeenCalledTimes(2);
   });
 
   it("attaches, previews, removes, and submits image files in To check feedback with pre-restart fallback", async () => {
