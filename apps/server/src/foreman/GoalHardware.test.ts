@@ -8,7 +8,7 @@ import {
   type HardwareState,
   type Plan,
 } from "./GoalHardware.ts";
-import type { GoalTask } from "./GoalStore.ts";
+import { noProgress, type GoalTask } from "./GoalStore.ts";
 
 const makeTask = (patch: Partial<GoalTask> = {}): GoalTask => ({
   id: "t-1",
@@ -30,7 +30,12 @@ const makeTask = (patch: Partial<GoalTask> = {}): GoalTask => ({
   held: null,
   pause: null,
   judge: null,
-  provider: null,
+  under: null,
+  context: "auto",
+  words: [],
+  prepRunId: null,
+  announced: null,
+  createdAt: 0,
   model: null,
   status: "waiting",
   round: 0,
@@ -41,8 +46,7 @@ const makeTask = (patch: Partial<GoalTask> = {}): GoalTask => ({
   summary: null,
   files: [],
   build: null,
-  standing: null,
-  progress: { worked: 0, reviewAt: null },
+  progress: noProgress,
   startedAt: null,
   updatedAt: 0,
   ...patch,

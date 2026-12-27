@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -28,7 +25,6 @@ import { GoalStore, type Goal, type GoalTaskPatch } from "./GoalStore.ts";
 /** What the owner says in a session, to the manager and on the board, as on 25 December. */
 
 const MINUTE = 60_000;
-let dir: string;
 let store: GoalStore;
 let now: number;
 let sessions: Map<string, SessionState>;
@@ -104,8 +100,7 @@ const item = (id: string) => store.getItem(id)!;
 const get = (id: string) => store.getTask(id)!;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "goal-owner-"));
-  store = new GoalStore(join(dir, "goals.sqlite"));
+  store = new GoalStore(":memory:");
   store.setMeta("manager", "manager");
   vi.restoreAllMocks();
   now = Date.now();
@@ -154,8 +149,8 @@ beforeEach(() => {
   };
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   store.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 const RENT =

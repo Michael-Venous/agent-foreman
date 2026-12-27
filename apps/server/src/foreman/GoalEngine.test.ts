@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -32,7 +29,6 @@ const idle: SessionState = {
   lastOwnerMessageAt: null,
 };
 
-let dir: string;
 let store: GoalStore;
 let now: number;
 let sessions: Map<string, SessionState>;
@@ -180,8 +176,7 @@ const met = (threadId: string) =>
     .doneWhen.map((c) => ({ item: c.id, text: "ran it", proof: "test.log", met: true }));
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "goals-"));
-  store = new GoalStore(join(dir, "goals.sqlite"));
+  store = new GoalStore(":memory:");
   store.setMeta("manager", "manager");
   now = Date.now();
   sessions = new Map(["manager", "a", "b", "c"].map((id) => [id, idle]));
@@ -205,7 +200,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   store.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 describe("goal engine", () => {
