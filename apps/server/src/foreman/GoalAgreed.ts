@@ -39,7 +39,7 @@ const YES =
   /\b(yes|yeah|yep|sure|ok|okay|fine|good|great|perfect|love|like|approved?|go (ahead|for it)|do (it|that|this)|use|make|change|replace|swap|drop|leave|let['’]?s|want|instead|works|pick|choose|figure out)\b/i;
 /** A clear yes or no. Anything between the two is neither, and never counts as a yes. */
 function answers(words: string): "yes" | "no" | null {
-  if (NO.test(words)) return "no";
+  if (NO.test(words) || /\b(?:reject(?:ed)?|decline(?:d)?)\b/i.test(words)) return "no";
   if (/\bkeep\b/i.test(words) && !/^\W*(yes|ok)/i.test(words)) return "no";
   return YES.test(words) ? "yes" : null;
 }
@@ -85,11 +85,23 @@ export const wordsIn = (value: string) =>
 export const shared = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
   [...a].filter((w) => b.has(w));
 
+// Requirement keys are opaque. Neither a bare number nor part of another key
+// can stand for one, even when the entire suffix happens to be numeric.
+const REQUIREMENT = /(?<![\p{L}\p{N}_-])r-[a-z0-9]{6}(?![\p{L}\p{N}_-])/giu;
+const requirementIds = (text: string): readonly string[] =>
+  text.toLowerCase().match(REQUIREMENT) ?? [];
+
 /** Whether these words are about that part: its number, or most of what it is called. */
 export function names(part: string, words: string): boolean {
-  const [numbers, said] = [numbersIn(part), numbersIn(words)];
+  const ids = requirementIds(part);
+  if (ids.length) {
+    const mentioned = requirementIds(words);
+    return ids.every((id) => mentioned.includes(id));
+  }
+  const description = words.replace(REQUIREMENT, " ");
+  const [numbers, said] = [numbersIn(part), numbersIn(description)];
   const own = wordsIn(part);
-  const hits = shared(own, wordsIn(words)).length;
+  const hits = shared(own, wordsIn(description)).length;
   const most = own.size > 0 && hits >= (own.size < 3 ? own.size : Math.ceil(own.size / 2));
   if (numbers.size === 0) return most;
   if (said.size > 0) return [...numbers].every((n) => said.has(n));
@@ -121,6 +133,8 @@ export function splitParts(parts: readonly string[]): readonly string[] {
 export function partsAnswered(parts: readonly string[], reply: string): readonly string[] | null {
   if (/\b(except|besides|apart from|other than)\b/i.test(reply) && parts.length > 1) return null;
   const named = parts.filter((part) => names(part, reply));
+  // "Both crashes" in an itemized answer does not mean all open requirements.
+  if (requirementIds(reply).length) return named.length ? named : null;
   const coversRest =
     /\b(everything|all of (them|it)|both( of them)?|the rest)\b/i.test(reply) &&
     !/\bnot\b[^.!?]*\b(other|others|rest|all|both|everything|yet)\b/i.test(reply);
@@ -130,21 +144,55 @@ export function partsAnswered(parts: readonly string[], reply: string): readonly
   return points || numbersIn(reply).size > 0 || answers(reply) === null ? null : parts;
 }
 
-/** What is said about one part, up to where the words go on to another. */
+/** Read each named decision in its own clause. Only a Keep instruction
+ * carries across comma-separated objects. Never infer a yes from a previous clause. */
 function aboutPart(part: string, words: string): string {
   const said: string[] = [];
-  let on = false;
-  for (const clause of words.split(/(?<=[.!?,;:])\s+|\n+|\s+(?=but\b)/i)) {
-    if (names(part, clause)) on = true;
-    else if (numbersIn(clause).size > 0 || /\b(others?|rest)\b/i.test(clause)) on = false;
-    if (on) said.push(clause);
+  for (const line of sentences(words)) {
+    const [main, ...exceptions] = line.split(
+      /\b(?:except|besides|apart from|other than|excluding)\b/i,
+    );
+    if (exceptions.some((exception) => identifies(part, exception))) return "";
+    const groups = main!.split(
+      /;|\bbut\b|(?:,\s*|\s+and\s+)(?=(?:approve|keep|reject|decline|send|show|report|check|do not|don['’]t|not|no)\b)/i,
+    );
+    for (const group of groups) {
+      if (!identifies(part, group)) continue;
+      if (TRUSTS.test(group) || /\b(?:trust|discretion)\b/i.test(group)) return "";
+      if (/^\s*keep\b.*\bunchanged\b/i.test(group)) {
+        said.push(group);
+        continue;
+      }
+      let on = false;
+      for (const clause of group.split(/(?<=[,:])\s+/)) {
+        if (identifies(part, clause)) on = true;
+        else if (
+          numbersIn(clause).size ||
+          requirementIds(clause).length ||
+          /\b(others?|rest)\b/i.test(clause)
+        )
+          on = false;
+        if (on) said.push(clause);
+      }
+    }
   }
-  return said.length > 0 ? said.join(" ") : words;
+  // A board answer can target a part by item rather than repeating its label.
+  if (!said.length) return identifies(part, words) ? "" : words;
+  const scoped = said.join(" ");
+  // A request to use or show a requirement isn't permission to depart from it.
+  if (
+    requirementIds(part).length &&
+    answers(scoped) === "yes" &&
+    !/\bapproved?\b|\byes to\b|:\s*yes\b/i.test(scoped)
+  )
+    return "";
+  return scoped;
 }
 
 // "Made with Terraris" reduces to the project name alone. Require the phrase
 // for such labels, both when recording the decision and when reusing it.
 function requiredPhrase(part: string): string | null {
+  if (requirementIds(part).length) return null;
   const phrase = plain(part).replace(/^(?:the|a|an) /, "");
   return phrase.includes(" ") && !numbersIn(part).size && wordsIn(part).size === 1 ? phrase : null;
 }
@@ -157,6 +205,10 @@ function identifies(part: string, words: string): boolean {
 
 /** The same part, though one may call it by more words than the other. */
 function samePart(a: string, b: string): boolean {
+  const left = requirementIds(a);
+  const right = requirementIds(b);
+  if (left.length || right.length)
+    return left.length === right.length && left.every((id) => right.includes(id));
   // A shorter label cannot match a longer required phrase in reverse.
   if (requiredPhrase(a)) return identifies(a, b);
   if (requiredPhrase(b)) return identifies(b, a);
@@ -350,7 +402,7 @@ export function answerTo(
       words: [...new Set(found.map((f) => f.words))].join(" "),
     };
   // A direct "yes" / "no" in the asking session's own chat settles a single-part sole hold.
-  if (parts.length === 1 && options?.soleHold) {
+  if (parts.length === 1 && options?.soleHold && !requirementIds(parts[0]!).length) {
     const part = parts[0]!;
     const scoped = options.threadId
       ? said.filter((m) => m.thread === undefined || m.thread === options.threadId)

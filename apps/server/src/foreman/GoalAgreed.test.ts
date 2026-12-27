@@ -825,3 +825,131 @@ describe("Terraris revamp, i-21c279f9 and i-532f8afa", () => {
     expect(open()).toEqual([old]);
   });
 });
+
+describe("manager chat decisions, #46", () => {
+  const keep =
+    "Keep the agreed Terraris photorealism score, Terraris package, motion previews and small changes to the accepted looks unchanged for the retired cut.";
+  const approve =
+    "Approve supplementary Unreal timings for r-177432 and r-b23e5b with both D3D12 crashes recorded as failures.";
+  const terraris = [
+    "Photorealism score",
+    "Terraris package",
+    "Motion previews",
+    "Small changes to the accepted looks",
+  ];
+  const timings = ["r-177432", "r-b23e5b"];
+  const hold = (parts: readonly string[]) => {
+    report({ state: "question", parts, text: "Depart from the agreed result?" });
+    return open().at(-1)!.id;
+  };
+  const answer = (itemId: string, words: string) => {
+    says(words);
+    said[said.length - 1] = { ...said.at(-1)!, thread: "manager", where: "Manager" };
+    return act({ action: "answer", itemId, text: `“${words}”` });
+  };
+
+  for (const [incident, parts, words, approved] of [
+    ["i-21c279f9", terraris, keep, false],
+    ["i-e46246fe", timings, approve, true],
+  ] as const) {
+    for (const prior of [0, 1]) {
+      it(`replays ${incident} with ${prior} part already decided`, async () => {
+        const remaining = parts.slice(prior);
+        const id = hold(remaining);
+        if (prior) store.addAgreed({ goalId, words, parts: parts.slice(0, prior) });
+        const before = store.listAgreed(goalId);
+        await answer(id, words);
+        expect(store.getItem(id)).toMatchObject({ status: "closed", answer: words });
+        expect(store.listAgreed(goalId).slice(0, -1)).toEqual(before);
+        expect(store.listAgreed(goalId).at(-1)).toMatchObject({ words, parts: remaining });
+        for (const part of parts)
+          expect(allowed(store, goalId, part)).toBe(approved ? words : null);
+        expect(allowed(store, goalId, "Made with Terraris")).toBeNull();
+        expect(allowed(store, goalId, "r-b23e5c")).toBeNull();
+        await expect(act({ action: "answer", itemId: id, text: words })).rejects.toThrow();
+        expect(version()).toBe(before.length + 1);
+      });
+    }
+  }
+
+  it("keeps mixed decisions separate in both directions and leaves unrelated parts open", async () => {
+    const id = hold([...timings, ...terraris]);
+    const mixed =
+      "Approve r-177432 and keep r-b23e5b unchanged. Keep motion previews, but approve the Terraris package.";
+    await answer(id, mixed);
+    expect(open()).toMatchObject([
+      { parts: ["Photorealism score", "Small changes to the accepted looks"] },
+    ]);
+    for (const part of ["r-177432", "Terraris package"])
+      expect(allowed(store, goalId, part)).toBe(mixed);
+    for (const part of ["r-b23e5b", "Motion previews"])
+      expect(allowed(store, goalId, part)).toBeNull();
+  });
+
+  it("does not grant an ID exception on a direct yes or a changed suffix", async () => {
+    const id = hold(["r-b23e5b"]);
+    says("yes");
+    expect(() => report({ state: "answered", about: id, text: "yes" })).toThrow(/finds no message/);
+    expect(open()).toMatchObject([{ id }]);
+    const reply = "Reject r-177432, but approve r-b23e5b.";
+    await answer(id, reply);
+    expect(allowed(store, goalId, "r-177432")).toBeNull();
+    expect(allowed(store, goalId, "r-b23e5b")).toBe(reply);
+  });
+
+  it("never broadens an explicit list to another requirement or a matching number", () => {
+    expect(partsAnswered([...timings, "r-aabbcc"], approve)).toEqual(timings);
+    expect(partsAnswered(["r-b23e5b"], "Approve r-b23e5c.")).toBeNull();
+    expect(names("Film 177432", approve)).toBe(false);
+    expect(names("r-B23E5B", approve)).toBe(true);
+    expect(names("abcdef", "Approve r-abcdef.")).toBe(false);
+  });
+
+  it("keeps an exception out of the list even when the first mention was affirmative", async () => {
+    const id = hold(timings);
+    const words = "Approve r-177432 and r-b23e5b except for r-b23e5b.";
+    await answer(id, words);
+    expect(open()).toMatchObject([{ parts: ["r-b23e5b"] }]);
+    expect(allowed(store, goalId, "r-177432")).toBe(words);
+    expect(allowed(store, goalId, "r-b23e5b")).toBeNull();
+  });
+
+  it("requires whole requirement IDs and leaves exceptions undecided", async () => {
+    const id = hold(timings);
+    for (const words of [
+      "Approve 177432 and b23e5b.",
+      "Approve t-177432 and r-b23e5b0.",
+      "Approve r-177432-extra and other-r-b23e5b.",
+    ]) {
+      await expect(answer(id, words)).rejects.toThrow(/Only the owner/);
+    }
+    await answer(id, "Approve r-177432 except for r-b23e5b.");
+    expect(open()).toMatchObject([{ parts: ["r-b23e5b"] }]);
+    expect(allowed(store, goalId, "r-b23e5b")).toBeNull();
+    expect(allowed(store, goalId, "177432")).toBeNull();
+  });
+
+  it("does not transfer a general yes, trust, an unrelated instruction or an agent quote to the remaining part", async () => {
+    const id = hold(["r-b23e5b"]);
+    const before = version();
+    await expect(act({ action: "answer", itemId: id, text: approve })).rejects.toThrow(
+      /Only the owner/,
+    );
+    for (const words of [
+      "Yes.",
+      "Use your full judgment on r-b23e5b.",
+      "I trust you to approve r-b23e5b at your discretion.",
+      "Approve r-177432, send me r-b23e5b tomorrow.",
+      "Approve r-177432 and send me r-b23e5b tomorrow.",
+      "Use r-b23e5b as a reference.",
+      "Yes please show me r-b23e5b.",
+      "Can we approve r-b23e5b?",
+      "Approve the build. Show me r-b23e5b.",
+    ]) {
+      await expect(answer(id, words)).rejects.toThrow(/Only the owner/);
+    }
+    expect(version()).toBe(before);
+    expect(open()).toMatchObject([{ id }]);
+    expect(allowed(store, goalId, "r-b23e5b")).toBeNull();
+  });
+});
