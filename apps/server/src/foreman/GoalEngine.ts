@@ -763,6 +763,14 @@ function notAsAgreed(
   report: GoalReport,
   said: readonly Said[],
 ): string | null {
+  // A retry for a retired cut must not resurrect its holds or record new decisions.
+  if (report.state === "done" && report.deviations?.length) {
+    const latest = store.listAgreed(task.goalId).at(-1);
+    if (latest && report.version !== latest.version)
+      throw new Error(
+        `Nothing was saved. Compare with version: ${latest.version} before reporting deviations.`,
+      );
+  }
   const deviations = (report.deviations ?? []).filter((d) => d.part.trim());
   const open = deviations.flatMap(({ part, text }) =>
     splitParts([part]).flatMap((one) => {

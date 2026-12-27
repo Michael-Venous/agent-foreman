@@ -701,6 +701,15 @@ describe("Terraris revamp, i-21c279f9 and i-532f8afa", () => {
     expect(() => report({ state: "done", text: "ok", version: prior, deviations: [] })).toThrow(
       /version/,
     );
+    expect(() =>
+      report({
+        state: "done",
+        text: "Retry old preview",
+        version: prior,
+        deviations: [{ part: parts[0]!, text: "7.05" }],
+      }),
+    ).toThrow(/version/);
+    expect(open()).toEqual([]);
     const retry = () =>
       report({
         state: "done",
