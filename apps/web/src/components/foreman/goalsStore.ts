@@ -263,7 +263,7 @@ export function receiveFrames(graph: Frames) {
 }
 
 async function refreshFrames() {
-  if (graphs > 0 || !state.open) return;
+  if (graphs > 0 || (!state.open && watching === 0)) return;
   try {
     const graph = await nodeGraphApi.get();
     if (graphs === 0) receiveFrames(graph);
@@ -394,13 +394,15 @@ export const useGoals = () =>
   );
 
 /** The board, read often enough for lines and dots that move with the work. */
-export function useLiveGoals() {
+export function useLiveGoals(view: "graph" | "tasks" = "graph") {
   useEffect(() => {
     watching++;
     void refreshGoals();
+    // The opener closes its drawer before a standalone Tasks page mounts.
+    if (view === "tasks") void refreshFrames();
     schedule();
     return () => void watching--;
-  }, []);
+  }, [view]);
   return useGoals();
 }
 

@@ -7,7 +7,7 @@ import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { deviceNames } from "./HardwarePolicy";
 import { pollJson, requestJson } from "./nodeGraphApi";
-import { openSystemsPopout, SYSTEMS_POPOUT_NAME } from "./nodesPopoutBridge";
+import { isSystemsPopoutWindow, openSystemsPopout } from "./nodesPopoutBridge";
 import { useResources, type Device } from "./SessionOverview";
 
 type Reading = {
@@ -451,7 +451,7 @@ function SystemsDialog({ close }: { close: () => void }) {
 
 export function SystemsPage() {
   const closeModal = useCloseAppModal();
-  const isPopout = typeof window !== "undefined" && window.name === SYSTEMS_POPOUT_NAME;
+  const isPopout = isSystemsPopoutWindow();
 
   useEffect(() => {
     const prevTitle = document.title;

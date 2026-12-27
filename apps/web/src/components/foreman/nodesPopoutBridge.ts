@@ -21,8 +21,19 @@ export function isChatPopoutWindow(): boolean {
   }
 }
 
+export function isSystemsPopoutWindow(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window.name === SYSTEMS_POPOUT_NAME ||
+      (window.location.pathname === "/systems" &&
+        new URLSearchParams(window.location.search).get("popout") === "1"))
+  );
+}
+
 export function readWindowPinned(): boolean {
   if (typeof window === "undefined") return false;
+  // Pop-outs inherit the opener's window ID and even an explicit "unpinned" preference.
+  if (isSystemsPopoutWindow() || isTasksPopoutWindow()) return true;
   try {
     const stored = sessionStorage.getItem(WINDOW_PIN_STORAGE_KEY);
     if (stored === "1") return true;
@@ -114,7 +125,7 @@ export function openNodesPopoutUrl(): string {
 
 export function openSystemsPopout(): Window | null {
   if (typeof window === "undefined") return null;
-  const win = window.open("/systems", SYSTEMS_POPOUT_NAME, "popup,width=760,height=780");
+  const win = window.open("/systems?popout=1", SYSTEMS_POPOUT_NAME, "popup,width=760,height=780");
   if (win) win.focus();
   return win;
 }

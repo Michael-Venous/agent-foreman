@@ -57,6 +57,7 @@ import {
   setTasksTab,
   toggleFolder,
   useGoals,
+  useLiveGoals,
   type Goal,
   type GoalBoard,
   type GoalItem,
@@ -2310,6 +2311,7 @@ export function GoalsDrawer({ overGraph }: { overGraph: boolean }) {
 }
 
 export function TasksPage() {
+  useLiveGoals("tasks");
   const closeModal = useCloseAppModal();
   const isPopout = isTasksPopoutWindow();
 
