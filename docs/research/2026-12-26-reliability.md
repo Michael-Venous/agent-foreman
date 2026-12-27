@@ -66,4 +66,16 @@ The upgrade script creates a fresh database with the old store. It opens it with
 
 Build `542a0d4` passed empty-state startup and was staged for quiet activation. The combined post-stage run passed 693 server, scheduling and MCP tests, 64 web tests and 7 deployment tests. The isolated upgrade and rollback replay passed again. No active session was restarted.
 
-On 26 December at 22:57, the owner settled `i-6f8b477b` in agreement version 2 with “Keep agent-foreman commits local, no public push.” The commits remain on local `main`. This note is the only change after the staged build.
+On 26 December at 22:57, the owner settled `i-6f8b477b` in agreement version 2 with “Keep agent-foreman commits local, no public push.” The commits remain on local `main`. Commit `e282630` records this decision without changing the staged build.
+
+
+## Itemized decisions, #46
+
+Two manager answers on 26 December stopped after the first part. The stored decisions matched the supplied sentences exactly. Their remaining parts were checked read-only. No live answers were applied.
+
+* **i-21c279f9**. The instruction to keep the agreed items unchanged includes the score, package, motion previews and small changes to accepted looks. Applying it again after the score is settled covers only the last three. It permits no deviation. The separate branding decision stays separate.
+* **i-e46246fe**. The owner approved supplementary Unreal timings for `r-177432` and `r-b23e5b` with both D3D12 crashes recorded as failures. The second ID was lost during word and number matching. The whole ID now names the requirement. Applying the quote after the first ID is settled covers only the second. The saved text retains the crash condition.
+
+Run `pnpm --filter t3 exec vp test run src/foreman/GoalAgreed.test.ts -t '#46'` with the tests from `b8114de`. Eight of ten cases failed on `542a0d4`, including both full and partial replays for each incident. All ten pass with the fix. They check independent outcomes in mixed statements, explicit exclusions, inaccurate IDs, broad trust, unrelated instructions, unverified agent quotes, direct yes and duplicate attempts. All 703 server tests, 7 deployment tests and the SQLite upgrade, rollback and retry rehearsal passed with `542a0d4` as the previous checkout. Both server type checks had 378 existing diagnostics with zero new errors.
+
+After the updated server starts, the manager can recheck each item and submit the original quote against its remaining parts via `goals` with action `answer`. Staging does not replay any answer. To back out the matcher, stage `542a0d4` through the normal installer. Its previous false negatives would return. Neither build requires a schema change.
