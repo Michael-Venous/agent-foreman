@@ -106,6 +106,32 @@ describe("goal folders", () => {
 describe("what is open", () => {
   afterEach(() => void vi.unstubAllGlobals());
 
+  it("shares simultaneous board reads and ignores a stale response after an owner action", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+    });
+    const old = Promise.withResolvers<Response>();
+    const next = [goal("one", [task("1", "a")])];
+    const fetchBoard = vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue(Response.json({ goals: next }));
+    vi.stubGlobal("fetch", fetchBoard);
+    vi.resetModules();
+    const store = await import("./goalsStore");
+    store.receiveFrames({ nodes: [], annotations: frames, legacyMeta: {} });
+    store.toggleFolder("Dev");
+    const reading = Promise.all([store.refreshGoals(), store.refreshGoals()]);
+    expect(fetchBoard).toHaveBeenCalledTimes(1);
+    await store.goalAction({ action: "resume", goalId: "one" });
+    old.resolve(Response.json({ goals: [] }));
+    await reading;
+    store.pickGoal("one");
+    expect(JSON.parse(saved.get("t3:goal-folders")!)).toEqual({ closed: [], picked: "one" });
+  });
+
   it("starts expanded by default, remembers explicit collapses, and reopens ancestors on pickGoal", async () => {
     const saved = new Map<string, string>([
       // Legacy opt-in open list should not leave junctions collapsed after upgrade.

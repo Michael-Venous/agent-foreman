@@ -316,25 +316,38 @@ export function toggleFolder(id: string) {
   setOpened({ closedFolders, picked: hidden ? null : state.picked });
 }
 
+// A poll that started before a successful action must not put old checks back.
+let reading: Promise<void> | null = null;
+
 /** An unchanged board keeps its identity, so an open board does not redraw on every read. */
 const receive = (board: GoalBoard) => {
+  reading = null;
   const next = JSON.stringify(board);
   if (next === raw && state.error === null) return;
   raw = next;
   set({ board, tree: treeOf(board), error: null });
 };
 
-export async function refreshGoals() {
-  try {
-    receive(await requestJson<GoalBoard>("/api/foreman/goals"));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message !== state.error) set({ error: message });
-  }
+export function refreshGoals(): Promise<void> {
+  if (reading) return reading;
+  const pending = requestJson<GoalBoard>("/api/foreman/goals").then(
+    (board) => {
+      if (reading === pending) receive(board);
+    },
+    (error: unknown) => {
+      if (reading !== pending) return;
+      reading = null;
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== state.error) set({ error: message });
+    },
+  );
+  reading = pending;
+  return pending;
 }
 
 function schedule() {
   window.clearTimeout(timer);
+  if (listeners.size === 0) return;
   timer = window.setTimeout(
     async () => {
       if (!document.hidden) await Promise.all([refreshGoals(), refreshFrames()]);
