@@ -1,4 +1,4 @@
-import { GoalsButton, TaskPause, useQueueView } from "./Goals";
+import { GoalsButton, TaskPause, useTaskLayout } from "./Goals";
 import { goalAction, pickGoal, useGraphFrames, useLiveGoals } from "./goalsStore";
 import { taskOfSession } from "./goalStatus";
 import { goalTree, threadNodes } from "./goalFolders";
@@ -602,13 +602,14 @@ export function NodeGraphPage() {
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
   const { board: goalBoard, open: goalsOpen, tab, picked, graphOpened } = useLiveGoals();
-  const [queueView] = useQueueView();
-  const inDrawer = goalsOpen && tab === "goals" && !queueView;
+  const [taskLayout] = useTaskLayout();
+  const inDrawer = goalsOpen && tab === "goals" && taskLayout !== "queue";
   const { closedFolders } = graphOpened;
   const pickedGoal = inDrawer ? picked : graphOpened.picked;
   const selectGoal = useCallback(
-    (id: string | null) => pickGoal(id, inDrawer ? "tasks" : "graph"),
-    [inDrawer],
+    (id: string | null) =>
+      pickGoal(id, inDrawer ? "tasks" : "graph", !inDrawer || taskLayout === "folders"),
+    [inDrawer, taskLayout],
   );
   const goals = useMemo(() => goalBoard?.goals ?? [], [goalBoard]);
   /** A session being added to a goal, or a new goal for one. */

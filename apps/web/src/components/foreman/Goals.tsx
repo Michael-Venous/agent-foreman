@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type ChatImageAttachment } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { readLocalStorageValue, useLocalStorage } from "~/hooks/useLocalStorage";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import {
@@ -18,6 +18,7 @@ import {
   ExternalLinkIcon,
   ImagePlusIcon,
   FolderTreeIcon,
+  TargetIcon,
   ListOrderedIcon,
   ListTodoIcon,
   LoaderIcon,
@@ -1818,7 +1819,16 @@ export function GoalDetails({
   );
 }
 
-function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
+function GoalCard({
+  goal,
+  goals,
+  activeCount,
+}: {
+  goal: Goal;
+  goals: readonly Goal[];
+  activeCount?: number;
+}) {
+  const compact = activeCount !== undefined;
   const { tone, label } = goalStatus(goal);
   const { picked, tree } = useGoals();
   const open = picked === goal.id;
@@ -1828,18 +1838,24 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
     if (open) card.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
   const { done, total } = goalProgress(goal);
-  const now = plain(goalNow(goal));
-  const waits = (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
+  const now = compact ? null : plain(goalNow(goal));
+  const waits = (!compact && tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
   return (
     <article
       ref={card}
-      className="scroll-my-3 rounded-xl border border-border bg-card text-card-foreground"
+      className={cn(
+        "scroll-my-3",
+        !compact && "rounded-xl border border-border bg-card text-card-foreground",
+      )}
     >
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => pickGoal(open ? null : goal.id)}
-        className="flex w-full items-start gap-2 rounded-xl p-3 text-left hover:bg-accent/40"
+        onClick={() => pickGoal(open ? null : goal.id, "tasks", !compact)}
+        className={cn(
+          "flex w-full items-start gap-2 text-left hover:bg-accent/40",
+          compact ? "rounded-md px-2.5 py-2.5" : "rounded-xl p-3",
+        )}
       >
         <ChevronRightIcon
           className={cn(
@@ -1849,13 +1865,22 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
         />
         <span className="min-w-0 flex-1 space-y-1">
           <span className="flex items-start justify-between gap-2">
-            <span className="text-sm leading-tight font-medium">{goal.title}</span>
+            <span className="min-w-0 text-sm leading-tight font-medium [overflow-wrap:anywhere]">
+              {goal.title}
+            </span>
             <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", TONES[tone].text)}>
               <span className={cn("size-2 rounded-full", TONES[tone].dot)} />
-              {label}
+              {activeCount && (tone === "working" || tone === "waiting")
+                ? `${activeCount} active`
+                : label}
             </span>
           </span>
-          {open ? null : <span className="line-clamp-2 text-xs text-muted-foreground">{now}</span>}
+          {activeCount && tone !== "working" && tone !== "waiting" ? (
+            <span className="block text-xs text-violet-500">{activeCount} active</span>
+          ) : null}
+          {open || compact ? null : (
+            <span className="line-clamp-2 text-xs text-muted-foreground">{now}</span>
+          )}
           {open
             ? null
             : waits.map((text) => (
@@ -1863,7 +1888,7 @@ function GoalCard({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
                   {text}
                 </span>
               ))}
-          {total > 0 && goal.status !== "done" ? (
+          {(!compact || open) && total > 0 && goal.status !== "done" ? (
             <span className="flex items-center gap-2">
               <span className="flex h-1 flex-1 gap-0.5" aria-hidden>
                 {Array.from({ length: total }, (_, i) => (
@@ -1999,8 +2024,56 @@ function writeDrawerWidth(width: number): void {
   }
 }
 
-export function useQueueView() {
-  return useLocalStorage("t3:tasks-queue-view", false, Schema.Boolean);
+const TaskLayout = Schema.Literals(["folders", "goals", "queue"]);
+
+export function useTaskLayout() {
+  const previous = readLocalStorageValue("t3:tasks-queue-view", false, Schema.Boolean);
+  return useLocalStorage("t3:tasks-layout", previous ? "queue" : "folders", TaskLayout);
+}
+
+/** Roll up the same activity the queue shows, even if a sibling task needs attention. */
+function MainGoals({ board }: { board: GoalBoard }) {
+  const { active, queued } = taskQueue(board);
+  const counts = new Map<string, number>();
+  for (const { goal } of active) counts.set(goal.id, (counts.get(goal.id) ?? 0) + 1);
+  const open = board.goals.filter((g) => g.status !== "done");
+  const running = open.filter((g) => counts.has(g.id));
+  // The first queued task sets the position of a goal that isn't running yet.
+  const remaining = new Set(
+    [...queued.map((row) => row.goal), ...open].filter((g) => !counts.has(g.id)),
+  );
+
+  return (
+    <section aria-label="Main goals" className="space-y-3">
+      {(
+        [
+          ["Active goals", running],
+          ["Other goals", [...remaining]],
+        ] as const
+      ).map(([label, group]) =>
+        group.length ? (
+          <section key={label} aria-label={label} className="space-y-1">
+            <h3 className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+              {label}
+              <span className="rounded-full bg-muted px-1.5 text-[11px] tabular-nums">
+                {group.length}
+              </span>
+            </h3>
+            <div className="divide-y divide-border/60 rounded-lg border border-border/70">
+              {group.map((goal) => (
+                <GoalCard
+                  key={goal.id}
+                  goal={goal}
+                  goals={board.goals}
+                  activeCount={counts.get(goal.id) ?? 0}
+                />
+              ))}
+            </div>
+          </section>
+        ) : null,
+      )}
+    </section>
+  );
 }
 
 function QueueList({
@@ -2136,11 +2209,12 @@ function TasksPanelContent({
   readonly onPopout?: (() => void) | undefined;
 }) {
   const { tab, board, tree, error, picked } = useGoals();
-  const [queue, setQueue] = useQueueView();
+  const [layout, setLayout] = useTaskLayout();
+  const queue = layout === "queue";
   const list = useRef<HTMLDivElement>(null);
   const openGoal = (id: string) => {
-    pickGoal(id);
-    setQueue(false);
+    pickGoal(id, "tasks", false);
+    setLayout("goals");
   };
   const navigate = useNavigate();
   const environmentId = usePrimaryEnvironmentId();
@@ -2237,7 +2311,7 @@ function TasksPanelContent({
         </button>
       </div>
       {tab === "goals" ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 pt-2">
           <div
             role="group"
             aria-label="Goal layout"
@@ -2245,26 +2319,23 @@ function TasksPanelContent({
           >
             {(
               [
-                ["Folders", FolderTreeIcon, false],
-                ["Queue", ListOrderedIcon, true],
+                ["folders", "Folders", FolderTreeIcon, "Group goals by their frames in Nodes"],
+                ["goals", "Goals", TargetIcon, "One row per goal, active goals first"],
+                ["queue", "Queue", ListOrderedIcon, "Individual tasks in scheduler order"],
               ] as const
-            ).map(([name, Icon, flat]) => (
+            ).map(([value, name, Icon, title]) => (
               <button
                 key={name}
                 type="button"
-                aria-pressed={queue === flat}
-                title={
-                  flat
-                    ? "Active tasks first, then the scheduler's current order"
-                    : "Group goals by their frames in Nodes"
-                }
+                aria-pressed={layout === value}
+                title={title}
                 onClick={() => {
-                  setQueue(flat);
+                  setLayout(value);
                   list.current?.scrollTo(0, 0);
                 }}
                 className={cn(
                   "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-                  queue === flat
+                  layout === value
                     ? "bg-accent text-accent-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
@@ -2274,7 +2345,7 @@ function TasksPanelContent({
               </button>
             ))}
           </div>
-          {queue && checks.length > 0 ? (
+          {layout !== "folders" && checks.length > 0 ? (
             <button
               type="button"
               className="text-xs text-amber-500 hover:underline"
@@ -2307,6 +2378,7 @@ function TasksPanelContent({
                 No goals yet. Tell the manager what you want done, or add one here.
               </p>
             ) : null}
+            {layout === "goals" && board ? <MainGoals board={board} /> : null}
             {queue && board ? <TaskQueue board={board} openGoal={openGoal} /> : null}
             {checks.length > 0 ? (
               <section data-checks aria-label="To check" className="space-y-2">
@@ -2348,7 +2420,7 @@ function TasksPanelContent({
                 </ul>
               </details>
             ) : null}
-            {!queue && tree && tree.folders.length + tree.loose.length > 0 ? (
+            {layout === "folders" && tree && tree.folders.length + tree.loose.length > 0 ? (
               <section aria-label="Open goals" className="space-y-1">
                 {tree.folders.map((folder) => (
                   <Folder key={folder.id} folder={folder} goals={goals} />
@@ -2358,23 +2430,23 @@ function TasksPanelContent({
                     <GoalCard key={goal.id} goal={goal} goals={goals} />
                   ))}
                 </div>
-                {drafts.length > 1 ? (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={start.busy}
-                    title={drafts.map((g) => g.title).join("\n")}
-                    onClick={() =>
-                      void start.run(async () => {
-                        for (const goal of drafts)
-                          await goalAction({ action: "approve", goalId: goal.id });
-                      })
-                    }
-                  >
-                    Start all {drafts.length} drafts
-                  </Button>
-                ) : null}
               </section>
+            ) : null}
+            {!queue && drafts.length > 1 ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={start.busy}
+                title={drafts.map((g) => g.title).join("\n")}
+                onClick={() =>
+                  void start.run(async () => {
+                    for (const goal of drafts)
+                      await goalAction({ action: "approve", goalId: goal.id });
+                  })
+                }
+              >
+                Start all {drafts.length} drafts
+              </Button>
             ) : null}
             <Failure text={start.error} />
             {!queue && finished.length > 0 ? (

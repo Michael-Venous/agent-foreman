@@ -705,7 +705,7 @@ describe("GoalsDrawer To check cards", () => {
 });
 
 it("shows the same flat queue in the drawer, persists it and keeps scheduled tasks separate", async () => {
-  const key = "t3:tasks-queue-view";
+  const key = "t3:tasks-layout";
   const saved = localStorage.getItem(key);
   localStorage.removeItem(key);
   const before = mocks.board;
@@ -760,5 +760,86 @@ it("shows the same flat queue in the drawer, persists it and keeps scheduled tas
     mocks.board = before;
     if (saved === null) localStorage.removeItem(key);
     else localStorage.setItem(key, saved);
+  }
+});
+
+it("shows each top-level goal once, active first, with the queue's priority and no task rows", async () => {
+  const key = "t3:tasks-layout";
+  const oldKey = "t3:tasks-queue-view";
+  const saved = localStorage.getItem(key);
+  const old = localStorage.getItem(oldKey);
+  localStorage.removeItem(key);
+  localStorage.setItem(oldKey, "true");
+  const before = mocks.board;
+  try {
+    mocks.board = {
+      ...before,
+      queueOrder: ["q3", "q4", "q2", "q1"],
+      goals: [
+        makeGoal("later", {
+          title: "Ridge",
+          status: "active",
+          tasks: [makeTask("q1", "Render ridge", { status: "waiting" })],
+        }),
+        makeGoal("paused", {
+          title: "Film",
+          status: "paused",
+          tasks: [makeTask("held", "Render smoke", { status: "working" })],
+        }),
+        makeGoal("live", {
+          title: "Terrain",
+          status: "active",
+          tasks: [
+            makeTask("a", "Generate", { status: "working" }),
+            makeTask("b", "Compare", { status: "preparing" }),
+            makeTask("q2", "Check", { status: "waiting" }),
+            makeTask("c", "Hidden", { status: "cancelled" }),
+          ],
+        }),
+        makeGoal("next", {
+          title: "Water",
+          status: "active",
+          tasks: [
+            makeTask("q3", "Simulate", { status: "waiting" }),
+            makeTask("q4", "Export", { status: "waiting" }),
+          ],
+        }),
+        makeGoal("closed", { title: "Closed", status: "done" }),
+      ],
+    };
+    {
+      await using screen = await render(<GoalsDrawer overGraph={false} />);
+      await expect
+        .element(page.getByRole("button", { name: "Queue", exact: true }))
+        .toHaveAttribute("aria-pressed", "true");
+      await page.getByRole("button", { name: "Goals", exact: true }).click();
+      const rows = Array.from(document.querySelectorAll('[aria-label="Main goals"] article'));
+      expect(rows.map((row) => row.textContent)).toEqual([
+        "Terrain2 active",
+        "WaterWaiting",
+        "RidgeWaiting",
+        "FilmPaused",
+      ]);
+      expect(document.querySelector("[data-task-queue]")).toBeNull();
+      await expect.element(page.getByText("Done · 1")).toBeVisible();
+    }
+    await using screen = await render(<GoalsDrawer overGraph={false} />);
+    await expect
+      .element(page.getByRole("button", { name: "Goals", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect
+      .element(
+        page.getByRole("region", { name: "Active goals" }).getByText("Terrain", { exact: true }),
+      )
+      .toBeVisible();
+  } finally {
+    mocks.board = before;
+    for (const [name, value] of [
+      [key, saved],
+      [oldKey, old],
+    ] as const) {
+      if (value == null) localStorage.removeItem(name);
+      else localStorage.setItem(name, value);
+    }
   }
 });

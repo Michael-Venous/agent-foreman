@@ -300,9 +300,9 @@ const setOpened = (opened: Opened, surface: Surface) => {
   set(surface === "graph" ? { graphOpened: opened } : opened);
 };
 
-/** Opens a goal and any collapsed folders above it, or closes it. */
-export function pickGoal(goalId: string | null, surface: Surface = "tasks") {
-  const above = goalId && state.tree ? folderPath(state.tree, goalId) : [];
+/** The flat goals list can open a goal without touching the folder layout. */
+export function pickGoal(goalId: string | null, surface: Surface = "tasks", revealFolders = true) {
+  const above = revealFolders && goalId && state.tree ? folderPath(state.tree, goalId) : [];
   const closedFolders = new Set((surface === "graph" ? state.graphOpened : state).closedFolders);
   for (const folder of above) closedFolders.delete(folder.id);
   setOpened({ picked: goalId, closedFolders }, surface);

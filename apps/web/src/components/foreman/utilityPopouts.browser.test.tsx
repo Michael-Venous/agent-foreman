@@ -43,6 +43,7 @@ const saved = new Map(
         "foreman:window-owner-id",
         "t3:goals-open",
         "t3:tasks-queue-view",
+        "t3:tasks-layout",
         "t3:goal-folders",
         "t3:node-graph-folders",
       ].map((key) => [key, storage.getItem(key)]),
@@ -109,6 +110,7 @@ it("still lets the main chat follow Nodes", async () => {
 
 it("loads open goals and their folders on the Tasks page after the opener closes the drawer", async () => {
   localStorage.removeItem("t3:tasks-queue-view");
+  localStorage.removeItem("t3:tasks-layout");
   setGoalsOpen(false);
   window.name = TASKS_POPOUT_NAME;
   setWindowPinned(false);
@@ -123,7 +125,15 @@ it("loads open goals and their folders on the Tasks page after the opener closes
     after: [],
     proofs: [],
     doneWhen: [],
-    tasks: [{ id: "t-one", threadId: "studio", status: "working", kind: "work", title: "Edit" }],
+    tasks: [
+      {
+        id: "t-one",
+        threadId: "studio",
+        status: "working",
+        kind: "work",
+        title: "Edit terrain heights",
+      },
+    ],
   };
   mocks.readBoard.mockResolvedValue({
     goals: [goal, { ...goal, id: "g-done", status: "done", tasks: [] }],
@@ -177,9 +187,22 @@ it("loads open goals and their folders on the Tasks page after the opener closes
   expect(JSON.parse(localStorage.getItem("t3:node-graph-folders")!).closed).toEqual([]);
   await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect
-    .element(page.getByRole("region", { name: "Active" }).getByText("Edit", { exact: true }))
+    .element(
+      page
+        .getByRole("region", { name: "Active" })
+        .getByText("Edit terrain heights", { exact: true }),
+    )
     .toBeVisible();
-  expect(localStorage.getItem("t3:tasks-queue-view")).toBe("true");
+  expect(localStorage.getItem("t3:tasks-layout")).toBe(JSON.stringify("queue"));
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  const main = page.getByRole("region", { name: "Main goals" });
+  await expect.element(main.getByText("Alpine", { exact: true })).toBeVisible();
+  await expect
+    .element(main.getByText("Edit terrain heights", { exact: true }))
+    .not.toBeInTheDocument();
+  await main.getByText("Alpine", { exact: true }).click();
+  await expect.element(main.getByText("Edit terrain heights", { exact: true })).toBeVisible();
+  await main.getByText("Alpine", { exact: true }).click();
   await page.getByRole("button", { name: "Folders", exact: true }).click();
   await expect.element(page.getByRole("button", { name: /Blender, 1 goal/ })).toBeVisible();
   await expect.element(folder).toHaveAttribute("aria-expanded", "false");
