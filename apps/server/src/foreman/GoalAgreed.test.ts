@@ -763,6 +763,23 @@ describe("Terraris revamp, i-21c279f9 and i-532f8afa", () => {
     expect(open()).toEqual([hold, gate]);
   });
 
+  it("does not open a duplicate for a direction already incorporated by the manager", () => {
+    const old = proposal();
+    const words =
+      "i want gpt 6.3 astra to do its own pass of the revamp and to use its full judgement";
+    says(words);
+    store.addAgreed({ goalId, words, parts: null });
+    const before = store.listAgreed(goalId);
+    const reply = report({
+      state: "changed",
+      about: "Creative direction of the 17-cut revamp",
+      text: `The owner said “${words}”.`,
+    });
+    expect(open()).toEqual([old]);
+    expect(store.listAgreed(goalId)).toEqual(before);
+    expect(reply).toContain("Already recorded");
+  });
+
   it("does not turn a missing manager quote into another owner question", () => {
     const old = proposal();
     expect(() =>

@@ -1076,6 +1076,15 @@ function record(
         throw new Error(
           "Nothing was saved. Name in about the one part the owner changed, the way they called it.",
         );
+      const latest = store.listAgreed(goal.id).at(-1);
+      // A manager edit may already include the whole direction. A worker's
+      // different label for it must not turn that same quote into a new hold.
+      if (
+        latest?.parts === null &&
+        found.length &&
+        latest.words === found.map((f) => f.words).join(" ")
+      )
+        return "Already recorded. Keep the current agreement. Ask separately before any departure.";
       const decided = parts.flatMap((part) => {
         const words = decisionOn(said, report.text, part, since);
         return words === null ? [] : [{ part, words }];
@@ -1091,7 +1100,6 @@ function record(
       }
       const words = [...new Set(decided.map((d) => d.words))].join(" ");
       if (decided.length > 0) {
-        const latest = store.listAgreed(goal.id).at(-1);
         if (
           !open.length &&
           latest?.words === words &&
