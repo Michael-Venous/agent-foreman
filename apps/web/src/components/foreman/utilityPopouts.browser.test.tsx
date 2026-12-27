@@ -197,8 +197,9 @@ it("loads open goals and their folders on the Tasks page after the opener closes
   await page.getByRole("button", { name: "Goals", exact: true }).click();
   const main = page.getByRole("region", { name: "Main goals" });
   await expect.element(main.getByText("Alpine", { exact: true })).toBeVisible();
+  await expect.element(main.getByText("0 of 1 done")).toBeVisible();
   await expect
-    .element(main.getByText("Edit terrain heights", { exact: true }))
+    .element(main.getByRole("button", { name: "Pause “Edit terrain heights”" }))
     .not.toBeInTheDocument();
   await main.getByText("Alpine", { exact: true }).click();
   await expect.element(main.getByText("Edit terrain heights", { exact: true })).toBeVisible();

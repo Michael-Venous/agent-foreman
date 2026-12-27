@@ -1822,13 +1822,12 @@ export function GoalDetails({
 function GoalCard({
   goal,
   goals,
-  activeCount,
+  flat = false,
 }: {
   goal: Goal;
   goals: readonly Goal[];
-  activeCount?: number;
+  flat?: boolean;
 }) {
-  const compact = activeCount !== undefined;
   const { tone, label } = goalStatus(goal);
   const { picked, tree } = useGoals();
   const open = picked === goal.id;
@@ -1838,24 +1837,18 @@ function GoalCard({
     if (open) card.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
   const { done, total } = goalProgress(goal);
-  const now = compact ? null : plain(goalNow(goal));
-  const waits = (!compact && tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
+  const now = plain(goalNow(goal));
+  const waits = (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
   return (
     <article
       ref={card}
-      className={cn(
-        "scroll-my-3",
-        !compact && "rounded-xl border border-border bg-card text-card-foreground",
-      )}
+      className="scroll-my-3 rounded-xl border border-border bg-card text-card-foreground"
     >
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => pickGoal(open ? null : goal.id, "tasks", !compact)}
-        className={cn(
-          "flex w-full items-start gap-2 text-left hover:bg-accent/40",
-          compact ? "rounded-md px-2.5 py-2.5" : "rounded-xl p-3",
-        )}
+        onClick={() => pickGoal(open ? null : goal.id, "tasks", !flat)}
+        className="flex w-full items-start gap-2 rounded-xl p-3 text-left hover:bg-accent/40"
       >
         <ChevronRightIcon
           className={cn(
@@ -1865,22 +1858,13 @@ function GoalCard({
         />
         <span className="min-w-0 flex-1 space-y-1">
           <span className="flex items-start justify-between gap-2">
-            <span className="min-w-0 text-sm leading-tight font-medium [overflow-wrap:anywhere]">
-              {goal.title}
-            </span>
+            <span className="text-sm leading-tight font-medium">{goal.title}</span>
             <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", TONES[tone].text)}>
               <span className={cn("size-2 rounded-full", TONES[tone].dot)} />
-              {activeCount && (tone === "working" || tone === "waiting")
-                ? `${activeCount} active`
-                : label}
+              {label}
             </span>
           </span>
-          {activeCount && tone !== "working" && tone !== "waiting" ? (
-            <span className="block text-xs text-violet-500">{activeCount} active</span>
-          ) : null}
-          {open || compact ? null : (
-            <span className="line-clamp-2 text-xs text-muted-foreground">{now}</span>
-          )}
+          {open ? null : <span className="line-clamp-2 text-xs text-muted-foreground">{now}</span>}
           {open
             ? null
             : waits.map((text) => (
@@ -1888,7 +1872,7 @@ function GoalCard({
                   {text}
                 </span>
               ))}
-          {(!compact || open) && total > 0 && goal.status !== "done" ? (
+          {total > 0 && goal.status !== "done" ? (
             <span className="flex items-center gap-2">
               <span className="flex h-1 flex-1 gap-0.5" aria-hidden>
                 {Array.from({ length: total }, (_, i) => (
@@ -2031,47 +2015,23 @@ export function useTaskLayout() {
   return useLocalStorage("t3:tasks-layout", previous ? "queue" : "folders", TaskLayout);
 }
 
-/** Roll up the same activity the queue shows, even if a sibling task needs attention. */
 function MainGoals({ board }: { board: GoalBoard }) {
   const { active, queued } = taskQueue(board);
-  const counts = new Map<string, number>();
-  for (const { goal } of active) counts.set(goal.id, (counts.get(goal.id) ?? 0) + 1);
-  const open = board.goals.filter((g) => g.status !== "done");
-  const running = open.filter((g) => counts.has(g.id));
-  // The first queued task sets the position of a goal that isn't running yet.
-  const remaining = new Set(
-    [...queued.map((row) => row.goal), ...open].filter((g) => !counts.has(g.id)),
-  );
+  // Each goal takes its first position in the queue, even when multiple tasks belong to it.
+  const ordered = new Set<Goal>();
+  const paused: Goal[] = [];
+  for (const row of [...active, ...queued]) ordered.add(row.goal);
+  for (const goal of board.goals) {
+    if (goal.status === "done" || ordered.has(goal)) continue;
+    if (goal.status === "paused" || goalStatus(goal).tone === "paused") paused.push(goal);
+    else ordered.add(goal);
+  }
 
   return (
-    <section aria-label="Main goals" className="space-y-3">
-      {(
-        [
-          ["Active goals", running],
-          ["Other goals", [...remaining]],
-        ] as const
-      ).map(([label, group]) =>
-        group.length ? (
-          <section key={label} aria-label={label} className="space-y-1">
-            <h3 className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
-              {label}
-              <span className="rounded-full bg-muted px-1.5 text-[11px] tabular-nums">
-                {group.length}
-              </span>
-            </h3>
-            <div className="divide-y divide-border/60 rounded-lg border border-border/70">
-              {group.map((goal) => (
-                <GoalCard
-                  key={goal.id}
-                  goal={goal}
-                  goals={board.goals}
-                  activeCount={counts.get(goal.id) ?? 0}
-                />
-              ))}
-            </div>
-          </section>
-        ) : null,
-      )}
+    <section aria-label="Main goals" className="space-y-2">
+      {[...ordered, ...paused].map((goal) => (
+        <GoalCard key={goal.id} goal={goal} goals={board.goals} flat />
+      ))}
     </section>
   );
 }
@@ -2320,7 +2280,7 @@ function TasksPanelContent({
             {(
               [
                 ["folders", "Folders", FolderTreeIcon, "Group goals by their frames in Nodes"],
-                ["goals", "Goals", TargetIcon, "One row per goal, active goals first"],
+                ["goals", "Goals", TargetIcon, "One card per goal, active first and paused last"],
                 ["queue", "Queue", ListOrderedIcon, "Individual tasks in scheduler order"],
               ] as const
             ).map(([value, name, Icon, title]) => (

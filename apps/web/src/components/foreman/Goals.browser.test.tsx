@@ -763,7 +763,7 @@ it("shows the same flat queue in the drawer, persists it and keeps scheduled tas
   }
 });
 
-it("shows each top-level goal once, active first, with the queue's priority and no task rows", async () => {
+it("shows each goal card once with active goals first, queued goals in order and paused goals last", async () => {
   const key = "t3:tasks-layout";
   const oldKey = "t3:tasks-queue-view";
   const saved = localStorage.getItem(key);
@@ -804,6 +804,28 @@ it("shows each top-level goal once, active first, with the queue's priority and 
             makeTask("q4", "Export", { status: "waiting" }),
           ],
         }),
+        makeGoal("task-paused", {
+          title: "Stars",
+          status: "active",
+          tasks: [
+            makeTask("off", "Sky", {
+              status: "working",
+              pause: {
+                kind: "pause",
+                words: "Paused on the board",
+                by: "owner",
+                at: 1,
+                thread: null,
+                link: null,
+              },
+            }),
+          ],
+        }),
+        makeGoal("blocked", {
+          title: "Train",
+          status: "active",
+          tasks: [makeTask("stalled", "Build train", { status: "stuck" })],
+        }),
         makeGoal("closed", { title: "Closed", status: "done" }),
       ],
     };
@@ -815,11 +837,18 @@ it("shows each top-level goal once, active first, with the queue's priority and 
       await page.getByRole("button", { name: "Goals", exact: true }).click();
       const rows = Array.from(document.querySelectorAll('[aria-label="Main goals"] article'));
       expect(rows.map((row) => row.textContent)).toEqual([
-        "Terrain2 active",
-        "WaterWaiting",
-        "RidgeWaiting",
-        "FilmPaused",
+        expect.stringMatching(/^Terrain/),
+        expect.stringMatching(/^Water/),
+        expect.stringMatching(/^Ridge/),
+        expect.stringMatching(/^Train/),
+        expect.stringMatching(/^Film/),
+        expect.stringMatching(/^Stars/),
       ]);
+      expect(rows[0]?.textContent).toContain("Working");
+      expect(rows[0]?.textContent).toContain("Generate");
+      expect(rows[0]?.textContent).toContain("0 of 3 done");
+      expect(rows[0]?.textContent).not.toContain("Compare");
+      expect(rows[3]?.textContent).toContain("Manager is on it");
       expect(document.querySelector("[data-task-queue]")).toBeNull();
       await expect.element(page.getByText("Done · 1")).toBeVisible();
     }
@@ -829,7 +858,7 @@ it("shows each top-level goal once, active first, with the queue's priority and 
       .toHaveAttribute("aria-pressed", "true");
     await expect
       .element(
-        page.getByRole("region", { name: "Active goals" }).getByText("Terrain", { exact: true }),
+        page.getByRole("region", { name: "Main goals" }).getByText("Terrain", { exact: true }),
       )
       .toBeVisible();
   } finally {
