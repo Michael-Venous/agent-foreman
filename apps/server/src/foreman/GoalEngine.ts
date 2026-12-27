@@ -608,6 +608,9 @@ export function openGates(store: GoalStore, goalId: string): void {
 const newsOf = (store: GoalStore, taskId: string) =>
   JSON.parse(store.getMeta(newsKey(taskId)) || "[]") as readonly string[];
 
+const keepNews = (store: GoalStore, taskId: string, message: string) =>
+  store.setMeta(newsKey(taskId), JSON.stringify([...newsOf(store, taskId), message]));
+
 const openQuestions = (store: GoalStore, task: GoalTask) =>
   store
     .listItems(task.goalId)
@@ -719,10 +722,10 @@ function proposal(store: GoalStore, task: GoalTask, id: string | undefined, reas
     item.forManager ||
     asksToGoOn(item)
   )
-    throw new Error("Name the exact agreed-part proposal from this task.");
-  if (!reason.trim()) throw new Error("Explain what replaces this proposal in text.");
+    return new Error("Name the exact agreed-part proposal from this task.");
+  if (!reason.trim()) return new Error("Explain what replaces this proposal in text.");
   if (item.status === "closed" && !item.answer?.startsWith(`Withdrawn ${item.id} by `))
-    throw new Error("This question was already settled.");
+    return new Error("This question was already settled.");
   return item;
 }
 
@@ -983,6 +986,7 @@ function record(
     }
     case "withdraw": {
       const item = proposal(store, task, report.about, report.text);
+      if (item instanceof Error) throw item;
       if (item.status === "closed") return "Already withdrawn.";
       const note = withdrawal(item, "session", report.text);
       store.closeItem(item.id, note);
@@ -1844,15 +1848,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   /** A withdrawal leaves the agreement and the evidence untouched. */
   const withdraw = Effect.fnUntraced(function* (task: GoalTask, itemId: string, reason: string) {
-    const item = yield* Effect.try({
-      try: () => proposal(store, task, itemId, reason),
-      catch: (error) => error as Error,
-    });
+    const item = proposal(store, task, itemId, reason);
+    if (item instanceof Error) return yield* Effect.fail(item);
     if (item.status === "closed") return "Already withdrawn.";
     const note = withdrawal(item, "manager", reason);
     if (task.threadId && !FINISHED.has(task.status)) {
       if (atRest(store, task) || task.status === "waiting" || task.status === "stuck") {
-        store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), note]));
+        keepNews(store, task.id, note);
       } else
         yield* runtime.send({
           threadId: task.threadId,
@@ -1900,7 +1902,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         ].join("\n\n");
         // Its start or the message when it goes on has it. Only a session at work gets it now.
         if (atRest(store, task) || (task.status !== "working" && task.status !== "stuck"))
-          store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), news]));
+          keepNews(store, task.id, news);
         else {
           yield* runtime.send({
             threadId: task.threadId!,
@@ -2001,7 +2003,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         "\n\n",
       )}${left.length > 0 ? `\n\nStill for the owner to decide, so build no replacement: ${left.join(", ")}.` : ""}`;
       if (atRest(store, task)) {
-        store.setMeta(newsKey(task.id), JSON.stringify([...newsOf(store, task.id), news]));
+        keepNews(store, task.id, news);
         if (task.status === "stuck") rest(task);
         if (task.status === "gate") yield* tellManager;
         return close();
