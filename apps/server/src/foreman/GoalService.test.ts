@@ -675,7 +675,7 @@ describe("goal actions", () => {
   it("shows names and saves words, and one goal in full", async () => {
     const goalId = only().id;
     await act({ action: "save_goal", goalId, boundaries: "No spending" });
-    await act({
+    const result = await act({
       action: "save_task",
       goalId,
       title: "work",
@@ -687,7 +687,17 @@ describe("goal actions", () => {
     });
     const names = new Map([["s", "film"]]);
     const board = describeGoals(store.listGoals(), names);
-    expect(board).toContain("@ “film” · owner gate · claudeAgent/claude-opus-5-6");
+    expect(result.note).toContain("keeps its current provider and model");
+    expect(board).toContain("@ “film” · owner gate");
+    expect(board).not.toContain("claude-opus-5-6");
+    await act({
+      action: "save_task",
+      goalId,
+      title: "New session",
+      provider: "claudeAgent",
+      model: "claude-opus-5-6",
+    });
+    expect(describeGoals(store.listGoals(), names)).toContain("claudeAgent/claude-opus-5-6");
     expect(board).not.toContain("No spending");
     const full = describeGoals(store.listGoals(), names, true);
     expect(full).toContain("“film” (s)");

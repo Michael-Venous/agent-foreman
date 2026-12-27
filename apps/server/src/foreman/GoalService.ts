@@ -39,6 +39,7 @@ import {
   openTasks,
   reopenTask,
   waitsFor,
+  GoalDeliveryError,
   type GoalEngine,
   type GoalRuntime,
   type SessionState,
@@ -264,7 +265,7 @@ export const makeRuntime = Effect.gen(function* () {
         // An answer or a review can arrive between ticks, after the scheduler checked.
         if (graph.getFrozen(input.threadId))
           return yield* Effect.fail(
-            new Error("The session is frozen. Retry after it is unfrozen."),
+            new GoalDeliveryError("The session is frozen. Retry after it is unfrozen."),
           );
         const result = yield* threads.sendToThread({
           projectId: shell.projectId,
@@ -484,8 +485,12 @@ export const goalActionFields = {
     description:
       "How it is judged; give it for work over an hour. measure or a reference picture's path, what customers have now, target, minimum, `lower: true` when less is better, time limit in hours of work, and fallback: what ships if it misses.",
   }),
-  provider: text,
-  model: text,
+  provider: text.annotate({
+    description: "For a new temporary session. Existing sessions keep their selected provider.",
+  }),
+  model: text.annotate({
+    description: "For a new temporary session. Change an existing session’s model in its chat.",
+  }),
   text,
   letFinish: Schema.optional(Schema.Boolean).annotate({
     description: "On `pause`: let turns under way end by themselves instead of stopping them.",
@@ -824,8 +829,12 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         waitsOn(store, input.after, new Set([target.id, ...(task ? [task.id] : [])]))
       )
         return yield* refuse("These tasks would wait for each other.");
-      if (input.provider && !input.model) return yield* refuse("Give the model with the provider.");
+      if (!!input.provider !== !!input.model)
+        return yield* refuse("Give the model and provider together.");
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
+      if ((sessionId || task?.threadId) && input.provider)
+        note =
+          "This existing session keeps its current provider and model. Change its selection in the session.";
       const under = input.under && (yield* goals.findSession(input.under));
       const devices = input.devices && [...new Set(input.devices)];
       const plan = {
@@ -901,7 +910,12 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         shared: input.shared,
         heavy: input.heavy,
         judge: input.judge,
-        model: input.provider ? { instanceId: input.provider, model: input.model! } : undefined,
+        model:
+          sessionId || (task?.threadId && input.provider)
+            ? null
+            : input.provider
+              ? { instanceId: input.provider, model: input.model! }
+              : undefined,
       } as Parameters<GoalStore["updateTask"]>[1]);
       taskId = saved.id;
       if (

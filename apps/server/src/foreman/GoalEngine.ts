@@ -136,6 +136,10 @@ import type {
  * done, sends finished work to a fresh reviewer, and wakes the manager only for judgment.
  */
 
+export class GoalDeliveryError extends Error {
+  readonly _tag = "GoalDeliveryError";
+}
+
 export interface SessionState {
   readonly exists: boolean;
   readonly idle: boolean;
@@ -1903,7 +1907,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       (!task?.threadId || FINISHED.has(task.status) || atRest(store, task))
     )
       return yield* Effect.fail(
-        new Error("Images need an active session. Resume it before sending feedback."),
+        new GoalDeliveryError("Images need an active session. Resume it before sending feedback."),
       );
     if (item.kind === "review") {
       if (!reply) return yield* Effect.fail(new Error("Say in text what you decided, and why."));
