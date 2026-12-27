@@ -62,4 +62,8 @@ The server and web type checks use `../../node_modules/.bin/effect-tsgo tsrs --n
 
 The upgrade script creates a fresh database with the old store. It opens it with the candidate, retires a proposal, reopens with the old code, then upgrades again and retries. It compares the agreement, files, task gate, proof, other hold and single wake. No schema downgrade is needed. The seven deployment tests exercise the quiet-period guard, rollback and staged client safety. Use `node scripts/deploy.mjs install` in a clean committed worktree for deployment or to replace a waiting build with a known-good revision. Check `node scripts/deploy.mjs status`. Never force a restart during work. On startup health failure the installer restores the previous build. A rollback to the earlier code also restores its unsafe chat-clearing behavior. Avoid relying on automatic chat settlement there. Explicit owner decisions remain the safe path.
 
-The public origin is outside the private-push authorization. Keep these commits local unless a private destination or explicit publishing permission is supplied.
+## Delivery and owner decision
+
+Build `542a0d4` passed empty-state startup and was staged for quiet activation. The combined post-stage run passed 693 server, scheduling and MCP tests, 64 web tests and 7 deployment tests. The isolated upgrade and rollback replay passed again. No active session was restarted.
+
+On 26 December at 22:57, the owner settled `i-6f8b477b` in agreement version 2 with “Keep agent-foreman commits local, no public push.” The commits remain on local `main`. This note is the only change after the staged build.
