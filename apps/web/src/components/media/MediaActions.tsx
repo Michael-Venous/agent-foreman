@@ -34,7 +34,7 @@ import { m } from "../../i18n/messages";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { downloadMedia, readMediaBlob, readMediaPng } from "./mediaContent";
+import { downloadMedia, openMediaInNewTab, readMediaBlob, readMediaPng } from "./mediaContent";
 import { focusedClipboard } from "../../threadPopoutStore";
 
 export interface MediaActionSource {
@@ -105,6 +105,10 @@ export function useMediaActions(source: MediaActionSource) {
   const save = async () => {
     await downloadMedia(await actionUrl(), mediaFileName(source));
   };
+  const openInNewTab = async () => {
+    assertCanReadMedia();
+    await openMediaInNewTab(actionUrl);
+  };
   const copyImage = async () => {
     assertCanReadMedia();
     const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
@@ -133,7 +137,7 @@ export function useMediaActions(source: MediaActionSource) {
         : null;
     return new File([blob], mediaFileName(source), { type: sniffedType ?? reportedType });
   };
-  return { save, copyImage, readAttachmentFile, canReadMedia, assertCanReadMedia };
+  return { save, openInNewTab, copyImage, readAttachmentFile, canReadMedia, assertCanReadMedia };
 }
 
 export function MediaActions({
@@ -145,7 +149,8 @@ export function MediaActions({
   children: ReactElement;
   showTooltip?: boolean;
 }) {
-  const { save, copyImage, canReadMedia, assertCanReadMedia } = useMediaActions(source);
+  const { save, openInNewTab, copyImage, canReadMedia, assertCanReadMedia } =
+    useMediaActions(source);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const menuOpen = useRef(false);
   const reference = source.reference;
@@ -180,6 +185,11 @@ export function MediaActions({
           disabled: !canReadMedia,
         });
       items.push({
+        id: "open-in-new-tab",
+        label: isImage ? m(msg("Open image in new tab")) : m(msg("Open video in new tab")),
+        disabled: unavailable,
+      });
+      items.push({
         id: "save",
         label: isImage ? m(msg("Save image")) : m(msg("Save video")),
         disabled: unavailable,
@@ -203,13 +213,17 @@ export function MediaActions({
               ? m(msg("Could not copy url"))
               : action === "open-file"
                 ? m(msg("Could not open in file viewer"))
-                : action === "save"
+                : action === "open-in-new-tab"
                   ? isImage
-                    ? m(msg("Could not save image"))
-                    : m(msg("Could not save video"))
-                  : action === "copy-image"
-                    ? m(msg("Could not copy image"))
-                    : m(msg("Could not complete media action"));
+                    ? m(msg("Could not open image in new tab"))
+                    : m(msg("Could not open video in new tab"))
+                  : action === "save"
+                    ? isImage
+                      ? m(msg("Could not save image"))
+                      : m(msg("Could not save video"))
+                    : action === "copy-image"
+                      ? m(msg("Could not copy image"))
+                      : m(msg("Could not complete media action"));
       const text =
         action === "copy-full-path" && reference?.kind === "file"
           ? reference.path
@@ -238,6 +252,8 @@ export function MediaActions({
       } else if (action === "open-file") {
         assertCanReadMedia();
         source.onOpenFile?.();
+      } else if (action === "open-in-new-tab") {
+        await openInNewTab();
       } else if (action === "save" || action === "copy-image") {
         progressToast = toastManager.add({
           type: "loading",

@@ -94,6 +94,74 @@ export async function downloadMedia(src: string, name: string): Promise<void> {
   }
 }
 
+function resolveNavigableMediaUrl(src: string): string {
+  const resolved = resolveProtocolRelativeMediaUrl(src);
+  if (/^(?:https?|blob|data):/i.test(resolved)) return resolved;
+  if (typeof window !== "undefined" && window.location?.href) {
+    try {
+      return new URL(resolved, window.location.href).href;
+    } catch {
+      return resolved;
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Opens media in a new browser tab (or external browser on desktop).
+ * Opens the blank tab synchronously before resolving async signed URLs so browser popup blockers
+ * keep the user click activation, and closes the tab if resolving fails.
+ */
+export async function openMediaInNewTab(resolveUrl: () => Promise<string>): Promise<void> {
+  const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
+  if (desktop) {
+    const url = resolveNavigableMediaUrl(await resolveUrl());
+    if (/^https?:/i.test(url)) {
+      const opened = await desktop.openExternal(url);
+      if (!opened) throw new Error(m(msg("Unable to open media in a new tab.")));
+      return;
+    }
+  }
+
+  if (typeof window === "undefined" || typeof window.open !== "function") {
+    throw new Error(m(msg("Opening a new tab is unavailable here.")));
+  }
+
+  const tab = window.open("", "_blank");
+  if (!tab) {
+    throw new Error(
+      m(msg("Pop-up blocked. Allow pop-ups for this site to open media in a new tab.")),
+    );
+  }
+
+  try {
+    const rawUrl = resolveNavigableMediaUrl(await resolveUrl());
+    let targetUrl = rawUrl;
+    let revokeUrl: string | null = null;
+    // Browsers block top-level navigation to data: URLs; convert inline media to a blob URL first.
+    if (/^data:/i.test(rawUrl)) {
+      targetUrl = URL.createObjectURL(await readMediaBlob(rawUrl));
+      revokeUrl = targetUrl;
+    }
+    tab.opener = null;
+    if (/^https?:/i.test(targetUrl) && tab.document?.body) {
+      const link = tab.document.createElement("a");
+      link.href = targetUrl;
+      link.rel = "noreferrer";
+      tab.document.body.append(link);
+      link.click();
+    } else {
+      tab.location.replace(targetUrl);
+    }
+    if (revokeUrl) {
+      setTimeout(() => URL.revokeObjectURL(revokeUrl), 60_000);
+    }
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
+}
+
 export async function readMediaPng(src: string): Promise<Blob> {
   const blob = await readMediaBlob(src);
   if (blob.type.split(";", 1)[0] === "image/png") return blob;

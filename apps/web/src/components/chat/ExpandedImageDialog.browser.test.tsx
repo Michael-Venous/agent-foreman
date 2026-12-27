@@ -157,4 +157,32 @@ describe("ExpandedImageDialog", () => {
     expect(redPixels).toBeGreaterThan(0);
     expect(bluePixels).toBe(0);
   });
+
+  it("opens the image in a new tab from the lightbox toolbar button", async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 32;
+    const src = canvas.toDataURL("image/png");
+    const replace = vi.fn();
+    const close = vi.fn();
+    const fakeTab = { opener: {} as unknown, location: { replace }, close } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(fakeTab);
+    try {
+      await using screen = await render(
+        <ExpandedImageDialog
+          preview={{ images: [{ src, name: "frame.png", mimeType: "image/png" }], index: 0 }}
+          onClose={vi.fn()}
+        />,
+        { router: false },
+      );
+
+      await userEvent.click(screen.getByRole("button", { name: "Open image in new tab" }));
+      await vi.waitFor(() => {
+        expect(openSpy).toHaveBeenCalledWith("", "_blank");
+        expect(replace).toHaveBeenCalledWith(expect.stringMatching(/^blob:/));
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   sessions: new Map<string, Pick<AuthSessionState, "authenticated" | "scopes">>(),
   mint: vi.fn(),
   download: vi.fn(),
+  openInNewTab: vi.fn(),
   png: vi.fn(),
   showMenu: vi.fn(),
   openFile: vi.fn(),
@@ -45,7 +46,11 @@ vi.mock("../../rpc/atomRegistry", () => ({
     },
   },
 }));
-vi.mock("./mediaContent", () => ({ downloadMedia: state.download, readMediaPng: state.png }));
+vi.mock("./mediaContent", () => ({
+  downloadMedia: state.download,
+  openMediaInNewTab: state.openInNewTab,
+  readMediaPng: state.png,
+}));
 vi.mock("../ui/tooltip", () => ({
   Tooltip: "Tooltip",
   TooltipTrigger: "TooltipTrigger",
@@ -110,6 +115,9 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue(AsyncResult.success({ relativeUrl: "/api/assets/image.png", expiresAt: 1 }));
   state.download.mockReset().mockResolvedValue(undefined);
+  state.openInNewTab.mockReset().mockImplementation(async (resolveUrl: () => Promise<string>) => {
+    await resolveUrl();
+  });
   state.png.mockReset().mockResolvedValue(new Blob(["png"], { type: "image/png" }));
   state.showMenu.mockReset().mockResolvedValue(null);
   state.openFile.mockReset();
@@ -158,6 +166,38 @@ it("copies through the desktop main process, which works while the window is unf
   expect(state.clipboard).not.toHaveBeenCalled();
 });
 
+it("opens media in a new tab from both useMediaActions and the context menu", async () => {
+  const source: MediaActionSource = {
+    kind: "image",
+    name: "frame.png",
+    src: "https://host.test/frame.png",
+  };
+  let resolvedUrl: string | null = null;
+  state.openInNewTab.mockImplementationOnce(async (resolveUrl: () => Promise<string>) => {
+    resolvedUrl = await resolveUrl();
+  });
+
+  await useMediaActions(source).openInNewTab();
+  expect(resolvedUrl).toBe("https://host.test/frame.png");
+
+  state.showMenu.mockResolvedValueOnce("open-in-new-tab");
+  openMenu(source);
+  await vi.waitFor(() => {
+    expect(state.showMenu).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "open-in-new-tab",
+          label: "Open image in new tab",
+          disabled: false,
+        }),
+      ]),
+      { x: 1, y: 1 },
+      "mouse",
+    );
+    expect(state.openInNewTab).toHaveBeenCalledTimes(2);
+  });
+});
+
 it.each(["workspace-file"] as const)(
   "disables denied %s byte actions and prevents imperative requests",
   async (_tag) => {
@@ -165,6 +205,7 @@ it.each(["workspace-file"] as const)(
     openMenu(source);
     expect(state.showMenu).toHaveBeenCalledWith(
       expect.arrayContaining([
+        expect.objectContaining({ id: "open-in-new-tab", disabled: true }),
         expect.objectContaining({ id: "save", disabled: true }),
         expect.objectContaining({ id: "copy-image", disabled: true }),
         expect.objectContaining({ id: "open-file", disabled: true }),
@@ -172,9 +213,11 @@ it.each(["workspace-file"] as const)(
       { x: 1, y: 1 },
       "mouse",
     );
+    await expect(useMediaActions(source).openInNewTab()).rejects.toThrow("cannot read host files");
     await expect(useMediaActions(source).save()).rejects.toThrow("cannot read host files");
     await expect(useMediaActions(source).copyImage()).rejects.toThrow("cannot read host files");
     expect(state.mint).not.toHaveBeenCalled();
+    expect(state.openInNewTab).not.toHaveBeenCalled();
     expect(state.download).not.toHaveBeenCalled();
     expect(state.clipboard).not.toHaveBeenCalled();
   },

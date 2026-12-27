@@ -4,6 +4,7 @@ import { useGT } from "gt-react";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  ExternalLinkIcon,
   ImageIcon,
   MessageSquarePlusIcon,
   PencilIcon,
@@ -40,7 +41,10 @@ import { expandedImageKey } from "./ExpandedImagePreview";
 import { registerThreadOverlay } from "./threadOverlayRetention";
 import { mediaReferenceFileName } from "@t3tools/client-runtime/media-reference";
 import { mediaMimeType, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { m } from "../../i18n/messages";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 
 interface ExpandedImageDialogProps {
   preview: ExpandedImagePreview;
@@ -77,6 +81,48 @@ function AttachPreviewFileButton(props: {
       label={label}
     >
       <MessageSquarePlusIcon className="size-3" aria-hidden="true" />
+    </SharedTooltipTrigger>
+  );
+}
+
+function OpenInNewTabPreviewButton(props: {
+  readonly source: MediaActionSource;
+  readonly disabled: boolean;
+}) {
+  const gt = useGT();
+  const { openInNewTab, canReadMedia } = useMediaActions(props.source);
+  const disabled = props.disabled || !canReadMedia;
+  const isImage = props.source.kind === "image";
+  const label = isImage ? gt`Open image in new tab` : gt`Open video in new tab`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          aria-label={label}
+          aria-disabled={disabled}
+          onClick={() => {
+            if (disabled) return;
+            void openInNewTab().catch((error) => {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: isImage
+                    ? gt`Could not open image in new tab`
+                    : gt`Could not open video in new tab`,
+                  description:
+                    thrownErrorMessage(error, m) ?? gt`Unable to open media in a new tab.`,
+                }),
+              );
+            });
+          }}
+          size="icon-micro"
+          variant="overlay"
+        />
+      }
+      label={label}
+    >
+      <ExternalLinkIcon className="size-3" aria-hidden="true" />
     </SharedTooltipTrigger>
   );
 }
@@ -424,6 +470,14 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   <PencilIcon className="size-3" aria-hidden="true" />
                 </SharedTooltipTrigger>
               ) : null}
+              <OpenInNewTabPreviewButton
+                source={actionsSource}
+                disabled={
+                  (item.src === null && actionsSource.asset === undefined) ||
+                  (!isVideo && failedImageSrc === item.src) ||
+                  editing
+                }
+              />
               {onAttachFile ? (
                 <AttachPreviewFileButton
                   source={actionsSource}
