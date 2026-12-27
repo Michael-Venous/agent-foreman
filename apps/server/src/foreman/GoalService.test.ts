@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ChatAttachmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { applyReport, makeGoalEngine } from "./GoalEngine.ts";
@@ -34,6 +35,7 @@ let kicks = 0;
 let sent: string[] = [];
 let sentAttachments: Array<readonly unknown[] | undefined> = [];
 let ahead = 0;
+let delivery: Effect.Effect<void>;
 
 const act = (input: GoalActionInput, actor: GoalActor = owner) =>
   Effect.runPromise(goalAction(goals, input, actor));
@@ -49,6 +51,7 @@ beforeEach(async () => {
   sent = [];
   sentAttachments = [];
   ahead = 0;
+  delivery = Effect.void;
   dir = mkdtempSync(join(tmpdir(), "goal-service-"));
   store = new GoalStore(join(dir, "goals.sqlite"));
   store.setMeta("manager", "manager");
@@ -68,7 +71,7 @@ beforeEach(async () => {
         lastOwnerMessageAt: null,
       }),
     send: ({ text, attachments }) =>
-      Effect.sync(() => (sent.push(text), sentAttachments.push(attachments), "run")),
+      Effect.map(delivery, () => (sent.push(text), sentAttachments.push(attachments), "run")),
     queued: () => Effect.succeed([]),
     revise: () => Effect.succeed(false),
     hurry: () => Effect.void,
@@ -758,4 +761,37 @@ it("resolves item actions against the item's own goal for a delegated manager", 
   expect(store.getItem(other.id)?.status).toBe("open");
   await act({ action: "answer", itemId: local.id, text: "PDF" }, worker);
   expect(store.getItem(local.id)?.answer).toBe("PDF");
+});
+
+it("keeps an owner answer that was already being delivered when the manager withdrew", async () => {
+  const goalId = only().id;
+  store.updateGoal(goalId, { status: "active" });
+  const task = store.createTask(goalId, {
+    title: "Preview",
+    threadId: "worker",
+    status: "working",
+  });
+  const { id: itemId } = store.addItem({
+    goalId,
+    taskId: task.id,
+    kind: "question",
+    parts: ["Motion"],
+    text: "Skip motion?",
+  });
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  delivery = Effect.promise(() => {
+    started.resolve();
+    return finish.promise;
+  });
+  const turn = Semaphore.makeUnsafe(1);
+  goals = { ...goals, together: turn.withPermits(1) };
+  const first = act({ action: "answer", itemId, text: "Keep as agreed", allParts: true });
+  await started.promise;
+  const late = act({ action: "withdraw", itemId, text: "Preview retired" }, manager);
+  finish.resolve();
+  await first;
+  await expect(late).rejects.toThrow(/already settled/);
+  expect(store.getItem(itemId)?.answer).toBe("Keep as agreed");
+  expect(sent).toHaveLength(1);
 });

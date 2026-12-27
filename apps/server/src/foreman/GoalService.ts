@@ -636,7 +636,16 @@ function sharersOf(
 }
 
 /** Every change the board, the manager or another session makes. Returns what it touched. */
-export const goalAction = Effect.fn("foreman.goalAction")(function* (
+export const goalAction = (goals: Goals, input: GoalActionInput, actor: GoalActor) => {
+  const change = applyGoalAction(goals, input, actor);
+  // Read the item and deliver its answer in one turn. Otherwise a withdrawal
+  // can race delivery and overwrite an owner's answer. Batches already hold it.
+  return input.action === "answer" || input.action === "withdraw" || input.action === "dismiss"
+    ? goals.together(change)
+    : change;
+};
+
+const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
   goals: Goals,
   input: GoalActionInput,
   actor: GoalActor,
@@ -1101,7 +1110,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       const from = addressed?.taskId && store.getTask(addressed.taskId);
       if (!addressed || !from || (task && task.id !== from.id))
         return yield* refuse("Name the proposal by itemId.");
-      note = yield* goals.together(engine.withdraw(from, addressed.id, input.text ?? ""));
+      note = yield* engine.withdraw(from, addressed.id, input.text ?? "");
       break;
     }
     case "answer": {

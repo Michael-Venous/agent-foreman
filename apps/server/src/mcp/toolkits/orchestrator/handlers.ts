@@ -127,7 +127,7 @@ const handlers = {
   goal_report: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { goals, threadId } = yield* goalsCaller("goal_report");
-      const result = yield* Effect.try({
+      const report = Effect.try({
         try: () => {
           const goalId = goals.store.taskForThread(threadId)?.goalId;
           const manager =
@@ -137,6 +137,7 @@ const handlers = {
         },
         catch: goalsFailure,
       });
+      const result = yield* goals.together(report);
       yield* goals.kick;
       return { result };
     }),
