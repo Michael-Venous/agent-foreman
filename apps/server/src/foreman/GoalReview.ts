@@ -29,9 +29,11 @@ If the work has already started and has numbers: has the thing the owner asked f
 "Nothing worth changing" is a good answer. Otherwise give at most three points, worst first, each with its source, what it costs if ignored, and what to do. Say what you couldn't check. Last line: \`VERDICT: GO\`, \`VERDICT: CHANGE\` or \`VERDICT: ASK OWNER\`.`;
 
 export type Verdict = "go" | "change" | "ask owner";
-const VERDICT = /\**`?VERDICT:\s*(GO|CHANGE|ASK OWNER)\b`?\**\.?/g;
+// Only a verdict on its own final line counts. Examples and objections in the
+// body of a review must not give a publishing task the go-ahead.
+const VERDICT = /(?:^|\r?\n)[ \t]*\**`?VERDICT:[ \t]*(GO|CHANGE|ASK OWNER)`?\**\.?\s*$/;
 export function verdictOf(answer: string): Verdict | null {
-  const found = [...answer.matchAll(VERDICT)].at(-1);
+  const found = VERDICT.exec(answer);
   return found ? (found[1]!.toLowerCase() as Verdict) : null;
 }
 export const withoutVerdict = (answer: string) => answer.replace(VERDICT, "").trim();
@@ -301,7 +303,7 @@ export function logReview(file: string, row: ReviewRow): void {
     `${oneLine(row.title)} (${row.taskId})`,
     row.trigger,
     row.verdict.toUpperCase(),
-    cut(oneLine(row.found), 900),
+    oneLine(row.found),
     String(row.tokens),
     String(row.minutes),
     "",

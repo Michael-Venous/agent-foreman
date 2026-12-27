@@ -78,6 +78,34 @@ it("takes the last verdict and leaves it out of the message", () => {
   expect(verdictOf("no idea")).toBeNull();
 });
 
+it("does not promote a quoted or provisional verdict to a final go", () => {
+  for (const answer of [
+    "Not VERDICT: GO yet.",
+    "> VERDICT: GO",
+    "VERDICT: GO\nStill waiting for evidence.",
+    "VERDICT: GO if the plan changes",
+  ])
+    expect(verdictOf(answer)).toBeNull();
+});
+
+it("keeps the evidence at the end of a long Go as well as a Change", () => {
+  const file = join(dir, "log.csv");
+  const found = 'Checks passed, "yes". '.repeat(70) + "Restart coverage still unknown.";
+  for (const verdict of ["go", "change"])
+    logReview(file, {
+      at: 0,
+      taskId: "t-1",
+      title: "Build",
+      trigger: "before start",
+      tokens: 9,
+      minutes: 1,
+      verdict,
+      found,
+    });
+  const rows = csvRows(readFileSync(file, "utf8"));
+  expect(rows.slice(1).map((r) => r[4])).toEqual([found, found]);
+});
+
 it("logs each review on its own line and adds what came of it once", () => {
   const file = join(dir, "log.csv");
   const old =
