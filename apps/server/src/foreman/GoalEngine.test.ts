@@ -2535,6 +2535,30 @@ describe("reviews before a start", () => {
     expect(status(it.id)).toBe("working");
   });
 
+  it("reviews the replacement file even when the release label and summary stayed the same", async () => {
+    const g = goal();
+    const build = task(g, "build", { threadId: "b", judge: { measure: "x", hours: 1 } });
+    await tick();
+    applyReport(
+      store,
+      "b",
+      { state: "done", text: "built", files: ["old.zip"], build: "1.0" },
+      now,
+    );
+    end("b");
+    verdict = "Check the release.\nVERDICT: CHANGE";
+    const release = post(g, { after: [build.id] });
+    await settle();
+    expect(sheets[0]).toContain("old.zip");
+    store.updateTask(build.id, { files: ["new.zip"] });
+    await Effect.runPromise(engine.answer(items(g)[0]!.id, "Checked old.zip"));
+    await tick();
+    expect(status(release.id)).toBe("waiting");
+    expect(sheets[1]).toContain("new.zip");
+    expect(sheets[1]).not.toContain("Checked old.zip");
+    expect(told("a")).toEqual([]);
+  });
+
   it("doesn't publish a brief that changed while the session saved its notes", async () => {
     sessions.set("a", { ...idle, hasHistory: true, latestRunRequestedAt: now - MINUTE });
     const it = post(goal("New"));
@@ -2841,7 +2865,14 @@ describe("looks", () => {
     await tick();
     applyReport(store, "a", { state: "look", text: "the light" }, now);
     failSends = true;
-    await Effect.runPromise(engine.answer(open(g)[0]!.id, "Not yet. darker"));
+    const id = open(g)[0]!.id;
+    await expect(Effect.runPromise(engine.answer(id, "Not yet. darker"))).rejects.toThrow(
+      "offline",
+    );
+    expect(open(g)).toHaveLength(1);
+    expect(store.listWakes()).toHaveLength(0);
+    sessions.delete("a");
+    await Effect.runPromise(engine.answer(id, "Not yet. darker"));
     expect(open(g)).toEqual([]);
     expect(store.listWakes().map((w) => w.text)).toEqual([
       expect.stringContaining("the owner on look “the light”: Not yet. darker"),

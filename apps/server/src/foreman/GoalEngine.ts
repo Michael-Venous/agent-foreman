@@ -528,7 +528,7 @@ const roundOf = (task: GoalTask) => `round ${task.round}`;
 
 /** Names a plan, so that a changed one is seen. For what gets published, everything counts. */
 function planOf(store: GoalStore, goal: Goal, task: GoalTask, strict: boolean): string {
-  const state = (t: GoalTask) => [t.round, t.build, t.summary];
+  const state = (t: GoalTask) => [t.id, t.round, t.build, t.summary, t.files];
   const parts = [
     task.brief,
     task.judge,
@@ -1890,11 +1890,23 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             : "That item is already closed.",
         ),
       );
+    if (
+      attachments?.length &&
+      (!task?.threadId || FINISHED.has(task.status) || atRest(store, task))
+    )
+      return yield* Effect.fail(
+        new Error("Images need an active session. Resume it before sending feedback."),
+      );
     if (item.kind === "review") {
       if (!reply) return yield* Effect.fail(new Error("Say in text what you decided, and why."));
       const about = store.getGoal(item.goalId);
       const plan = task?.progress.start?.itemId === item.id;
       if (about && task && plan && !FINISHED.has(task.status)) {
+        if (
+          runtime.needsReview(task) === "publishes" &&
+          task.progress.start?.plan !== planOf(store, about, task, true)
+        )
+          return yield* settleReview(item, "Not used: the release changed before the answer");
         const news = [
           `The ${by}'s answer to the independent review of this plan, which adds to your part:`,
           reply,
@@ -2016,7 +2028,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
       });
       // The owner's word on a look counts, also when its session is gone.
-      yield* item.kind === "look" ? sending.pipe(Effect.catch(() => tellManager)) : sending;
+      yield* item.kind === "look" && !attachments?.length
+        ? sending.pipe(
+            Effect.catch((error) =>
+              Effect.gen(function* () {
+                if ((yield* runtime.session(task.threadId!)).exists)
+                  return yield* Effect.fail(error);
+                yield* tellManager;
+              }),
+            ),
+          )
+        : sending;
       store.updateTask(task.id, { nudges: 0 });
     } else yield* tellManager;
     close();

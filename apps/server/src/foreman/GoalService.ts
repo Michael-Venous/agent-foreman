@@ -261,6 +261,11 @@ export const makeRuntime = Effect.gen(function* () {
     send: (input) =>
       Effect.gen(function* () {
         const shell = yield* shellOf(input.threadId);
+        // An answer or a review can arrive between ticks, after the scheduler checked.
+        if (graph.getFrozen(input.threadId))
+          return yield* Effect.fail(
+            new Error("The session is frozen. Retry after it is unfrozen."),
+          );
         const result = yield* threads.sendToThread({
           projectId: shell.projectId,
           threadId: shell.id,

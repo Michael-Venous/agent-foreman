@@ -646,6 +646,13 @@ describe("goal actions", () => {
         sizeBytes: 128,
       },
     ];
+    store.updateGoal(only().id, { status: "paused" });
+    await expect(
+      act({ action: "answer", itemId: item.id, text: "Match this", attachments }),
+    ).rejects.toThrow(/Resume/);
+    expect(store.getItem(item.id)?.status).toBe("open");
+    expect(sentAttachments).toEqual([]);
+    store.updateGoal(only().id, { status: "active" });
     await act({ action: "answer", itemId: item.id, text: "Match this", attachments });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("Match this");

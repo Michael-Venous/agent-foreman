@@ -29,6 +29,7 @@ import { applyReport, approveGoal, makeGoalEngine, type GoalRuntime } from "./Go
 import { goalDevices, type GoalDevice } from "./GoalHardware.ts";
 import { makeKeeper } from "./GoalQueue.ts";
 import { needsReview } from "./GoalReview.ts";
+import { getNodeGraphStoreForStateDir } from "./NodeGraphStore.ts";
 import { makeRuntime } from "./GoalService.ts";
 import { criterion, getGoalStoreForStateDir, type GoalTaskPatch } from "./GoalStore.ts";
 
@@ -379,7 +380,8 @@ live(
     yield* look;
     const review = store.listItems(goal.id).find((i) => i.kind === "review")!;
     assert.equal(review.status, "open");
-    const answer = "Go ahead. 1. Correct DOCUMENTATION.md:94. 2. Only repack. 3. Copy to core/sell.";
+    const answer =
+      "Go ahead. 1. Correct DOCUMENTATION.md:94. 2. Only repack. 3. Copy to core/sell.";
     yield* engine.answer(review.id, answer, undefined, "manager");
     free = true;
     yield* look;
@@ -396,5 +398,33 @@ live(
       [1, 1, 1],
     );
     assert.lengthOf(all, 1);
+  }),
+);
+
+live(
+  "keeps a frozen session's answer open until a single retry after thaw",
+  Effect.gen(function* () {
+    const { store, engine, goal, task, board } = yield* setup();
+    const graph = getNodeGraphStoreForStateDir((yield* ServerConfig).stateDir);
+    const item = store.addItem({
+      goalId: goal.id,
+      taskId: task().id,
+      kind: "question",
+      text: "Which version?",
+    });
+    const answer = engine.answer(item.id, "Use the previous version");
+    graph.setFrozen("session", true);
+    const before = yield* board;
+    const failed = yield* Effect.flip(answer);
+    assert.include(failed.message, "frozen");
+    assert.equal(store.getItem(item.id)?.status, "open");
+    assert.deepEqual(yield* board, before);
+    graph.setFrozen("session", false);
+    yield* answer;
+    yield* Effect.flip(answer);
+    assert.lengthOf(
+      (yield* board).filter((text) => text.includes("Use the previous version")),
+      1,
+    );
   }),
 );
