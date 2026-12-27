@@ -589,6 +589,16 @@ describe("mid-turn owner steering and single-part chat replies (CCGT incident)",
     );
   });
 
+  it("does not use a yes about another subject as permission for the only hold", () => {
+    report({ state: "question", text: "Replace the rear wing?", parts: ["Rear wing"] });
+    says("Yes, change the lighting");
+    expect(() => report({ state: "answered", text: said.at(-1)!.text })).toThrow(
+      /finds no message/,
+    );
+    expect(open()).toHaveLength(1);
+    expect(allowed(store, goalId, "Rear wing")).toBeNull();
+  });
+
   it("records a direct no reply in chat on a single-part hold without allowing deviation", () => {
     report({ state: "question", text: "Replace the rear wing?", parts: ["Rear wing"] });
     const [holdItem] = open();

@@ -229,14 +229,11 @@ const DIRECTIVE =
   /\b(align\w*|refin\w*|remov\w*|delet\w*|drop\w*|fix\w*|adjust\w*|tweak\w*|red[eo]\w*|match\w*|consider|try|switch|revert|restore|add|move|focus|clean|polish|simplify|rebuild)\b/i;
 /** A short, unambiguous direct yes/no reply in chat to a single open hold. */
 const DIRECT_YES =
-  /^\W*(yes|yeah|yep|yup|sure|ok|okay|fine|approved?|go ahead|do it|do that|sounds good|go for it|lgtm|no (problem|worries|issue))\b/i;
+  /^(?:(?:yes|yeah|yep|sure|ok|okay|fine|approved?|go ahead|do it|do that|sounds good|go for it)(?: please)?\s*)+$/i;
 const DIRECT_NO =
-  /^\W*(no(?! (problem|worries|issue))|nope|nah|don['’]?t|never|keep (it|as agreed|the original))\b/i;
+  /^(?:no|nope|don t|dont|never|keep (?:it|as agreed|the original))(?: keep (?:it|as agreed|the original))?$/i;
 const isDirectReply = (words: string) =>
-  !TRUSTS.test(words) &&
-  numbersIn(words).size === 0 &&
-  answers(words) !== null &&
-  (DIRECT_YES.test(words) || DIRECT_NO.test(words));
+  DIRECT_YES.test(plain(words)) || DIRECT_NO.test(plain(words));
 
 /** The quoted words that say what to do, without trust in general. */
 const deciding = (found: readonly Found[]) =>
