@@ -736,3 +736,26 @@ it("starts nothing while an install waits for the last turns, but never for long
   writeFileSync(join(dir, "installing"), "");
   expect(installing(dir, 1_000)).toBe(false);
 });
+
+it("resolves item actions against the item's own goal for a delegated manager", async () => {
+  const own = only();
+  store.updateGoal(own.id, { managerId: "worker" });
+  const another = store.createGoal({ title: "Elsewhere", result: "No changes" });
+  const question = (goalId: string) =>
+    store.addItem({
+      goalId,
+      taskId: null,
+      kind: "question",
+      text: "Which format?",
+      forManager: true,
+    });
+  const local = question(own.id);
+  const other = question(another.id);
+  for (const action of ["withdraw", "answer"] as const)
+    await expect(
+      act({ action, goalId: own.id, itemId: other.id, text: "PDF" }, worker),
+    ).rejects.toThrow(/different goal/);
+  expect(store.getItem(other.id)?.status).toBe("open");
+  await act({ action: "answer", itemId: local.id, text: "PDF" }, worker);
+  expect(store.getItem(local.id)?.answer).toBe("PDF");
+});

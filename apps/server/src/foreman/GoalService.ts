@@ -649,12 +649,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
   const task = input.taskId ? store.getTask(input.taskId) : null;
   if (input.goalId && !goal) return yield* refuse(`No goal ${input.goalId}.`);
   if (input.taskId && !task) return yield* refuse(`No task ${input.taskId}.`);
-  const proposal = input.action === "withdraw" && input.itemId ? store.getItem(input.itemId) : null;
+  const addressed =
+    (input.action === "withdraw" || input.action === "answer") && input.itemId
+      ? store.getItem(input.itemId)
+      : null;
   const target =
-    goal ?? (task && store.getGoal(task.goalId)) ?? (proposal && store.getGoal(proposal.goalId));
+    goal ?? (task && store.getGoal(task.goalId)) ?? (addressed && store.getGoal(addressed.goalId));
   if (
     target &&
-    ((task && task.goalId !== target.id) || (proposal && proposal.goalId !== target.id))
+    ((task && task.goalId !== target.id) || (addressed && addressed.goalId !== target.id))
   )
     return yield* refuse("That item or task belongs to a different goal.");
   const manages =
@@ -1095,15 +1098,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
       break;
     }
     case "withdraw": {
-      const from = proposal?.taskId && store.getTask(proposal.taskId);
-      if (!proposal || !from || (task && task.id !== from.id))
+      const from = addressed?.taskId && store.getTask(addressed.taskId);
+      if (!addressed || !from || (task && task.id !== from.id))
         return yield* refuse("Name the proposal by itemId.");
-      note = yield* goals.together(engine.withdraw(from, proposal.id, input.text ?? ""));
+      note = yield* goals.together(engine.withdraw(from, addressed.id, input.text ?? ""));
       break;
     }
     case "answer": {
       if (!input.itemId) return yield* refuse("Choose what to answer.");
-      const item = store.getItem(input.itemId);
+      const item = addressed;
       if (!item) return yield* refuse("No such item.");
       touched = store.getGoal(item.goalId);
       if (item.kind === "leftover") {
