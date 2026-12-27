@@ -142,12 +142,31 @@ function aboutPart(part: string, words: string): string {
   return said.length > 0 ? said.join(" ") : words;
 }
 
+// "Made with Terraris" reduces to the project name alone. Require the phrase
+// for such labels, both when recording the decision and when reusing it.
+function requiredPhrase(part: string): string | null {
+  const phrase = plain(part).replace(/^(?:the|a|an) /, "");
+  return phrase.includes(" ") && !numbersIn(part).size && wordsIn(part).size === 1 ? phrase : null;
+}
+
+function identifies(part: string, words: string): boolean {
+  if (!names(part, words)) return false;
+  const phrase = requiredPhrase(part);
+  return !phrase || (" " + plain(words) + " ").includes(" " + phrase + " ");
+}
+
 /** The same part, though one may call it by more words than the other. */
-const samePart = (a: string, b: string) =>
-  names(a, b) ||
-  names(b, a) ||
-  (plain(a) !== "" && ` ${plain(b)} `.includes(` ${plain(a)} `)) ||
-  (plain(b) !== "" && ` ${plain(a)} `.includes(` ${plain(b)} `));
+function samePart(a: string, b: string): boolean {
+  // A shorter label cannot match a longer required phrase in reverse.
+  if (requiredPhrase(a)) return identifies(a, b);
+  if (requiredPhrase(b)) return identifies(b, a);
+  return (
+    names(a, b) ||
+    names(b, a) ||
+    (plain(a) !== "" && (" " + plain(b) + " ").includes(" " + plain(a) + " ")) ||
+    (plain(b) !== "" && (" " + plain(a) + " ").includes(" " + plain(b) + " "))
+  );
+}
 
 export interface Found {
   readonly at: number;
@@ -202,7 +221,7 @@ const decidesOn = (part: string, words: string) =>
   sentences(words).some(
     (line) =>
       !ASKS.test(line) &&
-      names(part, line) &&
+      identifies(part, line) &&
       (!TRUSTS.test(line) || shared(wordsIn(part), wordsIn(line)).length > 0),
   );
 
@@ -320,16 +339,6 @@ export function answerTo(
   }
   const found = parts.flatMap((part) => {
     const decision = decisionOn(said, text, part, item.createdAt);
-    // "Made with Terraris" reduces to the project name alone. Merely naming the
-    // project in a new direction is not a decision on this proposed exception.
-    if (
-      decision &&
-      numbersIn(part).size === 0 &&
-      wordsIn(part).size === 1 &&
-      plain(part).includes(" ") &&
-      !plain(decision).includes(plain(part))
-    )
-      return [];
     // "Send me film 18 when it is ready" names it and decides nothing.
     return decision && answers(aboutPart(part, decision)) !== null
       ? [{ part, words: decision }]
@@ -365,7 +374,7 @@ export function answerTo(
 /** The owner's words that let this part differ. Their latest ones on it count, and only a clear yes. */
 export function allowed(store: GoalStore, goalId: string, part: string, after = 0): string | null {
   const last = decisionsSince(store, goalId).findLast((v) =>
-    v.parts ? v.parts.some((own) => samePart(own, part)) : names(part, v.words),
+    v.parts ? v.parts.some((own) => samePart(own, part)) : identifies(part, v.words),
   );
   return last && last.version > after && answers(aboutPart(part, last.words)) === "yes"
     ? last.words

@@ -763,6 +763,39 @@ describe("Terraris revamp, i-21c279f9 and i-532f8afa", () => {
     expect(open()).toEqual([hold, gate]);
   });
 
+  it("keeps a partial branding approval separate from the remaining package hold", () => {
+    const old = proposal();
+    says("Yes, use the Made with Terraris credit");
+    report({ state: "answered", about: old.id, text: said.at(-1)!.text });
+    expect(store.getItem(old.id)?.parts).toEqual(
+      parts.filter((part) => part !== "Made with Terraris"),
+    );
+    report({ state: "withdraw", about: old.id, text });
+    expect(allowed(store, goalId, "Terraris package")).toBeNull();
+    expect(allowed(store, goalId, "Terraris")).toBeNull();
+    expect(allowed(store, goalId, "Made with Terraris")).toContain("Yes");
+  });
+
+  it("does not treat a general project direction as permission at completion", () => {
+    const old = proposal();
+    const words = "Yes, let Terraris work on the revamp";
+    says(words);
+    store.addAgreed({ goalId, words, parts: null });
+    report({ state: "withdraw", about: old.id, text });
+    const before = version();
+    const part = "Made with Terraris";
+    const result = report({
+      state: "done",
+      text: "Ready",
+      version: before,
+      deviations: [{ part, text: words }],
+    });
+    expect(result).toContain("Not done yet");
+    expect(open()[0]?.parts).toEqual([part]);
+    expect(version()).toBe(before);
+    expect(allowed(store, goalId, part)).toBeNull();
+  });
+
   it("does not open a duplicate for a direction already incorporated by the manager", () => {
     const old = proposal();
     const words =
