@@ -442,7 +442,8 @@ export function describeDevices(devices: readonly LocalDeviceStatus[]) {
               : "free";
     const first = d.waiting.slice(0, 3).map((job) => job.session || "someone");
     const more = d.waiting.length > 3 ? ` and ${d.waiting.length - 3} more` : "";
-    return `${d.id}: ${d.given ? `belongs to ${d.given}; ` : ""}${state}${
+    const scope = d.id === "colab" ? " (reservation only, check runtime in Colab)" : "";
+    return `${d.id}${scope}: ${d.given ? `belongs to ${d.given}; ` : ""}${state}${
       d.waiting.length > 0 ? `; queue: ${first.join(", ")}${more}` : ""
     }${d.total > 0 ? `; ${Math.round(d.used / 1024)}/${Math.round(d.total / 1024)} GB` : ""}`;
   });

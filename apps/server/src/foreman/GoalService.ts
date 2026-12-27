@@ -428,7 +428,8 @@ export const goalActionFields = {
   after: texts,
   ownerGate: Schema.optional(Schema.Boolean),
   devices: Schema.optional(Schema.Array(Schema.Literals(goalDevices))).annotate({
-    description: "Any one will do, best first. [] only if it runs no device jobs, tests included.",
+    description:
+      "Any one will do, best first. [] for no device jobs. Include colab only for portable notebook batches with permission to use existing units.",
   }),
   allDevices: Schema.optional(Schema.Boolean).annotate({
     description: "It needs all of `devices` at once, so it starts when all are free.",
@@ -828,6 +829,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       };
       if ((plan.allDevices || plan.shared) && !plan.devices?.length)
         return yield* refuse("Name the devices too.");
+      if (plan.shared && plan.devices?.includes("colab"))
+        return yield* refuse(
+          "Colab requires an exclusive reservation. Remove shared or choose other devices.",
+        );
       // Each sharer adds its jobs to the owner's queue, so a device has one at most.
       if (plan.shared && (input.shared || input.devices))
         for (const { device, other } of sharersOf(

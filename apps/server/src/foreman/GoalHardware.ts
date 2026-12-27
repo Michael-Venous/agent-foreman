@@ -41,7 +41,7 @@ export interface HardwareState {
 }
 export const unknownHardware: HardwareState = { devices: new Map(), computers: new Map() };
 
-const names: Partial<Record<GoalDevice, string>> = { mac: "Mac" };
+const names: Partial<Record<GoalDevice, string>> = { mac: "Mac", colab: "Colab" };
 export const deviceName = (device: GoalDevice) => names[device] ?? device;
 export const deviceList = (list: readonly GoalDevice[], word: "and" | "or") =>
   list.map(deviceName).join(` ${word} `);
@@ -72,6 +72,7 @@ export function loadsHosts(
 ): readonly HeavyHost[] {
   if (!task.heavy) return [];
   const active = has.length > 0 ? has : task.shared ? (task.devices ?? []) : [];
+  if (active.length === 1 && active[0] === "colab") return [];
   const hosts: HeavyHost[] = [];
   if (active.some((d) => ON_MAIN.has(d))) hosts.push("main");
   if (active.some((d) => ON_RENDER.has(d))) hosts.push("render");
@@ -160,7 +161,9 @@ export function pick(
       return options.length === 1 ? options : [];
     }),
   );
+  // Prefer a free local option to consuming units when both are equally suitable.
   const cost = (d: GoalDevice) =>
+    (d === "colab" ? 0.5 : 0) +
     (plan.owners.has(d) ? 4 : 0) +
     (isClear(plan.hardware, d, task.threadId) ? 0 : 2) +
     (spare.has(d) ? 1 : 0);
@@ -212,15 +215,18 @@ export function hardwareLine(task: GoalTask): string | null {
       : heavyHosts.length === 2
         ? "the main PC's and render PC's memory"
         : "the main PC's memory";
-  const heavy = task.heavy
-    ? ` It may take much of ${hostMemory}; no other heavy goal task runs there meanwhile.`
-    : "";
+  const heavy =
+    task.heavy && heavyHosts.length > 0
+      ? ` It may take much of ${hostMemory}; no other heavy goal task runs there meanwhile.`
+      : "";
   if (task.devices.length === 0)
     return `Hardware: this task has no device, so run no \`gpu\` jobs, tests included. If it turns out to need one, ask the manager with goal_report.${heavy}`;
   if (!satisfied(task))
     return `Hardware: waiting for the ${wants(task)}. You get a message when it is yours. Until then run no \`gpu\` jobs: do other work, then end your turn.${heavy}`;
   if (task.shared)
     return `Hardware: the manager lets you share the ${wants(task)} with the task it belongs to. Run only jobs of a few minutes there, through \`gpu\`; the other session's jobs go first.${heavy}`;
+  if (task.has.includes("colab"))
+    return `Hardware: assigned ${deviceList(task.has, "and")}. Colab is one exclusive reservation, not a running GPU. Follow ~/Assistant/guides/COLAB.md. Hold gpu run colab through notebook cleanup. Verify the paid account and actual CUDA device. If unavailable, release the slot and report the limitation. No top-ups.`;
   const mine = deviceList(task.has, "and");
   return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone until this task is done. Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
     task.has.length > 1 ? "one" : "it"

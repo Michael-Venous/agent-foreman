@@ -406,6 +406,19 @@ describe("goal actions", () => {
     expect(store.getTask(taskId)!.held).toBeNull();
   });
 
+  it("accepts a Colab alternative but prevents shared notebook reservations", async () => {
+    const goalId = only().id;
+    await act(
+      { action: "save_task", goalId, title: "Stills", devices: ["4060", "colab"] },
+      manager,
+    );
+    const task = only().tasks[0]!;
+    expect(task.devices).toEqual(["4060", "colab"]);
+    await expect(
+      act({ action: "save_task", taskId: task.id, shared: true }, manager),
+    ).rejects.toThrow("exclusive reservation");
+  });
+
   it("lets one task at a time share a device, and names the one that does", async () => {
     const goalId = only().id;
     const share = (title: string, devices: readonly "3080"[] | readonly ["3090"], more = {}) =>

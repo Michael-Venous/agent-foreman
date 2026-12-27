@@ -1,3 +1,4 @@
+import { reservationDevices } from "@t3tools/shared/reservationDevices";
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -540,11 +541,9 @@ const BriefTool = Tool.make("update_brief", {
 
 const ResourcesTool = Tool.make("t3_resources", {
   description:
-    "See whose each device is and which ones you may use. Append your workload to the returned shell prefix. The target defaults to your goal task's devices; any = local GPUs. Remote targets require your SSH command. profile = short timed batches. background = submit and return a job ID for gpu wait.",
+    "See whose each device is and which ones you may use. Append your workload to the returned shell prefix. The target defaults to your goal task's devices; any = local GPUs. Remote hosts require SSH. colab locks one slot for a local notebook controller. Verify the paid runtime in Colab and follow ~/Assistant/guides/COLAB.md. profile = short timed batches. background = submit and return a job ID for gpu wait.",
   parameters: Schema.Struct({
-    target: Schema.optional(
-      Schema.Literals(["any", "3090", "4060", "3080", "7600", "mac", "laptop"]),
-    ),
+    target: Schema.optional(Schema.Literals(["any", ...reservationDevices] as const)),
     task: Schema.optional(TrimmedNonEmptyString),
     profile: Schema.optional(Schema.Boolean),
     background: Schema.optional(Schema.Boolean),

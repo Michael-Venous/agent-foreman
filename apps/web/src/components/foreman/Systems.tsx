@@ -34,6 +34,7 @@ const machines = [
   { key: "render", name: "Render PC", ids: ["3080", "7600"] },
   { key: "mac", name: "Mac mini", ids: ["mac"] },
   { key: "laptop", name: "Laptop", ids: ["laptop"] },
+  { key: "colab", name: "Google Colab", ids: ["colab"] },
 ];
 const gb = (mib: number) => (mib / 1024).toFixed(1);
 function DeviceRow({
@@ -69,11 +70,13 @@ function DeviceRow({
     active.find((t) => t.id === holder?.contact) ?? active.find((t) => t.id === holder?.root);
   const mine = !!device.personal;
   const name =
-    device.id === "mac"
-      ? "Apple M4"
-      : device.id === "laptop"
-        ? "Intel Arc 140V"
-        : (deviceNames[device.id] ?? device.id);
+    device.id === "colab"
+      ? "Notebook GPU slot"
+      : device.id === "mac"
+        ? "Apple M4"
+        : device.id === "laptop"
+          ? "Intel Arc 140V"
+          : (deviceNames[device.id] ?? device.id);
   const busy = device.busy || (metric?.utilization ?? 0) > 5;
   const isAutoHold = holder?.autoHold === true;
   const state = mine
@@ -136,7 +139,11 @@ function DeviceRow({
           {state}
         </span>
       </div>
-      {metric && metric.utilization != null ? (
+      {device.id === "colab" ? (
+        <div className="text-[11px] text-muted-foreground">
+          One session at a time. Verify the runtime and balance in Colab.
+        </div>
+      ) : metric && metric.utilization != null ? (
         <div>
           <div className="flex flex-wrap justify-between gap-1 text-[11px] tabular-nums text-muted-foreground">
             <span>
@@ -157,7 +164,9 @@ function DeviceRow({
           </div>
         </div>
       ) : (
-        <div className={"text-[11px] " + (checking ? "text-muted-foreground" : "text-amber-500/90")}>
+        <div
+          className={"text-[11px] " + (checking ? "text-muted-foreground" : "text-amber-500/90")}
+        >
           {checking ? "Checking GPU…" : "GPU telemetry unavailable"}
         </div>
       )}
@@ -338,6 +347,8 @@ function SystemsContent({
         <div className="grid gap-3 sm:grid-cols-2">
           {machines.map((m) => {
             const host = snapshot?.metrics?.[m.key];
+            const cloud = m.key === "colab";
+            if (cloud && !resources?.devices?.some((d) => d.id === m.key)) return null;
             return (
               <section
                 key={m.key}
@@ -354,20 +365,22 @@ function SystemsContent({
                     {m.name}
                   </h3>
                   <div className="mt-1 text-[11px] tabular-nums text-muted-foreground">
-                    {failure
-                      ? "Last reading unavailable"
-                      : host === undefined
-                        ? "Checking…"
-                        : !host
-                          ? "Unreachable"
-                          : [
-                              host.cpu != null ? host.cpu + "% CPU" : "",
-                              host.capacity && host.ram != null
-                                ? gb(host.ram) + " / " + gb(host.capacity) + " GB RAM"
-                                : "",
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
+                    {cloud
+                      ? "Reservations only. No automatic connection or charge."
+                      : failure
+                        ? "Last reading unavailable"
+                        : host === undefined
+                          ? "Checking…"
+                          : !host
+                            ? "Unreachable"
+                            : [
+                                host.cpu != null ? host.cpu + "% CPU" : "",
+                                host.capacity && host.ram != null
+                                  ? gb(host.ram) + " / " + gb(host.capacity) + " GB RAM"
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
                   </div>
                 </div>
                 {m.ids.map((id) => {

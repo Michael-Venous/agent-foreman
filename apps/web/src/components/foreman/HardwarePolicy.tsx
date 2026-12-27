@@ -1,3 +1,4 @@
+import { reservationDevices, type ReservationDevice } from "@t3tools/shared/reservationDevices";
 import { useState } from "react";
 
 export const deviceNames: Record<string, string> = {
@@ -7,8 +8,9 @@ export const deviceNames: Record<string, string> = {
   "7600": "RX 7600",
   mac: "Mac mini",
   laptop: "Laptop",
-};
-const devices = ["4060", "3090", "3080", "7600", "mac", "laptop"];
+  colab: "Google Colab",
+} satisfies Record<ReservationDevice, string>;
+const devices: string[] = [...reservationDevices];
 export type HardwarePolicy = {
   allowed?: string[];
   priority?: Record<string, number>;
@@ -115,7 +117,7 @@ export function SessionHardware({
               value={allowed.includes(id) ? String(priorities[id] ?? 0) : "off"}
               onChange={(e) => setDevice(id, e.target.value)}
             >
-              <option value="0">Shared</option>
+              <option value="0">{id === "colab" ? "On request" : "Shared"}</option>
               <option value="1">P1</option>
               <option value="2">P2</option>
               <option value="3">P3 · First</option>

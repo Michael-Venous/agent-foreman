@@ -1,4 +1,6 @@
-export const devices = ["4060", "3090", "3080", "7600", "mac", "laptop"] as const;
+import { reservationDevices as devices } from "@t3tools/shared/reservationDevices";
+
+export { devices };
 type Device = (typeof devices)[number];
 export interface HardwarePolicy {
   allowed?: Device[];

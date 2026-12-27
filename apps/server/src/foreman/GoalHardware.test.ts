@@ -4,6 +4,7 @@ import {
   heavyBlocks,
   loadsHosts,
   makeComputerWatch,
+  pick,
   waitText,
   type HardwareState,
   type Plan,
@@ -70,6 +71,29 @@ describe("GoalHardware heavy host serialization", () => {
     ]);
     expect(loadsHosts({ heavy: true, devices: ["3080", "mac"] }, ["mac"])).toEqual([]);
     expect(loadsHosts({ heavy: true, devices: ["mac"] }, ["mac"])).toEqual(["main"]);
+  });
+
+  it("reserves Colab only for eligible work and leaves local memory available", () => {
+    const plan: Plan = {
+      hardware: { devices: new Map(), computers: new Map() },
+      owners: new Map(),
+      kept: new Map(),
+      heavy: new Map(),
+      lenders: new Set(),
+      borrowers: new Set(),
+    };
+    const portable = makeTask({ devices: ["colab", "4060"], heavy: true });
+    const local = makeTask({ id: "local", devices: ["4060"] });
+    expect(pick(plan, portable)).toEqual(["4060"]);
+    expect(pick(plan, portable, [local])).toEqual(["colab"]);
+    const busy: Plan = { ...plan, owners: new Map([["4060", local]]) };
+    expect(pick(busy, portable)).toEqual(["colab"]);
+    expect(pick(busy, makeTask({ devices: ["4060"] }))).toBeNull();
+    expect(
+      pick({ ...busy, owners: new Map([...busy.owners, ["colab", local]]) }, portable),
+    ).toBeNull();
+    expect(loadsHosts({ heavy: true, devices: ["colab"] }, ["colab"])).toEqual([]);
+    expect(hardwareLine({ ...portable, has: ["colab"] })).toContain("COLAB.md");
   });
 
   it("serializes render PC heavy tasks independently of main PC heavy tasks", () => {
