@@ -6,7 +6,16 @@ import { fileURLToPath } from "node:url";
 
 import { expect, it } from "vite-plus/test";
 
-import { applyClientFiles, commandsOf, holdBack, recentInstall } from "./deploy.mjs";
+import { makeRuleReader } from "../apps/server/src/foreman/GoalLive.ts";
+import {
+  packRules,
+  publishRules,
+  updateKind,
+  applyClientFiles,
+  commandsOf,
+  holdBack,
+  recentInstall,
+} from "./deploy.mjs";
 
 const work = (command: string, agent = false) => ({ command, agent });
 const left = (...commands: string[]) =>
@@ -254,4 +263,92 @@ it("installs client files live and updates a waiting build so a restart keeps th
 
   fs.rmSync(root, { recursive: true });
   service.remove();
+});
+
+it("chooses live boundaries conservatively, including mixed and pending updates", () => {
+  const web = "apps/web/src/components/foreman/Goals.tsx";
+  const rules = "apps/server/src/foreman/GoalAgreed.ts";
+  expect(updateKind([web])).toBe("client");
+  expect(updateKind([web], true)).toBe("client");
+  expect(updateKind([rules, "apps/server/src/foreman/GoalAgreed.test.ts"])).toBe("rules");
+  expect(updateKind([rules, web])).toBe("both");
+  expect(updateKind([rules], true)).toBe("server");
+  expect(updateKind(["AGENTS.md"])).toBe("none");
+  for (const other of [
+    "apps/server/src/foreman/GoalStore.ts",
+    "apps/server/src/foreman/GoalEngine.ts",
+    "packages/contracts/src/index.ts",
+    "pnpm-lock.yaml",
+    "apps/web/package.json",
+  ])
+    expect(updateKind([web, rules, other])).toBe("server");
+});
+
+it("swaps a full rules bundle without a process restart and rolls back a rejected update", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "deploy-rules-"));
+  try {
+    const entry = fileURLToPath(
+      new URL("../apps/server/src/foreman/GoalRuleSet.ts", import.meta.url),
+    );
+    const base = "1".repeat(40);
+    const revision = "2".repeat(40);
+    const status = () => JSON.parse(fs.readFileSync(join(root, "goal-rules-status.json"), "utf8"));
+    const marker = join(root, `goal-rules-${base}.json`);
+    const seen: string[] = [];
+    const refresh = makeRuleReader(base, root, root, (api) => seen.push(api.plain("Status")));
+    expect(refresh()).toBeNull();
+    expect(status()).toMatchObject({ base, revision: base, pid: process.pid });
+    const testEntry = join(root, "updated.ts");
+    fs.writeFileSync(
+      testEntry,
+      `export * from ${JSON.stringify(entry)}; export const plain = () => 'updated';`,
+    );
+    const bundle = await packRules(testEntry);
+    await publishRules({
+      dir: root,
+      base,
+      revision,
+      bundle,
+      confirm: async () => {
+        expect(refresh()).toBeNull();
+        expect(status()).toMatchObject({ base, revision, pid: process.pid });
+        return true;
+      },
+    });
+    refresh();
+    expect(seen).toEqual(["status", "updated"]);
+    const accepted = fs.readFileSync(marker, "utf8");
+    fs.writeFileSync(testEntry, 'export const plain = () => "incomplete";');
+    await expect(
+      publishRules({
+        dir: root,
+        base,
+        revision: "3".repeat(40),
+        bundle: await packRules(testEntry),
+        confirm: async () => {
+          expect(refresh()).toContain("Incompatible goal rule");
+          return false;
+        },
+      }),
+    ).rejects.toThrow(/acknowledgement/);
+    expect(fs.readFileSync(marker, "utf8")).toBe(accepted);
+    expect(status().revision).toBe(revision);
+    expect(seen).toEqual(["status", "updated"]);
+    fs.writeFileSync(
+      marker,
+      JSON.stringify({ base: "4".repeat(40), revision, digest: bundle.digest }),
+    );
+    expect(refresh()).toContain("Invalid goal rules manifest");
+    fs.writeFileSync(marker, accepted);
+    fs.writeFileSync(
+      join(root, `goal-rules-${bundle.digest}.cjs`),
+      "throw new Error('must never load')",
+    );
+    expect(refresh()).toContain("Incorrect goal rules digest");
+    fs.rmSync(marker);
+    expect(refresh()).toBeNull();
+    expect(seen).toEqual(["status", "updated", "status"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
- * Installs this worktree's committed build as the live server: at the next restart of the app,
- * whatever causes it, or at a moment that interrupts nobody.
+ * Applies committed web and goal-rule edits live. Changes to the server core
+ * share a staged build and wait for a restart that interrupts nobody.
  *
- *   node scripts/deploy.mjs install      build, test the build apart, then leave it waiting
+ *   node scripts/deploy.mjs install      choose live updates or stage the whole build
  *   node scripts/deploy.mjs status       what waits, what stands in the way now, and the last installs
  *
  *   --again "why"   a second install within a day needs a reason
  *   --with "cmd"    a command to run at that moment, for a change elsewhere that belongs to this build;
  *                   run again with UNDO=1 if the earlier build has to come back
  *   --hours 72      how long to look for a quiet moment before giving up
+ *   --full          force a staged server build even for a live-compatible update
  *   --client        client files only; needs no restart, so it installs at once (and updates any waiting build's client)
  *   --live-client   with a full install, also put backwards-compatible client files live right away while the server waits
  *
@@ -24,6 +25,7 @@
  */
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
+import { createHash } from "node:crypto";
 import * as net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -237,7 +239,7 @@ const healthy = async (seconds, url = URL, alive = () => true) => {
 };
 
 /** Starts the new build on an empty state, without the owner's settings or any agent. */
-async function starts() {
+async function starts(revision) {
   const home = fs.mkdtempSync(join(tmpdir(), "deploy-check-"));
   const port = await new Promise((resolve) => {
     const server = net.createServer().listen(0, "127.0.0.1", () => {
@@ -251,10 +253,11 @@ async function starts() {
     { env: { HOME: home, PATH: "/usr/bin", T3CODE_TELEMETRY_ENABLED: "false" }, stdio: "ignore" },
   );
   const ok = await healthy(30, `http://127.0.0.1:${port}/api/health`);
+  const ready = read(join(home, "userdata", "goal-rules-status.json"));
   child.kill();
   await sleep(1000);
   fs.rmSync(home, { recursive: true, force: true });
-  return ok;
+  return ok && ready?.base === revision && ready.pid === child.pid;
 }
 
 /** Leaves the build where every start of the service finds it. */
@@ -402,9 +405,125 @@ function prune(keep) {
       fs.rmSync(join(live, name));
 }
 
+const CLIENT_STATUS = join(DEPLOY, "live-client.json");
+const RULE_STATUS = join(STATE, "goal-rules-status.json");
+const isWeb = (path) => path.startsWith("apps/web/src/") || path.startsWith("apps/web/public/");
+const RULE_FILE =
+  /^apps\/server\/src\/foreman\/Goal(Agreed|Owner|Review|Rounds|Routing|Words)\.ts$/;
+
+/** Only these paths have a live boundary. Shared contracts, dependencies, state,
+ * tool schemas and all unknown changes go through the normal startup checks. */
+export function updateKind(changes, waiting = false) {
+  let web = false;
+  let rules = false;
+  for (const path of changes) {
+    if (isWeb(path)) web = true;
+    else if (RULE_FILE.test(path)) rules = true;
+    else if (
+      !path.startsWith("docs/") &&
+      !/^(?:AGENTS|README)\.md$/.test(path) &&
+      !/\.test\.tsx?$/.test(path)
+    )
+      return "server";
+  }
+  if (rules) return waiting ? "server" : web ? "both" : "rules";
+  return web ? "client" : "none";
+}
+
+function activeRules() {
+  const current = read(RULE_STATUS);
+  if (!current || !/^[a-f0-9]{40}$/.test(current.base) || !/^[a-f0-9]{40}$/.test(current.revision))
+    return null;
+  const pid = run("systemctl", ["--user", "show", SERVICE, "-p", "MainPID", "--value"]);
+  return Number(pid) > 0 && Number(pid) === current.pid ? current : null;
+}
+
+// The server never imports from the checkout. Only a committed, self-contained
+// bundle under dist can be activated, and only by the server it was built for.
+export async function packRules(entry) {
+  const { build } = await import("esbuild");
+  const result = await build({
+    entryPoints: [entry],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node26",
+    write: false,
+  });
+  const bytes = result.outputFiles[0].contents;
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  return { bytes, digest };
+}
+
+export async function publishRules({ dir, base, revision, bundle, confirm }) {
+  const { bytes, digest } = bundle;
+  const file = join(dir, `goal-rules-${digest}.cjs`);
+  const pointer = join(dir, `goal-rules-${base}.json`);
+  const previous = read(pointer);
+  fs.writeFileSync(file + ".new", bytes);
+  fs.renameSync(file + ".new", file);
+  const request = { base, revision, digest };
+  write(pointer, request);
+  try {
+    if (await confirm(request)) return;
+    throw new Error("No live goal-rule acknowledgement. Restored the previous selection.");
+  } catch (cause) {
+    if (read(pointer)?.revision === revision) {
+      if (previous) write(pointer, previous);
+      else fs.rmSync(pointer, { force: true });
+    }
+    throw cause;
+  }
+}
+
+async function updateRules(current, revision) {
+  say("Checking goal and review rules");
+  run(
+    "pnpm",
+    ["--filter", "t3", "exec", "vp", "test", "run", "src/foreman/Goal", "--maxWorkers=3"],
+    { stdio: "inherit" },
+  );
+  const bundle = await packRules(join(root, "apps/server/src/foreman/GoalRuleSet.ts"));
+  if (run("git", ["rev-parse", "HEAD"]) !== revision || run("git", ["status", "--porcelain"]))
+    fail("The worktree changed during the checks. Retry from a clean commit.");
+  if (
+    fs.existsSync(TRYING) ||
+    fs.existsSync(WAITING) ||
+    activeRules()?.revision !== current.revision
+  )
+    fail("The running or waiting build changed. Retry this install.");
+  await publishRules({
+    dir: live,
+    base: current.base,
+    revision,
+    bundle,
+    confirm: async ({ base, digest }) => {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await sleep(1000);
+        const reply = read(RULE_STATUS);
+        if (
+          reply?.base === base &&
+          reply.pid === current.pid &&
+          reply.digest === digest &&
+          reply.revision === revision
+        )
+          return activeRules()?.revision === revision;
+      }
+      return false;
+    },
+  });
+  record(`${revision.slice(0, 7)} goal rules live on ${current.base.slice(0, 7)}`);
+  say("Goal rules active. No service restart.");
+}
+
 async function main() {
   if (mode === "status") {
     const blockers = listed(inTheWay());
+    const active = activeRules();
+    if (active)
+      console.log(
+        `Server: ${active.base.slice(0, 7)}. Live goal rules: ${active.revision.slice(0, 7)}.`,
+      );
     const build = read(WAITING);
     if (build) {
       const clientNote =
@@ -433,10 +552,50 @@ async function main() {
   if (root === LIVE) fail("Run it from a worktree: a build here would replace the files in use.");
   if (run("git", ["status", "--porcelain"]))
     fail("Commit first, so the installed build has a name.");
-  const client = process.argv.includes("--client");
+  const revision = run("git", ["rev-parse", "HEAD"]);
+  if (fs.existsSync(TRYING)) fail("A build is starting. Retry after its health check.");
+  const waiting = read(WAITING);
+  const current = activeRules();
+  const clientStatus = read(CLIENT_STATUS);
+  const requestedClient = process.argv.includes("--client");
+  const full =
+    process.argv.includes("--full") ||
+    option("with") !== undefined ||
+    process.argv.includes("--live-client");
+  if (requestedClient && full) fail("Choose either --client or a full install.");
+  let kind = requestedClient ? "client" : "server";
+  if (!full && !requestedClient) {
+    // A staged server may include API changes absent from the running server.
+    // Only follow it for client edits if its client has already been put live.
+    const baseline = waiting
+      ? (waiting.clientCommit ?? (waiting.liveClient ? waiting.commit : null))
+      : current?.revision;
+    const diff = (from) =>
+      run("git", ["diff", "--name-only", "-z", "--no-renames", from, revision])
+        .split("\0")
+        .filter(Boolean);
+    if (baseline && /^[a-f0-9]{7,40}$/.test(baseline)) {
+      let changes = diff(baseline);
+      // A client install must never advance the baseline for server code.
+      if (
+        !waiting &&
+        clientStatus?.base === current?.base &&
+        /^[a-f0-9]{40}$/.test(clientStatus?.revision)
+      ) {
+        changes = changes
+          .filter((path) => !isWeb(path))
+          .concat(diff(clientStatus.revision).filter(isWeb));
+      }
+      kind = updateKind(changes, !!waiting);
+      if (kind === "none") return say("No runtime changes since the last build.");
+    }
+  }
+  const client = kind === "client" || kind === "both";
   const liveClient = process.argv.includes("--live-client");
+  if (kind === "server" && waiting?.also && !option("with"))
+    fail("The waiting build has a companion command. Preserve it with --with before replacing it.");
   const recent = recentInstall(installs());
-  if (recent && !why && !client)
+  if (recent && !why && kind === "server")
     fail(
       `Already installed within a day: ${recent}\nCollect changes for the next one, or give --again "why".`,
     );
@@ -447,11 +606,20 @@ async function main() {
   )
     fail(`Dependencies differ. Update ${LIVE} and run pnpm install there first.`);
 
+  if (kind === "rules") return updateRules(current, revision);
   say("Building");
   // Through a shell, because pnpm can be a script without a first line that names one.
-  run("bash", ["-c", "pnpm build"], { stdio: ["ignore", "ignore", "inherit"], maxBuffer: 1e9 });
+  run("bash", ["-c", "pnpm build"], {
+    stdio: ["ignore", "ignore", "inherit"],
+    maxBuffer: 1e9,
+    env: { ...process.env, T3_GOAL_BASE: revision },
+  });
   if (client) {
-    const { waiting } = applyClientFiles({ commit });
+    if (fs.existsSync(TRYING) || read(WAITING)?.at !== waiting?.at)
+      fail("The staged server changed during the build. Retry this install.");
+    if (kind === "both") await updateRules(current, revision);
+    applyClientFiles({ commit });
+    if (current) write(CLIENT_STATUS, { base: current.base, revision });
     if (waiting) copy(fileURLToPath(import.meta.url), SCRIPT);
     record(
       waiting
@@ -465,7 +633,7 @@ async function main() {
     );
   }
   say("Starting the build on an empty state");
-  if (!(await starts())) fail("The build does not start. Nothing changed.");
+  if (!(await starts(revision))) fail("The build does not start. Nothing changed.");
   // An earlier one that still waits makes way for this one.
   try {
     run("systemctl", ["--user", "stop", UNIT], { stdio: "ignore" });
@@ -481,6 +649,7 @@ async function main() {
     ...(liveClient ? { liveClient: true } : {}),
   });
   if (liveClient) {
+    if (current) write(CLIENT_STATUS, { base: current.base, revision });
     for (const name of wanted(true).filter((n) => !hashed(n))) put(name);
     record(`${commit} client files installed live (server waiting)`);
   }

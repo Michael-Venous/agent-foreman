@@ -33,7 +33,7 @@ import {
   type Goals,
 } from "./GoalService.ts";
 import { latestProofs } from "./GoalProof.ts";
-import { standing } from "./GoalRounds.ts";
+import { goalRules } from "./GoalLive.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
   getNodeGraphStoreForStateDir,
@@ -148,7 +148,7 @@ const goalBoard = (goals: Goals, graph: T3NodeGraphStore) => {
       proofs: latestProofs(goal),
       tasks: goal.tasks.map(({ progress, ...task }) => ({
         ...task,
-        standing: standing({ judge: task.judge, progress }),
+        standing: goalRules.standing({ judge: task.judge, progress }),
       })),
     })),
     managerId: goals.store.getMeta("manager"),

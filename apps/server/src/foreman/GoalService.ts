@@ -68,43 +68,11 @@ import {
   type GoalView,
   type OwnerWord,
 } from "./GoalStore.ts";
-import {
-  agree,
-  agrees,
-  answerTo,
-  coversEdit,
-  coversSection,
-  fileEdits,
-  keepFiles,
-  openHolds,
-  partsText,
-  quotedFrom,
-} from "./GoalAgreed.ts";
-import {
-  approvesWork,
-  asksToGoOn,
-  ownerMark,
-  ownerQuotes,
-  isNamed,
-  sameThing,
-  wholeWords,
-  wordText,
-} from "./GoalOwner.ts";
-import { hear, resumes } from "./GoalWords.ts";
-import {
-  folderFor,
-  logChanged,
-  logReview,
-  needsReview,
-  ownerWords,
-  reviewLog,
-  reviewText,
-  runReview,
-  stamp,
-  type Said,
-} from "./GoalReview.ts";
+import { goalRules, installedRuleReader } from "./GoalLive.ts";
+
+import type { Said } from "./GoalReview.ts";
 import { makeMail } from "./GoalQueue.ts";
-import { judgeLine, standing } from "./GoalRounds.ts";
+
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
 import { getNodeGraphStoreForStateDir } from "./NodeGraphStore.ts";
@@ -196,7 +164,7 @@ const makeSaid = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   return (chats: readonly string[], since = 0): readonly Said[] =>
-    ownerWords(stateDir, chats, 200, since).map((m) => ({
+    goalRules.ownerWords(stateDir, chats, 200, since).map((m) => ({
       ...m,
       link: formatThreadLink({ environmentId, threadId: ThreadId.make(m.thread!) }, m.where),
     }));
@@ -365,15 +333,18 @@ export const makeRuntime = Effect.gen(function* () {
         { discard: true },
       ),
     hardware: () => Effect.promise(() => hardwareState().catch(() => unknownHardware)),
-    needsReview,
+    needsReview: (task) => goalRules.needsReview(task),
     review: async ({ sheet, threadId, manager }) => {
-      const folder = folderFor(config.stateDir, threadId, sheet);
+      const folder = goalRules.folderFor(config.stateDir, threadId, sheet);
       const chats = [...new Set([threadId, manager].filter((id) => id !== null))];
-      return runReview(reviewText(sheet, ownerWords(config.stateDir, chats), folder), folder);
+      return goalRules.runReview(
+        goalRules.reviewText(sheet, goalRules.ownerWords(config.stateDir, chats), folder),
+        folder,
+      );
     },
-    logReview: (row) => written(() => logReview(reviewLog(), row)),
+    logReview: (row) => written(() => goalRules.logReview(goalRules.reviewLog(), row)),
     logChanged: (at, taskId, changed) =>
-      written(() => logChanged(reviewLog(), at, taskId, changed)),
+      written(() => goalRules.logChanged(goalRules.reviewLog(), at, taskId, changed)),
     jobsEnded,
   };
   return runtime;
@@ -696,16 +667,16 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
     );
   /** Only the owner releases what they still have to decide. */
   const undecided = (goalId: string, of?: string) => {
-    const holds = owner ? [] : openHolds(store, goalId, of);
+    const holds = owner ? [] : goalRules.openHolds(store, goalId, of);
     return holds.length === 0
       ? Effect.void
       : refuse(
-          `The owner still decides ${holds.map((i) => `${i.id}: ${partsText(i)}`).join("; ")}. Answer those first with their exact words.`,
+          `The owner still decides ${holds.map((i) => `${i.id}: ${goalRules.partsText(i)}`).join("; ")}. Answer those first with their exact words.`,
         );
   };
   /** Quotes in the manager's text that code finds in the owner's messages, or doesn't. */
   const quotes = (goalId: string) =>
-    Effect.map(said(goalId), (all) => ownerQuotes(all, input.text ?? "", Date.now()));
+    Effect.map(said(goalId), (all) => goalRules.ownerQuotes(all, input.text ?? "", Date.now()));
   const unknown = (missed: readonly string[]) =>
     !owner && missed.length > 0 && /\bowner\b/i.test(input.text ?? "")
       ? `Code finds no message where the owner said ${missed.map((q) => `“${cut(q, 80)}”`).join(", ")}, so the session gets it as your words.`
@@ -748,9 +719,9 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         : null;
       const edits =
         target && target.approval !== null ? agreedEdits(target, input, edited?.doneWhen) : [];
-      const files = yield* attempt(() => keepFiles(input.agreed ?? []));
+      const files = yield* attempt(() => goalRules.keepFiles(input.agreed ?? []));
       let words = owner ? "Edited on the board" : "";
-      const plans = target ? fileEdits(store, target.id, files) : [];
+      const plans = target ? goalRules.fileEdits(store, target.id, files) : [];
       const had = target ? (store.listAgreed(target.id).at(-1)?.files ?? []) : [];
       const added = files.some((f) => !had.some((k) => k.path === f.path));
       if (
@@ -761,19 +732,19 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       ) {
         // Boundaries often quote the owner themselves, which is as good.
         const quoted = [input.text, input.result, input.boundaries, ...(input.doneWhen ?? [])];
-        const found = quotedFrom(
+        const found = goalRules.quotedFrom(
           yield* said(target.id),
           quoted.filter(Boolean).join("\n"),
           target.createdAt,
         );
         const own = [
           ...edits.flatMap(([name, before, after]) =>
-            coversEdit(found, before, after) ? [] : [name],
+            goalRules.coversEdit(found, before, after) ? [] : [name],
           ),
           ...plans.flatMap(({ name, before, after }) =>
-            coversSection(found, name, before, after) ? [] : [name],
+            goalRules.coversSection(found, name, before, after) ? [] : [name],
           ),
-          ...(added && !agrees(found) ? ["a plan the board doesn't keep yet"] : []),
+          ...(added && !goalRules.agrees(found) ? ["a plan the board doesn't keep yet"] : []),
         ];
         if (own.length > 0)
           return yield* refuse(
@@ -800,7 +771,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       if (target && touched) noteReworded(store, target, touched);
       if (edits.length > 0 || plans.length > 0 || added)
         // Before the approval, this is what the owner will approve.
-        if (target?.approval) agree(store, { goalId: saved.id, words, parts: null, files });
+        if (target?.approval)
+          goalRules.agree(store, { goalId: saved.id, words, parts: null, files });
         else
           store.addAgreed({ goalId: saved.id, words: "Before the approval", parts: null, files });
       const reads = (g: Goal) => JSON.stringify([g.result, g.boundaries, requirementLines(g)]);
@@ -978,20 +950,23 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         const quoted = owner ? null : yield* quotes(task.goalId);
         // Only words that say so: "keep it paused until tomorrow" is no go.
         const last = quoted?.found
-          .map((q) => ({ ...q, words: wholeWords(q) }))
+          .map((q) => ({ ...q, words: goalRules.wholeWords(q) }))
           .filter(({ words }) =>
-            hear(words, pause ? () => true : isNamed([task.title])).some(
-              (h) =>
-                h.kind === (pause ? "pause" : "go") &&
-                (pause || resumes(h.words, sameThing(task.title, h.words) > 0)),
-            ),
+            goalRules
+              .hear(words, pause ? () => true : goalRules.isNamed([task.title]))
+              .some(
+                (h) =>
+                  h.kind === (pause ? "pause" : "go") &&
+                  (pause ||
+                    goalRules.resumes(h.words, goalRules.sameThing(task.title, h.words) > 0)),
+              ),
           )
           .toSorted((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at))
           .at(-1);
         const at = last ? Date.parse(last.message.at) : 0;
         if (!owner && !pause && task.pause!.by === "owner" && at <= task.pause!.at)
           return yield* refuse(
-            `The owner paused it: ${wordText(task.pause!)}. Only a newer go of theirs lifts that. Quote it in text.`,
+            `The owner paused it: ${goalRules.wordText(task.pause!)}. Only a newer go of theirs lifts that. Quote it in text.`,
           );
         const word: OwnerWord = last
           ? {
@@ -1055,7 +1030,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           task,
           input.text?.trim() ?? "",
           owner ? "owner" : "manager",
-          owner || !!quoted?.found.some((q) => approvesWork(wholeWords(q), task.title)),
+          owner ||
+            !!quoted?.found.some((q) =>
+              goalRules.approvesWork(goalRules.wholeWords(q), task.title),
+            ),
         ),
       );
       break;
@@ -1071,7 +1049,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       yield* goals.together(
         engine.approve(
           target,
-          owner || !!quoted?.found.some((q) => approvesWork(wholeWords(q), target.title)),
+          owner ||
+            !!quoted?.found.some((q) =>
+              goalRules.approvesWork(goalRules.wholeWords(q), target.title),
+            ),
         ),
       );
       break;
@@ -1091,8 +1072,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         store,
         again,
         [
-          owner ? `The owner, on the board at ${stamp(Date.now())}: ${note}` : note,
-          ...ownerMark(quoted?.found ?? []),
+          owner ? `The owner, on the board at ${goalRules.stamp(Date.now())}: ${note}` : note,
+          ...goalRules.ownerMark(quoted?.found ?? []),
         ].join("\n\n"),
       );
       if (owner) store.updateTask(again.id, { pause: null });
@@ -1142,21 +1123,21 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         const found = yield* said(item.goalId);
         const asker = (item.taskId ? store.getTask(item.taskId)?.threadId : null) ?? null;
         const soleHold = item.taskId
-          ? openHolds(store, item.goalId, item.taskId).length === 1
-          : openHolds(store, item.goalId).length === 1;
+          ? goalRules.openHolds(store, item.goalId, item.taskId).length === 1
+          : goalRules.openHolds(store, item.goalId).length === 1;
         const decision = yield* attempt(() =>
-          answerTo(found, reply, item, { threadId: asker, soleHold }),
+          goalRules.answerTo(found, reply, item, { threadId: asker, soleHold }),
         );
         if (!decision)
           return yield* refuse(
-            `Only the owner decides this, on the board or in chat. Code finds no message of theirs since ${item.id} was asked that you quote and that decides ${partsText(item)}.`,
+            `Only the owner decides this, on the board or in chat. Code finds no message of theirs since ${item.id} was asked that you quote and that decides ${goalRules.partsText(item)}.`,
           );
         yield* engine.answer(item.id, decision.words, undefined, "manager", decision.parts);
         break;
       }
       const by = owner ? "owner" : "manager";
       const quoted = owner ? null : yield* quotes(item.goalId);
-      if (asksToGoOn(item) && !owner) {
+      if (goalRules.asksToGoOn(item) && !owner) {
         const last = quoted!.found
           .filter((q) => Date.parse(q.message.at) > item.createdAt)
           .toSorted((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at))
@@ -1165,7 +1146,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           return yield* refuse(
             `Only the owner decides this, and code finds no message of theirs since ${item.id} was asked that you quote.`,
           );
-        yield* engine.answer(item.id, wholeWords(last), undefined, "owner", undefined, {
+        yield* engine.answer(item.id, goalRules.wholeWords(last), undefined, "owner", undefined, {
           at: Date.parse(last.message.at),
           ...{ thread: last.message.thread ?? null, link: last.message.link ?? null },
         });
@@ -1211,7 +1192,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           return yield* refuse(
             "That decision holds agreed parts. Answer it or keep as agreed instead.",
           );
-        if (asksToGoOn(item))
+        if (goalRules.asksToGoOn(item))
           return yield* refuse("That question controls a pause. Answer yes or no instead.");
       } else if (item.kind !== "look" && item.kind !== "review") {
         return yield* refuse(`Can't dismiss a ${item.kind} item.`);
@@ -1316,13 +1297,13 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
   const facts = [
     ...hardware,
     ...(task.ownerGate ? ["owner gate"] : []),
-    ...(standing(task) ? [standing(task)!] : []),
+    ...(goalRules.standing(task) ? [goalRules.standing(task)!] : []),
     ...(task.progress.due ? ["reviewer says change"] : []),
     ...(task.model ? [`${task.model.instanceId}/${task.model.model}`] : []),
     ...(task.after.length > 0 ? [`after ${task.after.join(", ")}`] : []),
   ];
   const wait = task.pause
-    ? `Paused: ${wordText(task.pause)}`
+    ? `Paused: ${goalRules.wordText(task.pause)}`
     : task.held !== null && !STARTED.has(task.status)
       ? `On hold: ${task.held}`
       : task.wait;
@@ -1382,9 +1363,9 @@ export function describeGoals(
                   .filter((w) => w.kind === "before" || (full && w.kind === "decision"))
                   .map(
                     (w) =>
-                      `    ${w.kind === "before" ? "Waits for the owner first" : "The owner"}: ${wordText(w)}`,
+                      `    ${w.kind === "before" ? "Waits for the owner first" : "The owner"}: ${goalRules.wordText(w)}`,
                   )),
-            ...(full && t.judge ? [`    Judged on: ${judgeLine(t.judge)}`] : []),
+            ...(full && t.judge ? [`    Judged on: ${goalRules.judgeLine(t.judge)}`] : []),
             ...(full && t.progress.verdict ? [`    Reviewer: ${t.progress.verdict}`] : []),
             ...(full && t.note ? [`    Change requested: ${t.note}`] : []),
           ]),
@@ -1434,9 +1415,9 @@ export const passOwnerWords = Effect.fn("foreman.passOwnerWords")(function* (
   const said = yield* Effect.try({ try: () => goals.said([from]), catch: () => null }).pipe(
     Effect.orElseSucceed(() => []),
   );
-  const { found } = ownerQuotes(said, message, Date.now());
+  const { found } = goalRules.ownerQuotes(said, message, Date.now());
   return {
-    text: [message, ...ownerMark(found)].join("\n\n"),
+    text: [message, ...goalRules.ownerMark(found)].join("\n\n"),
     after: found.length > 0 ? goals.together(goals.engine.passedOn(to, found)) : Effect.void,
   };
 });
@@ -1471,13 +1452,20 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfig;
     const store = getGoalStoreForStateDir(config.stateDir);
+    const readRules = installedRuleReader(config.stateDir);
+    const refreshRules = Effect.suspend(() => {
+      const problem = readRules();
+      return problem
+        ? Effect.logWarning("foreman.goals.ruleUpdateFailed", { problem })
+        : Effect.void;
+    });
+    yield* refreshRules;
     const engine = makeGoalEngine(store, yield* makeRuntime);
     const turn = yield* Semaphore.make(1);
     const scope = yield* Effect.scope;
     const run = turn.withPermits(1)(
-      Effect.suspend(() =>
-        installing(config.stateDir, Date.now()) ? Effect.void : engine.tick,
-      ).pipe(
+      refreshRules.pipe(
+        Effect.andThen(() => (installing(config.stateDir, Date.now()) ? Effect.void : engine.tick)),
         Effect.catchCause((cause) => Effect.logWarning("foreman.goals.tickFailed", { cause })),
       ),
     );

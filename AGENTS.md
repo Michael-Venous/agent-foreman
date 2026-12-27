@@ -18,3 +18,5 @@ Client-only changes need no restart when the server bundle is unchanged: `node s
 
 - Keep runtime state in `~/.local/state/agent-foreman/`. Keep databases, logs, credentials and transcripts outside Git. Delete native provider histories only through the reviewed cleanup in `src/foreman/SessionCleanup.ts` and `SessionPruneService.ts`.
 - Commit and push finished changes to `main` without attribution trailers. Preserve the gitleaks hook and [upstream MIT attribution](THIRD_PARTY_MIT_T3CODE.txt).
+
+Use plain `node scripts/deploy.mjs install` first. It detects web edits and the stateless rules in `apps/server/src/foreman/GoalRuleSet.ts`. Web edits take effect on reload. Compatible rules run focused tests, swap between board ticks and require acknowledgement from the same server process. The daily limit applies to full server installs. `--full` stages even live-compatible edits for the next quiet start. Keep state, subscriptions, tool schemas and migrations outside the rules entry.

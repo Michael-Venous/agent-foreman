@@ -24,7 +24,7 @@ import {
   type NodeGraphAssignment,
   type NodeGraphSnapshot,
 } from "../../../foreman/NodeGraphStore.ts";
-import { describeAgreed } from "../../../foreman/GoalAgreed.ts";
+import { goalRules } from "../../../foreman/GoalLive.ts";
 import { STARTED, applyReport } from "../../../foreman/GoalEngine.ts";
 import { isJob } from "../../../foreman/SubmittedJobs.ts";
 import { hardwareLine } from "../../../foreman/GoalHardware.ts";
@@ -105,7 +105,7 @@ const handlers = {
       if (action === "agreed") {
         const goal = goals.store.getGoal(input.goalId ?? "");
         return goal
-          ? { result: describeAgreed(goals.store, goal) }
+          ? { result: goalRules.describeAgreed(goals.store, goal) }
           : yield* goalsFailure("Choose a goal with goalId.");
       }
       const actor = { kind: "session", threadId } as const;
