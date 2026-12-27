@@ -143,6 +143,7 @@ const goalBoard = (goals: Goals, graph: T3NodeGraphStore) => {
     offGraphLast = null;
   }
   return {
+    queueOrder: goals.engine.queueOrder(),
     goals: goals.store.listGoals({ finished: 30 }).map((goal) => ({
       ...goal,
       proofs: latestProofs(goal),

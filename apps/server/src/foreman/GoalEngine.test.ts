@@ -1557,6 +1557,20 @@ describe("hardware", () => {
     expect(told("a").filter((t) => t.includes("yours alone"))).toHaveLength(1);
   });
 
+  it("reports pending tasks in scheduling order, excluding active, dependent and held work", async () => {
+    const first = task(goal("Film"), "render", { threadId: "a", devices: ["3090"] });
+    const second = task(goal("Document"), "cover", { threadId: "b", devices: ["3090"] });
+    const last = task(goal("Load"), "load", { threadId: "c", devices: ["3090"] });
+    task(goal("Hold"), "later", { devices: ["3090"], held: "later" });
+    task(goal("After"), "finish", { after: [last.id] });
+    await tick();
+    expect(status(first.id)).toBe("working");
+    expect(engine.queueOrder()).toEqual([second.id, last.id]);
+    done("a");
+    await tick();
+    expect(engine.queueOrder()).toEqual([last.id]);
+  });
+
   it("starts a task only when the last session's running job is over", async () => {
     use("3090", "someone");
     const one = task(goal(), "bake", { threadId: "a", devices: ["3090"] });

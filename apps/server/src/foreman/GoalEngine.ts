@@ -1228,6 +1228,8 @@ export const openTasks = (view: GoalView) => view.tasks.filter((t) => !FINISHED.
 
 export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   const keeper = makeKeeper(store, runtime);
+  // Publish the last complete scheduling pass. Session and dependency waits have no slot yet.
+  let queueOrder: readonly string[] | undefined;
   // Work that began before the board kept this can have messages waiting too.
   for (const { tasks } of store.listGoals({ finished: 0 }))
     for (const task of tasks)
@@ -2393,6 +2395,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
     /** Tasks that lack nothing but their review, and those whose 15 minutes are up. */
     const reviewed = new Set<string>();
+    const pending: string[] = [];
     for (const [
       index,
       {
@@ -2409,6 +2412,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         task = give(plan, task, pick(plan, task, later) ?? []);
         for (const device of task.has) plan.owners.set(device, task);
         if (!satisfied(task)) {
+          pending.push(id);
           if (paused.has(id)) setWait(task, waitText(plan, task, nameFor(task)));
           lacking.push(store.getTask(id)!);
         } else {
@@ -2422,6 +2426,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         if (task.has.length > 0) store.updateTask(id, { has: [] });
         continue;
       }
+      pending.push(id);
       const has = pick(plan, task, later);
       if (turn !== undefined) {
         // Often the turn already does this work, after a redo for example.
@@ -2460,11 +2465,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       yield* start(view, task, session);
       const after = store.getTask(id)!;
       if (!STARTED.has(after.status)) continue;
+      pending.pop();
       readySince.delete(id);
       busy.add(after.threadId);
       for (const device of has) plan.owners.set(device, after);
       for (const host of loadsHosts(after, has)) plan.heavy.set(host, after);
     }
+
+    queueOrder = pending;
 
     // Something else keeps the others now, so their minutes start again when they are ready.
     for (const id of readySince.keys()) if (!reviewed.has(id)) readySince.delete(id);
@@ -3651,6 +3659,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
 
   return {
     tick,
+    queueOrder: () => queueOrder,
     withdraw,
     answer,
     finish,
