@@ -50,7 +50,8 @@ import { thoughtPreviewMarkdown } from "./TimelineWorkEntryRow.logic";
 import { wordsHast } from "~/markdown/wordsHast";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { collectThreadFindRanges } from "./threadFindHighlights";
-import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { getClientSettings } from "../../hooks/useSettings";
+import { readAloudController } from "../../speech/readAloud";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 
@@ -266,6 +267,38 @@ function renderTimeline(entries: ReadonlyArray<Entry>, props: Partial<TimelinePr
     <MessagesTimeline {...baseProps()} timelineEntries={entries as Entry[]} {...props} />,
   );
 }
+
+it("keeps a one-tap speaker visible without hover or voice setup", async () => {
+  using toggle = vi.spyOn(readAloudController, "toggle").mockResolvedValue(undefined);
+  const props = baseProps();
+  const text = "Read this answer";
+  const reply = message(text, { role: "assistant" }, "reply");
+  await using screen = await renderTimeline([message("Question"), reply], props);
+  await vi.waitFor(() => expect(screen.buttons("Read aloud")).toHaveLength(1));
+  const speaker = screen.button("Read aloud");
+  for (let node: HTMLElement | null = speaker; node; node = node.parentElement) {
+    expect(getComputedStyle(node).opacity).toBe("1");
+  }
+  expect(getClientSettings().readAloud.provider).toBe("off");
+  await click(speaker);
+  expect(toggle).toHaveBeenCalledWith(
+    props.routeThreadKey + ":reply",
+    text,
+    expect.objectContaining({
+      provider: "local",
+      environmentId: ENVIRONMENT_ID,
+    }),
+  );
+  expect(getClientSettings().readAloud.provider).toBe("off");
+});
+
+it("does not put a speaker on unfinished responses", async () => {
+  await using screen = await renderTimeline([
+    message("Writing", { role: "assistant", streaming: true }),
+  ]);
+  await expect.element(screen.getByText("Writing")).toBeInTheDocument();
+  expect(screen.buttons("Read aloud")).toHaveLength(0);
+});
 
 async function click(element: HTMLElement) {
   await act(async () => element.click());
@@ -760,7 +793,7 @@ describe("MessagesTimeline work rows", () => {
         optimisticMessages: [],
       }),
     );
-    const toggle = screen.getByRole("button", { name: /Feedback for the T3 team/ });
+    const toggle = screen.getByRole("button", { name: /Feedback for the T3 Code team/ });
     toggle.element().focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");

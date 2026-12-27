@@ -10,7 +10,6 @@ import {
   timelineHasEphemeralPreviewUrls,
 } from "../ChatView.logic";
 import { MessagesTimeline } from "./MessagesTimeline";
-import { useReplyNarration } from "./ReplyNarration";
 
 /**
  * The timeline with the streamed text. ChatView reads the thread through its quiet
@@ -47,12 +46,6 @@ export function ThreadTimeline({
     remembered,
   );
   const entries = draftEntries ?? serverEntries;
-  useReplyNarration(
-    timelineProps.routeThreadKey,
-    timelineProps.latestRun,
-    entries,
-    syncing || detailLoading || !!timelineProps.detailBehindShell,
-  );
   const displayedEntries = resolveThreadSwitchTimeline({
     loading: entries.length === 0 && syncing,
     activeThreadKey,

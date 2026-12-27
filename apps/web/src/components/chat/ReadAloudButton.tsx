@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { Volume2Icon } from "lucide-react";
@@ -15,7 +16,15 @@ export function toastReadAloudError(id: string, title: string) {
     toastManager.add({ type: "error", title, description: result.error });
 }
 
-export function ReadAloudButton({ id, text }: { id: string; text: string }) {
+export function ReadAloudButton({
+  id,
+  text,
+  environmentId,
+}: {
+  id: string;
+  text: string;
+  environmentId: EnvironmentId;
+}) {
   const settings = useClientSettings((value) => value.readAloud);
   const state = useSyncExternalStore(
     readAloudController.subscribe,
@@ -24,7 +33,6 @@ export function ReadAloudButton({ id, text }: { id: string; text: string }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loading the environment's local model while replies are on screen hides its startup from the first click.
   useEffect(() => warmReadAloud(settings), [settings]);
   const gt = useGT();
-  if (settings.provider === "off") return null;
   const action = readAloudButtonAction(state, id);
   const reading = action !== "read";
   const label =
@@ -45,7 +53,14 @@ export function ReadAloudButton({ id, text }: { id: string; text: string }) {
             aria-label={label}
             aria-pressed={reading}
             onClick={async () => {
-              await readAloudController.toggle(id, text, settings);
+              // A single tap works even before voice setup, without changing saved preferences.
+              await readAloudController.toggle(
+                id,
+                text,
+                settings.provider === "off"
+                  ? { ...settings, provider: "local", environmentId, model: "", voice: "" }
+                  : settings,
+              );
               toastReadAloudError(id, gt`Could not read aloud`);
             }}
           >

@@ -48,6 +48,7 @@ it.each(["blur", "Enter"] as const)(
   async (finish) => {
     persisted.title = "New thread";
     await using screen = await render(header(persisted.title));
+    await expect.element(screen.getByRole("button", { name: /narrat/i })).not.toBeInTheDocument();
     await screen.getByRole("button", { name: "Thread actions for New thread" }).dblClick();
     const input = screen.getByRole("textbox", { name: "Thread title" });
     await expect.element(input).toHaveValue("New thread");

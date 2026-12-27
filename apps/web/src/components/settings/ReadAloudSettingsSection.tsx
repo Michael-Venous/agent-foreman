@@ -657,7 +657,7 @@ export function ReadAloudSettingsSection() {
             ) : remote && error ? (
               <span className="text-destructive">{error}</span>
             ) : (
-              gt`Use the speaker in a chat header to narrate new replies automatically, or play a single reply beside Copy. Hosted providers receive the response text through the selected environment; a local model runs on it.`
+              gt`Tap the speaker under a reply to read it aloud. With Off selected, the button uses the local voice for that reply. Hosted providers receive the reply text through the selected environment.`
             )
           }
           control={
