@@ -429,7 +429,7 @@ export const goalActionFields = {
   ownerGate: Schema.optional(Schema.Boolean),
   devices: Schema.optional(Schema.Array(Schema.Literals(goalDevices))).annotate({
     description:
-      "Any one will do, best first. [] for no device jobs. Include colab only for portable notebook batches with permission to use existing units.",
+      "Any one will do, best first. [] for no device jobs. Colab prefers L4. Include colab only for portable non-profiling batches with permission to use existing units.",
   }),
   allDevices: Schema.optional(Schema.Boolean).annotate({
     description: "It needs all of `devices` at once, so it starts when all are free.",

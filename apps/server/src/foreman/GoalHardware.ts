@@ -161,9 +161,9 @@ export function pick(
       return options.length === 1 ? options : [];
     }),
   );
-  // Prefer a free local option to consuming units when both are equally suitable.
+  // Opted-in portable work prefers Colab, unless it is busy or the only option for another task.
   const cost = (d: GoalDevice) =>
-    (d === "colab" ? 0.5 : 0) +
+    (d === "colab" ? -0.5 : 0) +
     (plan.owners.has(d) ? 4 : 0) +
     (isClear(plan.hardware, d, task.threadId) ? 0 : 2) +
     (spare.has(d) ? 1 : 0);
@@ -226,7 +226,7 @@ export function hardwareLine(task: GoalTask): string | null {
   if (task.shared)
     return `Hardware: the manager lets you share the ${wants(task)} with the task it belongs to. Run only jobs of a few minutes there, through \`gpu\`; the other session's jobs go first.${heavy}`;
   if (task.has.includes("colab"))
-    return `Hardware: assigned ${deviceList(task.has, "and")}. Colab is one exclusive reservation, not a running GPU. Follow ~/Assistant/guides/COLAB.md. Hold gpu run colab through notebook cleanup. Verify the paid account and actual CUDA device. If unavailable, release the slot and report the limitation. No top-ups.`;
+    return `Hardware: assigned ${deviceList(task.has, "and")}. Request an L4 first on the paid account. Verify actual CUDA hardware and units. Keep one notebook controller under gpu run colab through cleanup. Batch compatible jobs with measured headroom and throughput gains. Never overlap profiling. Follow ~/Assistant/guides/COLAB.md. Release on refusal and request a fallback. No top-ups.`;
   const mine = deviceList(task.has, "and");
   return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone until this task is done. Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
     task.has.length > 1 ? "one" : "it"

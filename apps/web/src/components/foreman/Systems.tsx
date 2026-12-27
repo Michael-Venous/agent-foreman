@@ -141,7 +141,8 @@ function DeviceRow({
       </div>
       {device.id === "colab" ? (
         <div className="text-[11px] text-muted-foreground">
-          One session at a time. Verify the runtime and balance in Colab.
+          L4 preferred. One notebook can run compatible jobs together. Verify the allocation in
+          Colab.
         </div>
       ) : metric && metric.utilization != null ? (
         <div>

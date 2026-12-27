@@ -84,7 +84,14 @@ describe("GoalHardware heavy host serialization", () => {
     };
     const portable = makeTask({ devices: ["colab", "4060"], heavy: true });
     const local = makeTask({ id: "local", devices: ["4060"] });
-    expect(pick(plan, portable)).toEqual(["4060"]);
+    expect(pick(plan, portable)).toEqual(["colab"]);
+    expect(pick(plan, { ...portable, devices: ["4060", "colab"] })).toEqual(["colab"]);
+    const notebook = makeTask({ id: "notebook", devices: ["colab"] });
+    expect(pick(plan, portable, [notebook])).toEqual(["4060"]);
+    expect(pick({ ...plan, owners: new Map([["colab", notebook]]) }, portable)).toEqual(["4060"]);
+    const instructions = hardwareLine({ ...portable, has: ["colab"] });
+    expect(instructions).toContain("L4 first");
+    expect(instructions).toContain("Never overlap profiling");
     expect(pick(plan, portable, [local])).toEqual(["colab"]);
     const busy: Plan = { ...plan, owners: new Map([["4060", local]]) };
     expect(pick(busy, portable)).toEqual(["colab"]);
