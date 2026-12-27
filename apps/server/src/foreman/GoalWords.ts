@@ -169,6 +169,10 @@ const RESUMES = new RegExp(
   "iu",
 );
 const LETS = new RegExp(`^(?:have|let) (?:\\S+ ){1,6}?${GO_ON}(?: now| please| again)?\\W*$`, "i");
+// A model switch alone does not end a pause. Keep the target separate from the
+// model so a shared model name cannot resume a different task.
+const SWITCH_AND_GO =
+  /^switch (.{1,80}?) to ([\w. -]{1,80}) and let it (?:continue|resume|proceed|carry on)[.!]*$/i;
 const FREES = new RegExp(
   `(?:permission|judge?ment|clear|free|good|you (?:can|may)) .*?\\b(?:to )?${GO_ON}\\b`,
   "i",
@@ -183,6 +187,7 @@ export const resumes = (line: string, named = false) => {
   const said = bare(line);
   return (
     [RESUMES, LETS, FREES].some((rule) => rule.test(said) || rule.test(line)) ||
+    (named && SWITCH_AND_GO.test(said)) ||
     GOES_LATER.test(line) ||
     (named && new RegExp(`^${GO_ON}\\b`, "i").test(said))
   );
@@ -222,10 +227,12 @@ export function hear(
       add("before");
       continue;
     }
+    const switching = SWITCH_AND_GO.exec(said);
     const goes =
       !later &&
       (GOES.test(said) ||
         HANDS_OUT.test(said) ||
+        (switching && !REFUSES.test(line) && isTask(switching[1]!)) ||
         /^(?:have|let) (?:\S+ ){1,6}?(?:continue|proceed|resume|carry on|go (?:on|ahead))\b/i.test(
           line.replace(/^(?:ok(?:ay)?|yes|now|please)[\s,]+/i, ""),
         ) ||

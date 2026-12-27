@@ -368,6 +368,35 @@ describe("a pause in a session's chat", () => {
     expect(get(cars.id).pause).toBeNull();
   });
 
+  it("resumes only the named task after the owner orders a model switch and continuation", async () => {
+    const g = goal("Cars");
+    const cars = task(g, "CCGT", { threadId: "a" });
+    const other = task(g, "Drift", { threadId: "b" });
+    await tick();
+    for (const taskId of [cars.id, other.id]) await act({ action: "pause", taskId });
+    const resume = (taskId: string, text: string) =>
+      act({ action: "resume", taskId, text: `“${text}”` }, "manager");
+    for (const text of [
+      "switch ccgt to 6.3 astra high",
+      "don't switch ccgt to 6.3 astra high and let it continue",
+      "if we switch ccgt to 6.3 astra high and let it continue",
+      "switch ccgt to 6.3 astra high and let it continue?",
+      "switch ccgt to 6.3 astra high and let it continue after approval",
+    ]) {
+      await owner("manager", text);
+      await expect(resume(cars.id, text)).rejects.toThrow(/owner/);
+    }
+    const text = "switch ccgt to 6.3 astra high and let it continue";
+    await owner("manager", text);
+    await expect(resume(other.id, text)).rejects.toThrow(/owner/);
+    await resume(cars.id, text);
+    expect(get(cars.id).pause).toBeNull();
+    expect(get(other.id).pause).not.toBeNull();
+    await minutes(12);
+    await minutes(12);
+    expect(told("a").filter((t) => t.includes("was paused and goes on now"))).toHaveLength(1);
+  });
+
   it("goes over to the session's next task when this one is reported", async () => {
     const g = goal("Cars");
     const cars = task(g, "Make ten car videos", { threadId: "a" });

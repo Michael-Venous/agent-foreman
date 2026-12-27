@@ -84,6 +84,7 @@ import {
   asksToGoOn,
   ownerMark,
   ownerQuotes,
+  isNamed,
   sameThing,
   wholeWords,
   wordText,
@@ -948,7 +949,7 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         const last = quoted?.found
           .map((q) => ({ ...q, words: wholeWords(q) }))
           .filter(({ words }) =>
-            hear(words, () => true).some(
+            hear(words, pause ? () => true : isNamed([task.title])).some(
               (h) =>
                 h.kind === (pause ? "pause" : "go") &&
                 (pause || resumes(h.words, sameThing(task.title, h.words) > 0)),
