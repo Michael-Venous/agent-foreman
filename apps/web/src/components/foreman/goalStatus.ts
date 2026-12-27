@@ -39,7 +39,7 @@ const deviceName = (id: string) => (id === "mac" ? "Mac" : id);
 
 /** The hardware a task has or needs, or null when there is nothing to say. */
 export function taskHardware(task: GoalTask): string | null {
-  if (task.status === "done" || task.status === "cancelled") return null;
+  if (task.status === "done" || task.status === "cancelled" || task.status === "stuck") return null;
   const names = (devices: readonly string[], word: string) =>
     devices.map(deviceName).join(` ${word} `);
   const { devices, has = [] } = task;

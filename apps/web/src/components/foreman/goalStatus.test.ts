@@ -221,6 +221,7 @@ describe("hardware", () => {
     expect(taskHardware(task({ ...waiting, has: ["mac"] }))).toBe("Next on the Mac");
     expect(taskHardware(task({ ...plan, has: ["mac"], heavy: false }))).toBe("Has the Mac");
     expect(taskHardware(task({ devices: ["mac"], shared: true }))).toBe("Shares the Mac");
+    expect(taskHardware(task({ ...plan, status: "stuck", shared: true }))).toBeNull();
     expect(taskHardware(task({ ...plan, status: "done" }))).toBeNull();
     expect(taskHardware(task({ devices: [] }))).toBeNull();
   });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ChatAttachment } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import {
   IDLE_MS,
@@ -136,9 +137,10 @@ import type {
  * done, sends finished work to a fresh reviewer, and wakes the manager only for judgment.
  */
 
-export class GoalDeliveryError extends Error {
-  readonly _tag = "GoalDeliveryError";
-}
+export class GoalDeliveryError extends Schema.TaggedError<GoalDeliveryError>()(
+  "GoalDeliveryError",
+  { message: Schema.String },
+) {}
 
 export interface SessionState {
   readonly exists: boolean;
@@ -1906,9 +1908,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       attachments?.length &&
       (!task?.threadId || FINISHED.has(task.status) || atRest(store, task))
     )
-      return yield* Effect.fail(
-        new GoalDeliveryError("Images need an active session. Resume it before sending feedback."),
-      );
+      return yield* new GoalDeliveryError({
+        message: "Images need an active session. Resume it before sending feedback.",
+      });
     if (item.kind === "review") {
       if (!reply) return yield* Effect.fail(new Error("Say in text what you decided, and why."));
       const about = store.getGoal(item.goalId);

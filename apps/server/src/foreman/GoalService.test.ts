@@ -204,6 +204,7 @@ describe("goal actions", () => {
     store.updateTask(taskId, { status: "stuck", wait: "could not start" });
     const before = store.getTask(taskId);
     expect(before).toMatchObject({ has: [], told: [] });
+    expect(describeGoals(store.listGoals(), new Map())).not.toContain("shares");
     for (const edit of [
       { devices: ["7600", "3080"] as const },
       { allDevices: true },

@@ -264,9 +264,9 @@ export const makeRuntime = Effect.gen(function* () {
         const shell = yield* shellOf(input.threadId);
         // An answer or a review can arrive between ticks, after the scheduler checked.
         if (graph.getFrozen(input.threadId))
-          return yield* Effect.fail(
-            new GoalDeliveryError("The session is frozen. Retry after it is unfrozen."),
-          );
+          return yield* new GoalDeliveryError({
+            message: "The session is frozen. Retry after it is unfrozen.",
+          });
         const result = yield* threads.sendToThread({
           projectId: shell.projectId,
           threadId: shell.id,
@@ -1289,17 +1289,18 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
   const session = task.threadId
     ? [name && `“${name}”`, id && (name ? `(${id})` : id)].filter(Boolean).join(" ")
     : "a new temporary session";
-  const hardware = FINISHED.has(task.status)
-    ? []
-    : [
-        ...(task.has.length > 0
-          ? [`${STARTED.has(task.status) ? "has" : "next on"} the ${deviceList(task.has, "and")}`]
-          : []),
-        ...(task.devices === null
-          ? []
-          : [`${task.shared ? "shares" : "devices"} ${wants(task) || "none"}`]),
-        ...(task.heavy ? ["heavy"] : []),
-      ];
+  const hardware =
+    FINISHED.has(task.status) || task.status === "stuck"
+      ? []
+      : [
+          ...(task.has.length > 0
+            ? [`${STARTED.has(task.status) ? "has" : "next on"} the ${deviceList(task.has, "and")}`]
+            : []),
+          ...(task.devices === null
+            ? []
+            : [`${task.shared ? "shares" : "devices"} ${wants(task) || "none"}`]),
+          ...(task.heavy ? ["heavy"] : []),
+        ];
   const facts = [
     ...hardware,
     ...(task.ownerGate ? ["owner gate"] : []),
