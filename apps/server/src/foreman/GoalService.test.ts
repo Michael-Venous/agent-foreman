@@ -192,6 +192,30 @@ describe("goal actions", () => {
     expect(verdicts()).toEqual([]);
   });
 
+  it("refuses inert hardware changes on a stuck task even with a running turn", async () => {
+    const g = only();
+    const taskId = store.createTask(g.id, {
+      title: "Films 47 and 52",
+      threadId: "s",
+      devices: ["7600"],
+      shared: true,
+    }).id;
+    store.updateTask(taskId, { status: "working", has: ["7600"], told: ["7600"] });
+    store.updateTask(taskId, { status: "stuck", wait: "could not start" });
+    const before = store.getTask(taskId);
+    expect(before).toMatchObject({ has: [], told: [] });
+    for (const edit of [
+      { devices: ["7600", "3080"] as const },
+      { allDevices: true },
+      { shared: false },
+      { heavy: true },
+    ])
+      await expect(act({ action: "save_task", taskId, ...edit }, manager)).rejects.toThrow(/stuck/);
+    expect(store.getTask(taskId)).toEqual(before);
+    await act({ action: "save_task", taskId, brief: "Recover starting failure" }, manager);
+    expect(store.getTask(taskId)?.status).toBe("stuck");
+  });
+
   it("says when the answer to a review doesn't reach the session", async () => {
     const goalId = only().id;
     const work = store.createTask(goalId, { title: "Publish it", threadId: "s" });

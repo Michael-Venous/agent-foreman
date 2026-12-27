@@ -800,6 +800,15 @@ export const goalAction = Effect.fn("foreman.goalAction")(function* (
         return yield* refuse(
           "It already started, so only its brief, judge and hardware can change. Use redo with a note, or remove it.",
         );
+      if (
+        task?.status === "stuck" &&
+        [input.devices, input.shared, input.allDevices, input.heavy].some(
+          (value) => value !== undefined,
+        )
+      )
+        return yield* refuse(
+          "This task is stuck and holds no hardware. Resolve the failure, then use redo with a note before changing its hardware.",
+        );
       const missing = input.after?.find((ref) => !store.getTask(ref) && !store.getGoal(ref));
       if (missing) return yield* refuse(`No task or goal ${missing}.`);
       if (input.after?.some((ref) => ref === target.id || ref === task?.id))
