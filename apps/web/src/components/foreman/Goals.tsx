@@ -1,5 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type ChatImageAttachment } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import {
@@ -15,6 +17,8 @@ import {
   CircleIcon,
   ExternalLinkIcon,
   ImagePlusIcon,
+  FolderTreeIcon,
+  ListOrderedIcon,
   ListTodoIcon,
   LoaderIcon,
   PauseIcon,
@@ -81,12 +85,14 @@ import {
   proofOf,
   requirementLines,
   taskHardware,
+  taskDevice,
   toCheck,
   unmatchedProof,
   type GoalTone,
   type OwnerNeed,
 } from "./goalStatus";
 import { isTasksPopoutWindow, openTasksPopout, openThreadInOwnerWindow } from "./nodesPopoutBridge";
+import { taskQueue, type QueueEntry } from "./taskQueue";
 import { hasFailedSchedule } from "./schedules.logic";
 import { SchedulesPanel } from "./SchedulesPanel";
 
@@ -1993,6 +1999,135 @@ function writeDrawerWidth(width: number): void {
   }
 }
 
+export function useQueueView() {
+  return useLocalStorage("t3:tasks-queue-view", false, Schema.Boolean);
+}
+
+function QueueList({
+  label,
+  entries,
+  openGoal,
+  numbered = false,
+}: {
+  label: string;
+  entries: QueueEntry[];
+  openGoal: (id: string) => void;
+  numbered?: boolean;
+}) {
+  if (!entries.length) return null;
+  return (
+    <section className="space-y-1" aria-label={label}>
+      <h3 className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+        {label}
+        <span className="rounded-full bg-muted px-1.5 text-[11px] tabular-nums">
+          {entries.length}
+        </span>
+      </h3>
+      <ol className="divide-y divide-border/60 rounded-lg border border-border/70">
+        {entries.map(({ goal, task, tone }, index) => {
+          const why = pauseText(task) || task.held || (task.wait === "Working" ? null : task.wait);
+          const hardware = taskHardware(task);
+          const device = taskDevice(task);
+          return (
+            <li key={task.id} className="flex items-start gap-2 px-2.5 py-2">
+              {numbered ? (
+                <span className="min-w-4 text-right text-xs leading-5 font-medium text-sky-500 tabular-nums">
+                  {index + 1}
+                </span>
+              ) : (
+                <span
+                  aria-hidden
+                  className={cn("mt-1.5 size-2 shrink-0 rounded-full", TONES[tone].dot)}
+                />
+              )}
+              <details className="group/entry min-w-0 flex-1">
+                <summary className="cursor-pointer list-none rounded-sm text-left hover:text-primary">
+                  <span className="flex items-start gap-2">
+                    <span className="min-w-0 flex-1 text-sm leading-5 font-medium [overflow-wrap:anywhere]">
+                      {task.title}
+                    </span>
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform group-open/entry:rotate-90"
+                    />
+                  </span>
+                  <span className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="truncate" title={goal.title}>
+                      {goal.title}
+                    </span>
+                    {device && !why?.startsWith("Waiting for the") ? (
+                      <span
+                        title={hardware ?? device}
+                        className="ml-auto max-w-[55%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-[11px]"
+                      >
+                        {device}
+                      </span>
+                    ) : null}
+                  </span>
+                  {why ? (
+                    <span
+                      title={why}
+                      className="mt-0.5 block truncate text-xs text-muted-foreground group-open/entry:whitespace-normal group-open/entry:[overflow-wrap:anywhere]"
+                    >
+                      {why}
+                    </span>
+                  ) : null}
+                </summary>
+                <div className="mt-2 space-y-2 text-xs [overflow-wrap:anywhere]">
+                  {task.summary ? <p>{plain(task.summary)}</p> : null}
+                  {task.brief ? (
+                    <p className="whitespace-pre-wrap text-muted-foreground">{plain(task.brief)}</p>
+                  ) : null}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {task.threadId ? <SessionLink threadId={task.threadId} /> : null}
+                    <button
+                      type="button"
+                      className="text-primary hover:underline"
+                      onClick={() => openGoal(goal.id)}
+                    >
+                      View goal
+                    </button>
+                  </div>
+                </div>
+              </details>
+              {goal.status !== "paused" ? <TaskPause goal={goal} task={task} /> : null}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function TaskQueue({ board, openGoal }: { board: GoalBoard; openGoal: (id: string) => void }) {
+  const rows = taskQueue(board);
+  const [showDone, setShowDone] = useState(false);
+  return (
+    <div className="space-y-4" data-task-queue>
+      <QueueList label="Active" entries={rows.active} openGoal={openGoal} />
+      <QueueList label="Queued" entries={rows.queued} numbered openGoal={openGoal} />
+      <QueueList label="Waiting" entries={rows.waiting} openGoal={openGoal} />
+      <QueueList label="Needs attention" entries={rows.attention} openGoal={openGoal} />
+      <QueueList label="Paused or on hold" entries={rows.paused} openGoal={openGoal} />
+      {rows.unplanned.map((goal) => (
+        <GoalCard key={goal.id} goal={goal} goals={board.goals} />
+      ))}
+      {rows.done.length > 0 ? (
+        <details onToggle={(event) => setShowDone(event.currentTarget.open)}>
+          <summary className="cursor-pointer px-1 text-xs font-medium text-muted-foreground">
+            Completed tasks · {rows.done.length}
+          </summary>
+          {showDone ? (
+            <div className="pt-2">
+              <QueueList label="Done" entries={rows.done} openGoal={openGoal} />
+            </div>
+          ) : null}
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 function TasksPanelContent({
   onClose,
   onPopout,
@@ -2000,7 +2135,13 @@ function TasksPanelContent({
   readonly onClose: () => void;
   readonly onPopout?: (() => void) | undefined;
 }) {
-  const { tab, board, tree, error } = useGoals();
+  const { tab, board, tree, error, picked } = useGoals();
+  const [queue, setQueue] = useQueueView();
+  const list = useRef<HTMLDivElement>(null);
+  const openGoal = (id: string) => {
+    pickGoal(id);
+    setQueue(false);
+  };
   const navigate = useNavigate();
   const environmentId = usePrimaryEnvironmentId();
   const { open: openSession } = useSessions();
@@ -2095,7 +2236,62 @@ function TasksPanelContent({
           ) : null}
         </button>
       </div>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 pb-safe">
+      {tab === "goals" ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
+          <div
+            role="group"
+            aria-label="Goal layout"
+            className="inline-flex gap-0.5 rounded-lg border border-border bg-muted/30 p-0.5"
+          >
+            {(
+              [
+                ["Folders", FolderTreeIcon, false],
+                ["Queue", ListOrderedIcon, true],
+              ] as const
+            ).map(([name, Icon, flat]) => (
+              <button
+                key={name}
+                type="button"
+                aria-pressed={queue === flat}
+                title={
+                  flat
+                    ? "Active tasks first, then the scheduler's current order"
+                    : "Group goals by their frames in Nodes"
+                }
+                onClick={() => {
+                  setQueue(flat);
+                  list.current?.scrollTo(0, 0);
+                }}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
+                  queue === flat
+                    ? "bg-accent text-accent-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="size-3.5" aria-hidden />
+                {name}
+              </button>
+            ))}
+          </div>
+          {queue && checks.length > 0 ? (
+            <button
+              type="button"
+              className="text-xs text-amber-500 hover:underline"
+              onClick={() => {
+                setChecksOpen(true);
+                list.current?.querySelector("[data-checks]")?.scrollIntoView({ block: "start" });
+              }}
+            >
+              {checks.length} to check
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <div
+        ref={list}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 pb-safe"
+      >
         {tab === "schedules" ? (
           <SchedulesPanel board={board} onOpenSession={openSession} />
         ) : (
@@ -2111,8 +2307,9 @@ function TasksPanelContent({
                 No goals yet. Tell the manager what you want done, or add one here.
               </p>
             ) : null}
+            {queue && board ? <TaskQueue board={board} openGoal={openGoal} /> : null}
             {checks.length > 0 ? (
-              <section aria-label="To check" className="space-y-2">
+              <section data-checks aria-label="To check" className="space-y-2">
                 <button
                   type="button"
                   aria-expanded={checksOpen}
@@ -2151,7 +2348,7 @@ function TasksPanelContent({
                 </ul>
               </details>
             ) : null}
-            {tree && tree.folders.length + tree.loose.length > 0 ? (
+            {!queue && tree && tree.folders.length + tree.loose.length > 0 ? (
               <section aria-label="Open goals" className="space-y-1">
                 {tree.folders.map((folder) => (
                   <Folder key={folder.id} folder={folder} goals={goals} />
@@ -2180,8 +2377,8 @@ function TasksPanelContent({
               </section>
             ) : null}
             <Failure text={start.error} />
-            {finished.length > 0 ? (
-              <details>
+            {!queue && finished.length > 0 ? (
+              <details open={finished.some((goal) => goal.id === picked)}>
                 <summary className="cursor-pointer px-1 text-xs font-medium text-muted-foreground">
                   Done · {finished.length}
                 </summary>

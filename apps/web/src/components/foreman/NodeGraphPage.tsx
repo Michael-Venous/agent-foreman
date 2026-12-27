@@ -1,4 +1,4 @@
-import { GoalsButton, TaskPause } from "./Goals";
+import { GoalsButton, TaskPause, useQueueView } from "./Goals";
 import { goalAction, pickGoal, useGraphFrames, useLiveGoals } from "./goalsStore";
 import { taskOfSession } from "./goalStatus";
 import { goalTree, threadNodes } from "./goalFolders";
@@ -601,7 +601,15 @@ export function NodeGraphPage() {
   );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
-  const { board: goalBoard, open: goalsOpen, closedFolders, picked: pickedGoal } = useLiveGoals();
+  const { board: goalBoard, open: goalsOpen, tab, picked, graphOpened } = useLiveGoals();
+  const [queueView] = useQueueView();
+  const inDrawer = goalsOpen && tab === "goals" && !queueView;
+  const { closedFolders } = graphOpened;
+  const pickedGoal = inDrawer ? picked : graphOpened.picked;
+  const selectGoal = useCallback(
+    (id: string | null) => pickGoal(id, inDrawer ? "tasks" : "graph"),
+    [inDrawer],
+  );
   const goals = useMemo(() => goalBoard?.goals ?? [], [goalBoard]);
   /** A session being added to a goal, or a new goal for one. */
   const [goalForm, setGoalForm] = useState<GoalPanelState | null>(null);
@@ -883,7 +891,7 @@ export function NodeGraphPage() {
   const goalDots = goalMap.dots;
   // The goals panel shows a picked goal itself when it is open.
   const goalPanel: GoalPanelState | null =
-    goalForm ?? (pickedGoal && !goalsOpen ? { goalId: pickedGoal } : null);
+    goalForm ?? (pickedGoal && !inDrawer ? { goalId: pickedGoal } : null);
   const openDot = goalPanel?.goalId ? goalDots.find((d) => d.goal.id === goalPanel.goalId) : null;
   const goalPanelAt = openDot ?? (goalPanel?.goalId === null ? goalPanel.at : null);
   const goalPanelShown = Boolean(goalPanelAt);
@@ -897,14 +905,14 @@ export function NodeGraphPage() {
   const toggleGoal = useCallback(
     (goalId: string) => {
       setGoalForm(null);
-      pickGoal(goalId === pickedGoal ? null : goalId);
+      selectGoal(goalId === pickedGoal ? null : goalId);
     },
-    [pickedGoal],
+    [pickedGoal, selectGoal],
   );
   const closeGoalPanel = useCallback(() => {
     setGoalForm(null);
-    if (!goalsOpen) pickGoal(null);
-  }, [goalsOpen]);
+    if (!inDrawer) selectGoal(null);
+  }, [inDrawer, selectGoal]);
 
   const ownerByChild = useMemo(() => {
     const map = new Map<string, NodeEdge>();
@@ -2568,7 +2576,7 @@ export function NodeGraphPage() {
       }
       if (drag.over?.kind === "card") {
         setGoalDrag(null);
-        pickGoal(g.goalId);
+        selectGoal(g.goalId);
         setGoalForm({
           goalId: g.goalId,
           session: threadOfNode(drag.over.id),
@@ -2592,7 +2600,7 @@ export function NodeGraphPage() {
       }
       void goalAction({ action: "save_goal", ...change })
         .then(() => {
-          if (target) pickGoal(target.id);
+          if (target) selectGoal(target.id);
         })
         .catch((err) => setError(err instanceof Error ? err.message : String(err)))
         .finally(() => setGoalDrag(null));

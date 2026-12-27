@@ -20,6 +20,7 @@ import {
   toCheck,
   unmatchedProof,
 } from "./goalStatus";
+import { taskQueue } from "./taskQueue";
 import type { Goal, GoalItem, GoalProof, GoalTask } from "./goalsStore";
 
 const goal = (patch: Partial<Goal> = {}): Goal => ({
@@ -316,5 +317,62 @@ describe("proof", () => {
       { id: null, text: "New" },
     ];
     expect(requirementLines(rows)).toEqual(["r-1: Faster", "Tests pass", "New"]);
+  });
+});
+
+describe("flat task queue", () => {
+  it("puts working tasks before the scheduler's actual order and keeps other states separate", () => {
+    const goals = [
+      goal({
+        tasks: [
+          task({ id: "first", status: "waiting" }),
+          task({ id: "wait", status: "waiting", after: ["last"] }),
+          task({ id: "hold", status: "waiting", held: "Do later" }),
+          task({ id: "busy", status: "working", wait: "Waiting for a job", has: ["3090"] }),
+          task({
+            id: "device",
+            status: "working",
+            wait: "Waiting for the 4060",
+            devices: ["4060"],
+          }),
+          task({ id: "stuck", status: "stuck" }),
+          task({ id: "complete", status: "done" }),
+          task({ id: "removed", status: "cancelled" }),
+        ],
+      }),
+      goal({
+        id: "b",
+        tasks: [
+          task({ id: "last", status: "waiting", kind: "check" }),
+          task({ id: "prep", status: "preparing" }),
+        ],
+      }),
+      goal({ id: "c", status: "paused", tasks: [task({ id: "rest" })] }),
+      goal({ id: "draft", status: "draft", tasks: [] }),
+    ];
+    const rows = taskQueue({ goals, queueOrder: ["last", "device", "first", "hold", "removed"] });
+    const ids = (items: typeof rows.active) => items.map((entry) => entry.task.id);
+    expect(ids(rows.active)).toEqual(["busy", "prep"]);
+    expect(ids(rows.queued)).toEqual(["last", "device", "first"]);
+    expect(ids(rows.waiting)).toEqual(["wait"]);
+    expect(ids(rows.attention)).toEqual(["stuck"]);
+    expect(ids(rows.paused)).toEqual(["hold", "rest"]);
+    expect(ids(rows.done)).toEqual(["complete"]);
+    expect(rows.unplanned.map((g) => g.id)).toEqual(["draft"]);
+  });
+
+  it("uses board order until a scheduler pass is available, respecting dependencies and session waits", () => {
+    const goals = [
+      goal({
+        tasks: [
+          task({ id: "dependent", status: "waiting", after: ["later"] }),
+          task({ id: "taken", status: "waiting", wait: "Next for its session" }),
+          task({ id: "ready", status: "waiting" }),
+        ],
+      }),
+      goal({ id: "g2", tasks: [task({ id: "later", status: "waiting" })] }),
+    ];
+    expect(taskQueue({ goals }).queued.map((row) => row.task.id)).toEqual(["ready", "later"]);
+    expect(taskQueue({ goals, queueOrder: [] }).queued).toEqual([]);
   });
 });

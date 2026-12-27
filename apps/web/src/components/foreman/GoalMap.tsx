@@ -105,7 +105,7 @@ export const GoalDots = memo(function GoalDots(props: {
             aria-expanded={open}
             aria-label={`${folder.name}, ${folderText(folder)}`}
             title={`${folder.name}: ${folderText(folder)}`}
-            onClick={() => toggleFolder(folder.id)}
+            onClick={() => toggleFolder(folder.id, "graph")}
             style={
               {
                 ...FOLDER_SIZE,

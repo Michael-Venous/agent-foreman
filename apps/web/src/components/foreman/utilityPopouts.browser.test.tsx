@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { TasksPage } from "./Goals";
-import { setGoalsOpen } from "./goalsStore";
+import { setGoalsOpen, toggleFolder } from "./goalsStore";
 import {
   getT3WindowId,
   readWindowPinned,
@@ -38,10 +38,14 @@ const saved = new Map(
   [sessionStorage, localStorage].map((storage) => [
     storage,
     new Map(
-      ["foreman:window-pinned", "foreman:window-owner-id", "t3:goals-open"].map((key) => [
-        key,
-        storage.getItem(key),
-      ]),
+      [
+        "foreman:window-pinned",
+        "foreman:window-owner-id",
+        "t3:goals-open",
+        "t3:tasks-queue-view",
+        "t3:goal-folders",
+        "t3:node-graph-folders",
+      ].map((key) => [key, storage.getItem(key)]),
     ),
   ]),
 );
@@ -104,6 +108,7 @@ it("still lets the main chat follow Nodes", async () => {
 });
 
 it("loads open goals and their folders on the Tasks page after the opener closes the drawer", async () => {
+  localStorage.removeItem("t3:tasks-queue-view");
   setGoalsOpen(false);
   window.name = TASKS_POPOUT_NAME;
   setWindowPinned(false);
@@ -163,5 +168,20 @@ it("loads open goals and their folders on the Tasks page after the opener closes
   });
   document.dispatchEvent(new Event("visibilitychange"));
   await expect.element(page.getByRole("button", { name: /Blender, 1 goal/ })).toBeVisible();
+  const folder = page.getByRole("button", { name: /Blender, 1 goal/ });
+  toggleFolder("dev", "graph");
+  await expect.element(folder).toHaveAttribute("aria-expanded", "true");
+  await folder.click();
+  toggleFolder("dev", "graph");
+  await expect.element(folder).toHaveAttribute("aria-expanded", "false");
+  expect(JSON.parse(localStorage.getItem("t3:node-graph-folders")!).closed).toEqual([]);
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
+  await expect
+    .element(page.getByRole("region", { name: "Active" }).getByText("Edit", { exact: true }))
+    .toBeVisible();
+  expect(localStorage.getItem("t3:tasks-queue-view")).toBe("true");
+  await page.getByRole("button", { name: "Folders", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: /Blender, 1 goal/ })).toBeVisible();
+  await expect.element(folder).toHaveAttribute("aria-expanded", "false");
   expect(localStorage.getItem("t3:goals-open")).toBe("0");
 });

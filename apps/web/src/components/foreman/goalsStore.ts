@@ -161,6 +161,8 @@ export interface ScheduleCheckRecord {
 export type TasksTab = "goals" | "schedules";
 
 export interface GoalBoard {
+  /** Pending task IDs from the last scheduler pass. Older servers omit this. */
+  readonly queueOrder?: readonly string[];
   readonly goals: readonly Goal[];
   readonly managerId: string | null;
   readonly cleanup: {
@@ -176,7 +178,7 @@ export interface GoalBoard {
   readonly scheduleChecks?: Readonly<Record<string, ScheduleCheckRecord>>;
 }
 
-/** What the goals panel and the graph have open. Both show the same. */
+/** Tasks and Nodes share the tree, but each has its own expansion and selection. */
 interface Opened {
   /** Explicitly collapsed folders, by frame. Everything else starts expanded. */
   readonly closedFolders: ReadonlySet<string>;
@@ -185,6 +187,7 @@ interface Opened {
 }
 
 interface State extends Opened {
+  readonly graphOpened: Opened;
   readonly open: boolean;
   readonly tab: TasksTab;
   /** The goals in the owner's frames. Null until the graph was read. */
@@ -203,9 +206,11 @@ const readOpen = () => {
 };
 
 const OPENED_KEY = "t3:goal-folders";
-const readOpened = (): Opened => {
+const GRAPH_OPENED_KEY = "t3:node-graph-folders";
+type Surface = "tasks" | "graph";
+const readOpened = (key: string): Opened => {
   try {
-    const saved = JSON.parse(localStorage.getItem(OPENED_KEY) ?? "{}") as {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as {
       closed?: string[];
       picked?: string | null;
     };
@@ -216,9 +221,8 @@ const readOpened = (): Opened => {
 };
 
 let state: State = {
-  ...(typeof window === "undefined"
-    ? { closedFolders: new Set<string>(), picked: null }
-    : readOpened()),
+  ...readOpened(OPENED_KEY),
+  graphOpened: readOpened(GRAPH_OPENED_KEY),
   open: typeof window !== "undefined" && readOpen(),
   tab: "goals",
   tree: null,
@@ -284,36 +288,37 @@ export function useGraphFrames(graph: Frames | null) {
   }, [graph]);
 }
 
-const setOpened = (opened: Opened) => {
+const setOpened = (opened: Opened, surface: Surface) => {
   try {
     localStorage.setItem(
-      OPENED_KEY,
+      surface === "graph" ? GRAPH_OPENED_KEY : OPENED_KEY,
       JSON.stringify({ closed: [...opened.closedFolders], picked: opened.picked }),
     );
   } catch {
     // It still opens; it just won't be remembered.
   }
-  set(opened);
+  set(surface === "graph" ? { graphOpened: opened } : opened);
 };
 
 /** Opens a goal and any collapsed folders above it, or closes it. */
-export function pickGoal(goalId: string | null) {
+export function pickGoal(goalId: string | null, surface: Surface = "tasks") {
   const above = goalId && state.tree ? folderPath(state.tree, goalId) : [];
-  const closedFolders = new Set(state.closedFolders);
+  const closedFolders = new Set((surface === "graph" ? state.graphOpened : state).closedFolders);
   for (const folder of above) closedFolders.delete(folder.id);
-  setOpened({ picked: goalId, closedFolders });
+  setOpened({ picked: goalId, closedFolders }, surface);
 }
 
 /** Collapses or expands a folder. A goal that is read in it closes with it. */
-export function toggleFolder(id: string) {
-  const closedFolders = new Set(state.closedFolders);
+export function toggleFolder(id: string, surface: Surface = "tasks") {
+  const current = surface === "graph" ? state.graphOpened : state;
+  const closedFolders = new Set(current.closedFolders);
   if (!closedFolders.delete(id)) closedFolders.add(id);
   const hidden =
-    state.picked !== null &&
+    current.picked !== null &&
     state.tree !== null &&
     closedFolders.has(id) &&
-    folderPath(state.tree, state.picked).some((f) => f.id === id);
-  setOpened({ closedFolders, picked: hidden ? null : state.picked });
+    folderPath(state.tree, current.picked).some((f) => f.id === id);
+  setOpened({ closedFolders, picked: hidden ? null : current.picked }, surface);
 }
 
 // A poll that started before a successful action must not put old checks back.
@@ -362,9 +367,10 @@ const onVisible = () => {
   void refreshGoals();
   void refreshFrames();
 };
-/** Another window, such as the graph in its own, opened or closed something. */
+/** Sync each surface only with its own other windows. */
 const onStorage = (event: StorageEvent) => {
-  if (event.key === OPENED_KEY) set(readOpened());
+  if (event.key === OPENED_KEY) set(readOpened(OPENED_KEY));
+  if (event.key === GRAPH_OPENED_KEY) set({ graphOpened: readOpened(GRAPH_OPENED_KEY) });
 };
 
 function subscribe(listener: () => void) {

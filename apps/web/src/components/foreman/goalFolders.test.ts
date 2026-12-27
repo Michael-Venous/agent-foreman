@@ -132,6 +132,31 @@ describe("what is open", () => {
     expect(JSON.parse(saved.get("t3:goal-folders")!)).toEqual({ closed: [], picked: "one" });
   });
 
+  it("keeps selections and nested collapses separate across Tasks and Nodes", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => void saved.set(key, value),
+    });
+    const goals = [goal("one", [task("1", "a")])];
+    vi.stubGlobal("fetch", async () => ({ ok: true, json: async () => ({ goals }) }));
+    vi.resetModules();
+    const store = await import("./goalsStore");
+    store.receiveFrames({ nodes: [], annotations: frames, legacyMeta: {} });
+    await store.refreshGoals();
+    store.pickGoal("one", "graph");
+    store.toggleFolder("Dev");
+    store.toggleFolder("Left");
+    const tasks = () => JSON.parse(saved.get("t3:goal-folders")!);
+    const graph = () => JSON.parse(saved.get("t3:node-graph-folders")!);
+    expect(tasks()).toEqual({ closed: ["Dev", "Left"], picked: null });
+    expect(graph()).toEqual({ closed: [], picked: "one" });
+    store.toggleFolder("Dev", "graph");
+    store.pickGoal("one");
+    expect(tasks()).toEqual({ closed: [], picked: "one" });
+    expect(graph()).toEqual({ closed: ["Dev"], picked: null });
+  });
+
   it("starts expanded by default, remembers explicit collapses, and reopens ancestors on pickGoal", async () => {
     const saved = new Map<string, string>([
       // Legacy opt-in open list should not leave junctions collapsed after upgrade.

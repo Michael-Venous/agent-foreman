@@ -39,19 +39,23 @@ export function taskTone(goal: Goal, task: GoalTask): GoalTone {
 const deviceName = (id: string) => (id === "mac" ? "Mac" : id);
 
 /** The hardware a task has or needs, or null when there is nothing to say. */
-export function taskHardware(task: GoalTask): string | null {
+export function taskDevice(task: GoalTask): string | null {
   if (task.status === "done" || task.status === "cancelled" || task.status === "stuck") return null;
   const names = (devices: readonly string[], word: string) =>
     devices.map(deviceName).join(` ${word} `);
   const { devices, has = [] } = task;
-  const device = !devices?.length
+  return !devices?.length
     ? null
     : task.shared
       ? `Shares the ${names(devices, "and")}`
       : has.length > 0 && (running(task) || !task.allDevices)
         ? `${running(task) ? "Has" : "Next on"} the ${names(has, "and")}`
         : `Needs the ${names(devices, task.allDevices ? "and" : "or")}`;
-  return [device, task.heavy ? "much memory" : null].filter(Boolean).join(", ") || null;
+}
+
+export function taskHardware(task: GoalTask): string | null {
+  if (task.status === "done" || task.status === "cancelled" || task.status === "stuck") return null;
+  return [taskDevice(task), task.heavy ? "much memory" : null].filter(Boolean).join(", ") || null;
 }
 
 /** Work a goal left behind that isn't done yet, with the task that has it or without one. */

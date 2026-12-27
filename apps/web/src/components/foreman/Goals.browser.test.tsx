@@ -703,3 +703,62 @@ describe("GoalsDrawer To check cards", () => {
     ]);
   });
 });
+
+it("shows the same flat queue in the drawer, persists it and keeps scheduled tasks separate", async () => {
+  const key = "t3:tasks-queue-view";
+  const saved = localStorage.getItem(key);
+  localStorage.removeItem(key);
+  const before = mocks.board;
+  try {
+    mocks.board = {
+      ...before,
+      queueOrder: ["t-next", "t-later"],
+      goals: [
+        makeGoal("g-one", {
+          title: "Rendering",
+          status: "active",
+          tasks: [
+            makeTask("t-later", "Late job", { status: "waiting", wait: "Waiting for the Mac" }),
+            makeTask("t-run", "First render", {
+              status: "working",
+              has: ["4060"],
+              devices: ["4060"],
+              brief: "Inspect the light",
+            }),
+            makeTask("t-next", "Next job", { status: "waiting" }),
+            makeTask("t-done", "Finished job"),
+          ],
+        }),
+      ],
+    };
+    {
+      await using screen = await render(<GoalsDrawer overGraph={false} />);
+      await page.getByRole("button", { name: "Queue", exact: true }).click();
+      const rows = Array.from(document.querySelectorAll("[data-task-queue] ol > li summary"));
+      expect(rows.map((row) => row.textContent)).toEqual([
+        expect.stringContaining("First render"),
+        expect.stringContaining("Next job"),
+        expect.stringContaining("Late job"),
+      ]);
+      await page.getByText("First render", { exact: true }).click();
+      await expect.element(page.getByText("Inspect the light")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Pause “First render”" }))
+        .toBeVisible();
+      await expect.element(page.getByRole("tab", { name: "Scheduled tasks" })).toBeVisible();
+    }
+    await using screen = await render(<GoalsDrawer overGraph={false} />);
+    await expect
+      .element(page.getByRole("button", { name: "Queue", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(page.getByText("Waiting for the Mac")).toBeVisible();
+    await page.getByText("Completed tasks · 1").click();
+    await expect.element(page.getByText("Finished job", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Folders", exact: true }).click();
+    expect(document.querySelector("[data-task-queue]")).toBeNull();
+  } finally {
+    mocks.board = before;
+    if (saved === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, saved);
+  }
+});
