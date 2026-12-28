@@ -73,7 +73,7 @@ vi.mock("./goalsStore", () => ({
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { GoalsDrawer } from "./Goals";
+import { GoalsDrawer, TaskPause } from "./Goals";
 import { GoalPanel } from "./GoalMap";
 
 const makeTask = (id: string, title: string, patch: Partial<GoalTask> = {}): GoalTask => ({
@@ -941,4 +941,27 @@ it("folds a graph goal independently and preserves its per-section choices", asy
   expect(close).not.toHaveBeenCalled();
   await panel.getByRole("button", { name: "Close goal" }).click();
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("uses the goal resume action for an inherited pause and keeps task pauses separate", async () => {
+  const task = makeTask("test", "Cloud bake", { status: "working", wait: "Paused" });
+  const goal = makeGoal("cloud", { title: "Clouds", status: "paused", tasks: [task] });
+  mocks.goalAction.mockClear();
+  await using screen = await render(<TaskPause goal={goal} task={task} onCard />);
+  const button = screen.getByRole("button", { name: "Resume goal “Clouds”" });
+  await expect.element(button).toBeVisible();
+  await button.click();
+  expect(mocks.goalAction).toHaveBeenCalledExactlyOnceWith({ action: "resume", goalId: goal.id });
+});
+
+it("continues only the paused task when its goal is active", async () => {
+  const task = makeTask("test", "Cloud bake", {
+    status: "working",
+    pause: { kind: "pause", at: 1, words: "Paused on the board", by: "owner", thread: null },
+  });
+  const goal = makeGoal("cloud", { status: "active", tasks: [task] });
+  mocks.goalAction.mockClear();
+  await using screen = await render(<TaskPause goal={goal} task={task} onCard />);
+  await screen.getByRole("button", { name: "Continue “Cloud bake”" }).click();
+  expect(mocks.goalAction).toHaveBeenCalledExactlyOnceWith({ action: "resume", taskId: task.id });
 });

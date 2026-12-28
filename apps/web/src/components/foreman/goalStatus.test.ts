@@ -392,3 +392,31 @@ describe("flat task queue", () => {
     expect(taskQueue({ goals, queueOrder: [] }).queued).toEqual([]);
   });
 });
+
+describe("goal pauses on session cards", () => {
+  it("shows a parent pause without needing a task pause or a wait string", () => {
+    const t = task({ wait: "Paused" });
+    const g = goal({ status: "paused", tasks: [t] });
+    expect(taskOfSession([g], "s")).toMatchObject({ paused: true });
+    expect(
+      taskOfSession(
+        [{ ...g, status: "active", tasks: [task({ wait: "Waiting for the 4060" })] }],
+        "s",
+      ),
+    ).toMatchObject({ paused: false });
+    expect(
+      taskOfSession([goal({ status: "paused", tasks: [task({ status: "waiting" })] })], "s"),
+    ).toMatchObject({ paused: true });
+    expect(
+      taskOfSession([goal({ status: "paused", tasks: [task({ status: "done" })] })], "s"),
+    ).toBeNull();
+  });
+  it("prefers genuine running work over an inherited pause in the same session", () => {
+    const paused = goal({ status: "paused", tasks: [task()] });
+    const active = goal({ id: "active", tasks: [task({ id: "running" })] });
+    expect(taskOfSession([paused, active], "s")).toMatchObject({
+      paused: false,
+      task: { id: "running" },
+    });
+  });
+});

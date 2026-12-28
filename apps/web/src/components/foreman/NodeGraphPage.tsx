@@ -3609,12 +3609,13 @@ export function NodeGraphPage() {
               const work = taskOfSession(goals, node.nodeId);
               const goalForNode = work?.goal ?? null;
               // A running turn or a frozen session says more than its paused task.
-              const resting = Boolean(work?.task.pause) && !status.pingClass && !isFrozen;
+              const resting = work?.paused && !status.pingClass && !isFrozen;
               // A quiet session says what its task waits for.
               const waits =
                 !resting && (status.kind === "idle" || status.kind === "saved")
                   ? (work?.task.wait ?? null)
                   : null;
+              const nodeLabel = resting ? "Paused" : waits ? "Waiting" : status.label;
 
               return (
                 <div
@@ -3707,7 +3708,7 @@ export function NodeGraphPage() {
                       ) : (
                         <span
                           className="relative flex size-2 shrink-0 items-center justify-center"
-                          title={status.label}
+                          title={nodeLabel}
                         >
                           {status.pingClass ? (
                             <span
@@ -3726,7 +3727,7 @@ export function NodeGraphPage() {
                         </span>
                       )}
                       <span className={cn("truncate font-medium", status.textClass)}>
-                        {resting ? "Paused" : waits ? "Waiting" : status.label}
+                        {nodeLabel}
                       </span>
                       {/* The pause button needs the room, and the state matters more. */}
                       {recency && !work ? (
@@ -3740,7 +3741,7 @@ export function NodeGraphPage() {
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {/* On waiting work its symbol would look like the state. The goal has the button. */}
-                      {work && (work.task.pause || work.task.status !== "waiting") ? (
+                      {work && (work.paused || work.task.status !== "waiting") ? (
                         <TaskPause goal={work.goal} task={work.task} onCard />
                       ) : null}
                       {goalForNode ? (

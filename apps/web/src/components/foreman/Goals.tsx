@@ -88,6 +88,7 @@ import {
   proofOf,
   requirementLines,
   taskHardware,
+  taskTone,
   taskDevice,
   toCheck,
   unmatchedProof,
@@ -1196,12 +1197,27 @@ export function TaskPause({
 }) {
   const { busy, error, act } = useAction();
   if (!canPause(goal, task)) return null;
-  const Icon = task.pause ? PlayIcon : PauseIcon;
-  const name = `${task.pause ? "Continue" : "Pause"} “${task.title}”`;
+  // The list already has a goal-level button. Never add a second pause to its tasks.
+  const parentPaused = goal.status === "paused";
+  if (parentPaused && !onCard) return null;
+  const paused = parentPaused || !!task.pause;
+  const Icon = paused ? PlayIcon : PauseIcon;
+  const name = parentPaused
+    ? `Resume goal “${goal.title}”`
+    : `${task.pause ? "Continue" : "Pause"} “${task.title}”`;
   const title =
     error ??
-    (task.pause ? `${name}. ${pauseText(task)}` : `${name}. The goal's other tasks go on.`);
-  const change = () => void act({ action: task.pause ? "resume" : "pause", taskId: task.id });
+    (parentPaused
+      ? `${name}. Individually paused tasks stay paused.`
+      : task.pause
+        ? `${name}. ${pauseText(task)}`
+        : `${name}. The goal's other tasks go on.`);
+  const change = () =>
+    void act(
+      parentPaused
+        ? { action: "resume", goalId: goal.id }
+        : { action: task.pause ? "resume" : "pause", taskId: task.id },
+    );
   if (!onCard)
     return (
       <>
@@ -1233,7 +1249,7 @@ export function TaskPause({
         "rounded border p-[2px] disabled:opacity-50",
         error
           ? "border-red-500/60 bg-red-500/15 text-red-300"
-          : task.pause
+          : paused
             ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/30"
             : "border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-slate-200",
       )}
@@ -1246,12 +1262,13 @@ export function TaskPause({
 function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
   const { busy, error, act } = useAction();
   const working = task.status === "working" || task.status === "preparing";
-  const hardware = taskHardware(task);
+  const paused = taskTone(goal, task) === "paused";
+  const hardware = paused ? null : taskHardware(task);
   return (
     <li className="flex items-start gap-2">
       {task.status === "done" ? (
         <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" aria-label="Done" />
-      ) : task.pause ? (
+      ) : paused ? (
         <PauseIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" aria-label="Paused" />
       ) : working ? (
         <LoaderIcon
@@ -1274,8 +1291,8 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
       )}
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="text-sm leading-tight">{task.title}</div>
-        {task.pause ? (
-          <div className="text-xs text-muted-foreground">{pauseText(task)}</div>
+        {paused ? (
+          <div className="text-xs text-muted-foreground">{pauseText(task) || "Goal paused"}</div>
         ) : task.wait ? (
           <div className="text-xs text-muted-foreground">{task.wait}</div>
         ) : null}

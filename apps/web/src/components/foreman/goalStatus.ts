@@ -343,16 +343,18 @@ export const ORDER: Record<GoalTone, number> = {
 export function taskOfSession(
   goals: readonly Goal[],
   threadId: string,
-): { readonly goal: Goal; readonly task: GoalTask } | null {
+): { readonly goal: Goal; readonly task: GoalTask; readonly paused: boolean } | null {
   const own = goals.flatMap((goal) =>
     goal.status === "done"
       ? []
       : goal.tasks.filter((t) => t.threadId === threadId).map((task) => ({ goal, task })),
   );
-  return (
+  // A session may also have older work in a paused goal. Show its current job first.
+  const current =
+    own.find(({ goal, task }) => goal.status === "active" && !task.pause && running(task)) ??
     own.find(({ task: t }) => running(t) || t.status === "stuck" || t.status === "gate") ??
     own.find(({ task: t }) => t.pause && t.status === "waiting") ??
     own.find(({ goal: g, task: t }) => g.status === "active" && t.status === "waiting") ??
-    null
-  );
+    own.find(({ goal, task }) => goal.status === "paused" && task.status === "waiting");
+  return current ? { ...current, paused: taskTone(current.goal, current.task) === "paused" } : null;
 }
