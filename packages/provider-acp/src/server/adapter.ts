@@ -791,9 +791,15 @@ export interface AcpAdapterV2Flavor {
    */
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
   /**
+   * A `toolOutlivesPrompt` tool that only waits, such as a native timer. It does not hold a
+   * finished turn, which would hold the queued messages too; its wake starts a continuation run.
+   * A delegated child still waits for it, because the end of its turn is its result.
+   */
+  readonly toolWakesAfterTurn?: (toolCall: AcpToolCallState) => boolean;
+  /**
    * Finalize a settled turn held only by running commands once the session has been silent for
    * `timeout`, so a command that never reports back cannot leave the thread in Working forever.
-   * Other holds (questions, schedules, subagents) keep the turn open as before.
+   * Other holds (questions, subagents) keep the turn open as before.
    */
   readonly postSettleCommandHold?: {
     readonly timeout: Duration.Input;
@@ -6078,6 +6084,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const isMonitorEndNoticeText = (text: string): boolean =>
           /Monitor\s+["']?[0-9a-f-]{8,}/i.test(text) && /ended/i.test(text);
 
+        const wakesAfterTurn = (context: ActiveAcpTurn, tool: AcpToolCallState): boolean =>
+          postSettleContinuationEnabled &&
+          context.input.appThread.lineage.relationshipToParent !== "subagent" &&
+          flavor.toolWakesAfterTurn?.(tool) === true;
+
         const hasDeferredBackgroundWork = (
           context: ActiveAcpTurn,
           ignoreTool?: (tool: AcpToolCallState) => boolean,
@@ -6090,6 +6101,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (
                 toolStatus(tool.status) === "running" &&
                 !context.unawaitedToolCallIds.has(tool.toolCallId) &&
+                !wakesAfterTurn(context, tool) &&
                 flavor.toolOutlivesPrompt(tool)
               )
                 return true;
@@ -10769,6 +10781,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
           }
           if (settledStatus === "completed") {
+            for (const tool of context.tools.values()) {
+              if (toolStatus(tool.status) === "running" && wakesAfterTurn(context, tool))
+                context.unawaitedToolCallIds.add(tool.toolCallId);
+            }
             yield* terminalizeOpenForegroundTools(context);
           } else if (settledStatus === "interrupted" || settledStatus === "cancelled") {
             // Nothing owns a cancelled turn's open tools afterwards, not even the agent's exit.
@@ -12725,6 +12741,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if ((yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size > 0) return true;
           if (yield* Ref.get(continuationRequested)) return true;
           if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
+          // Closing the idle session would end the agent's timers.
+          for (const [toolCallId, owner] of yield* Ref.get(detachedUnawaitedTools)) {
+            const tool = owner.tools.get(toolCallId);
+            if (
+              tool !== undefined &&
+              toolStatus(tool.status) === "running" &&
+              flavor.toolWakesAfterTurn?.(tool) === true
+            )
+              return true;
+          }
           const active = yield* Ref.get(activeTurn);
           if (
             active !== null &&
@@ -13085,7 +13111,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     return { matched: [] };
                   }
                   const runningOutliving = [...context.tools.values()].filter(
-                    (tool) => toolStatus(tool.status) === "running" && outlives(tool),
+                    (tool) =>
+                      toolStatus(tool.status) === "running" &&
+                      outlives(tool) &&
+                      !wakesAfterTurn(context, tool),
                   );
                   if (awaited) {
                     if (runningOutliving.length === 0) return { matched: [] };

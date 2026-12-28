@@ -2021,6 +2021,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
     readonly skipInitialReply?: boolean;
     readonly skipInitialUsage?: boolean;
+    readonly delegatedChild?: boolean;
     readonly runtimeMode?: "full-access" | "approval-required";
     readonly hasPendingReply?: () => Effect.Effect<boolean>;
     readonly onSteerPrompt?: (input: {
@@ -2303,7 +2304,14 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         branch: null,
         worktreePath: process.cwd(),
         activeProviderThreadId: providerThread.id,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        lineage:
+          options?.delegatedChild === true
+            ? {
+                parentThreadId: ThreadId.make("thread-antigravity-parent"),
+                relationshipToParent: "subagent",
+                rootThreadId: ThreadId.make("thread-antigravity-parent"),
+              }
+            : { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
         forkedFrom: null,
         createdAt: now,
         updatedAt: now,
@@ -2512,6 +2520,106 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         commandItem?.type === "turn_item.updated" && commandItem.turnItem.status === "completed",
         "the silent command is no longer left as live activity on a settled run",
       );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // A 7,800 s timer once held a finished turn, and the messages queued behind it, for 75 minutes.
+  const timer = {
+    toolCallId: "call_schedule",
+    kind: "other",
+    title: "Run schedule",
+    rawInput: { DurationSeconds: 7800, Prompt: "Check the render." },
+  } as const;
+  const timerStatus = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) => {
+    const item = events.findLast(
+      (event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === timer.toolCallId,
+    );
+    return item?.type === "turn_item.updated" ? item.turnItem.status : undefined;
+  };
+
+  it.effect("ends a finished turn while only a timer runs, and wakes when it fires", () =>
+    Effect.gen(function* () {
+      const { session, usage, offers, send, startTurn, throughTerminal, ...run } =
+        yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          initialToolCalls: [{ sessionUpdate: "tool_call", ...timer, status: "in_progress" }],
+        });
+      yield* startTurn(1, false);
+      yield* TestClock.adjust("5 seconds");
+      const first = yield* throughTerminal;
+      const terminal = first.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      assert.equal(timerStatus(first), "running", "the timer still shows as running");
+      assert.equal(run.cancels(), 0);
+      assert.isTrue(yield* session.hasPendingBackgroundWork!, "an idle close would end the timer");
+
+      // The queued message runs, and the timer outlives that turn too.
+      yield* startTurn(2, false);
+      yield* run.releaseSteer;
+      yield* TestClock.adjust("5 seconds");
+      const second = (yield* throughTerminal).at(-1);
+      assert.equal(second?.type === "turn.terminal" && second.status, "completed");
+      assert.equal(run.cancels(), 0);
+      assert.isTrue(yield* session.hasPendingBackgroundWork!);
+      assert.lengthOf(offers, 0);
+
+      yield* TestClock.adjust("2 hours");
+      yield* send({ sessionUpdate: "tool_call_update", ...timer, status: "completed" });
+      assert.lengthOf(offers, 1, "the timer wakes the thread");
+      yield* offers[0]!.dispatchIfCurrent!(Effect.void);
+      yield* startTurn(3, true);
+      yield* send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "The render is done." },
+      });
+      yield* send(usage);
+      yield* TestClock.adjust("3 seconds");
+      const woken = yield* throughTerminal;
+      assert.equal(timerStatus(woken), "completed");
+      assert.include(JSON.stringify(woken), "The render is done.");
+      assert.isFalse(yield* session.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    { case: "a command still runs", withCommand: true, delegatedChild: false },
+    { case: "the thread owes its parent a result", withCommand: false, delegatedChild: true },
+  ])("keeps a turn with a timer open while $case", ({ withCommand, delegatedChild }) =>
+    Effect.gen(function* () {
+      const command = {
+        toolCallId: "call_render",
+        kind: "execute",
+        title: "node render.mjs",
+        rawInput: { CommandLine: "node render.mjs", WaitMsBeforeAsync: 10000 },
+      } as const;
+      const last = withCommand ? command : timer;
+      const { usage, offers, events, send, startTurn, throughPromptSettled, throughTerminal } =
+        yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          delegatedChild,
+          initialToolCalls: [
+            { sessionUpdate: "tool_call", ...timer, status: "in_progress" },
+            ...(withCommand
+              ? [{ sessionUpdate: "tool_call", ...command, status: "in_progress" } as const]
+              : []),
+          ],
+        });
+      yield* startTurn(1, false);
+      yield* throughPromptSettled;
+      yield* TestClock.adjust("10 minutes");
+      assert.isFalse((yield* Queue.clear(events)).some((event) => event.type === "turn.terminal"));
+      yield* send({ sessionUpdate: "tool_call_update", ...last, status: "completed" });
+      yield* send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "The render is done." },
+      });
+      yield* send(usage);
+      yield* TestClock.adjust("3 seconds");
+      const run = yield* throughTerminal;
+      const terminal = run.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      assert.include(JSON.stringify(run), "The render is done.");
+      assert.lengthOf(offers, 0);
     }).pipe(Effect.provide(layerSession)),
   );
 
