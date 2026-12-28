@@ -275,6 +275,8 @@ export interface GoalItem {
   readonly about: string | null;
   /** The picture or clip to compare it with. */
   readonly reference: string | null;
+  /** One sentence for the owner on what its first picture or clip shows. */
+  readonly caption: string | null;
   readonly build: string | null;
   /** The next task waits for the owner's answer until then. */
   readonly holdUntil: number | null;
@@ -435,6 +437,7 @@ const toItem = (r: Row): GoalItem => ({
   fixId: nullable(r.fix_id),
   about: nullable(r.about),
   reference: nullable(r.reference),
+  caption: nullable(r.caption),
   build: nullable(r.build),
   holdUntil: r.hold_until === null ? null : Number(r.hold_until),
   parts: parse<string[] | null>(r.parts_json, null),
@@ -627,6 +630,7 @@ export class GoalStore {
     this.addColumn("goal_items", "build", "TEXT");
     this.addColumn("goal_items", "hold_until", "INTEGER");
     this.addColumn("goal_items", "parts_json", "TEXT");
+    this.addColumn("goal_items", "caption", "TEXT");
     this.addColumn("goal_proofs", "platform", "TEXT");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
@@ -977,6 +981,7 @@ export class GoalStore {
     readonly status?: GoalItem["status"];
     readonly about?: string | null;
     readonly reference?: string | null;
+    readonly caption?: string | null | undefined;
     readonly build?: string | null;
     readonly holdUntil?: number | null;
     readonly parts?: readonly string[] | null;
@@ -986,8 +991,8 @@ export class GoalStore {
     this.db
       .prepare(
         `INSERT INTO goal_items (id, goal_id, task_id, kind, text, files_json, for_manager, status, created_at,
-           about, reference, build, hold_until, parts_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           about, reference, build, hold_until, parts_json, caption)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         itemId,
@@ -1004,6 +1009,7 @@ export class GoalStore {
         input.build ?? null,
         input.holdUntil ?? null,
         input.parts ? JSON.stringify(input.parts) : null,
+        input.caption?.trim() || null,
       );
     return this.getItem(itemId)!;
   }

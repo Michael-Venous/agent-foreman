@@ -1149,6 +1149,11 @@ describe("work reported done that is only unmet", () => {
     const ask = (text: string) =>
       act({ action: "answer", itemId: asked.id, askOwner: true, text } as never);
     await expect(ask(" ")).rejects.toThrow(/plain question/);
+    // The owner gets words they know, so ids, paths and a missing question go back to the manager.
+    await expect(ask("Films 18 and 19 play by day.")).rejects.toThrow(/I recommend/);
+    await expect(ask("Keep r-1a2b3c as it is?")).rejects.toThrow(/in words/);
+    await expect(ask("Keep what /home/x/out/18.mp4 shows?")).rejects.toThrow(/file paths/);
+    expect(open()).toHaveLength(1);
     const before = version();
     await ask("Films 18 and 19 play by day. Keep them so?");
     expect(open()).toMatchObject([
@@ -1171,6 +1176,31 @@ describe("work reported done that is only unmet", () => {
     expect(films().status).toBe("working");
     expect(done(changed)).toContain("Recorded");
     expect(films().status).toBe("done");
+  });
+
+  it("shows the owner the picture that the manager explains", async () => {
+    const files = ["/x/README.md", "/x/sheet.jpg", "/x/pair.jpg"];
+    const deviations = [{ part: "Film 18", text: "a day chase", kind: "proposed" as const }];
+    report({ state: "done", text: "Finished", files, version: version(), deviations });
+    const [asked] = open() as [GoalItem];
+    const ask = (more: object) =>
+      act({
+        ...{ action: "answer", itemId: asked.id, askOwner: true, text: "Keep the day chase?" },
+        ...more,
+      } as never);
+    await expect(ask({ picture: "/x/other.jpg", caption: "Day" })).rejects.toThrow(/one of this/);
+    await expect(ask({ picture: "/x/pair.jpg" })).rejects.toThrow(/in caption/);
+    await ask({ picture: "/x/pair.jpg", caption: "Left is night, right is day." });
+    expect(open()).toMatchObject([
+      {
+        caption: "Left is night, right is day.",
+        files: ["/x/pair.jpg", "/x/README.md", "/x/sheet.jpg"],
+        parts: ["Film 18"],
+      },
+    ]);
+    // A session can explain its own picture too.
+    report({ state: "look", text: "New light", files: ["/x/a.jpg"], caption: "The new light" });
+    expect(items("look").at(-1)).toMatchObject({ caption: "The new light" });
   });
 
   it("keeps the verdicts of a report that isn't done", () => {

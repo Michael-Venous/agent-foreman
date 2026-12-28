@@ -79,6 +79,7 @@ import { makeMail } from "./GoalQueue.ts";
 
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
+import { CAPTION_TEXT, OWNER_TEXT, YES_ALLOWS } from "./OwnerText.ts";
 import { getNodeGraphStoreForStateDir } from "./NodeGraphStore.ts";
 import { hardwareState, readComputer, renderOverdue } from "./SessionBrief.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, runCleanup } from "./SessionCleanup.ts";
@@ -516,9 +517,13 @@ export const goalActionFields = {
       "On hold, required: what ends it. A task, goal or item id, job:<id> of a gpu submit job, or owner for their next word on this goal. You are woken once when it happens; the hold stays until release.",
   }),
   askOwner: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "On answer to a session's work that isn't as agreed: put your one plain question in text to the owner. Only their words can allow it.",
+    description: `On answer to a session's work that isn't as agreed: put it to the owner in text, in your own words instead of the session's. ${OWNER_TEXT} ${YES_ALLOWS} Only their words can allow it.`,
   }),
+  picture: text.annotate({
+    description:
+      "With askOwner: path of the one picture or clip from that report that helps to decide. Needs caption.",
+  }),
+  caption: text.annotate({ description: `With askOwner. ${CAPTION_TEXT}` }),
   letFinish: Schema.optional(Schema.Boolean).annotate({
     description: "On `pause`: let turns under way end by themselves instead of stopping them.",
   }),
@@ -1299,7 +1304,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       }
       const reply = input.text?.trim() ?? "";
       if (input.askOwner) {
-        note = yield* attempt(() => askOwner(store, item, reply));
+        note = yield* attempt(() => askOwner(store, item, reply, input));
         break;
       }
       if (touched?.status === "paused")

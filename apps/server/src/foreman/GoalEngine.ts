@@ -61,6 +61,7 @@ import type { Reason, Review, ReviewRow, Said } from "./GoalReview.ts";
 
 import type { Quoted } from "./GoalOwner.ts";
 import type { Deviation } from "./GoalRouting.ts";
+import { OWNER_TEXT, unreadable, YES_ALLOWS } from "./OwnerText.ts";
 
 import {
   ANSWER_MS,
@@ -411,7 +412,7 @@ const changedPart = (store: GoalStore, task: GoalTask) =>
   ].join("\n\n");
 
 const OUTCOME =
-  "Write for the owner in about 60 words. Lead with what actually happened, name any unresolved issue and who has it, and state the effect of accepting. Give numbers units and meaning. Put supporting detail in evidence. Ask at most one question with a clear recommendation. Resolve routine technical choices yourself.";
+  "Write for the owner in about 60 words. Lead with what actually happened, name any unresolved issue and who has it, and state the effect of accepting. Give numbers units and meaning. Put supporting detail in evidence. Ask at most one question with a clear recommendation. Use everyday words, without ids, error messages or file paths. Resolve routine technical choices yourself.";
 
 const PROOF = `In \`evidence\`, item is the id of the requirement a proof is for. Leave item out for a point that only your own part has.`;
 
@@ -545,6 +546,7 @@ export interface GoalReport {
   readonly build?: string | undefined;
   readonly about?: string | undefined;
   readonly reference?: string | undefined;
+  readonly caption?: string | undefined;
   readonly hold?: boolean | undefined;
   readonly minutes?: number | undefined;
   readonly text: string;
@@ -810,15 +812,20 @@ function hold(
   text: string,
   parts: readonly string[],
   files: readonly string[] = [],
+  caption?: string,
 ): string {
   for (const old of goalRules.openHolds(store, task.goalId, task.id))
     if (JSON.stringify(old.parts) === JSON.stringify(parts)) {
-      if (old.text === text && JSON.stringify(old.files) === JSON.stringify(files))
+      if (
+        old.text === text &&
+        JSON.stringify(old.files) === JSON.stringify(files) &&
+        old.caption === (caption?.trim() || null)
+      )
         return `Already asked as ${old.id}. Keep the files and wait for the owner's decision on these parts.`;
       store.closeItem(old.id, "Replaced by a newer one");
     }
   const { id } = store.addItem({
-    ...{ goalId: task.goalId, taskId: task.id, kind: "question", text, files, parts },
+    ...{ goalId: task.goalId, taskId: task.id, kind: "question", text, files, parts, caption },
   });
   return `The owner decides this first, asked as ${id}. Until then stop ${
     parts.length > 0 ? parts.join(", ") : "what it is about"
@@ -872,7 +879,7 @@ function reportDeviations(
     `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}.${
       unmet
         ? ""
-        : " If only the owner can choose, answer it with askOwner: true and one plain question in text. Your own answer approves nothing."
+        : ` If only the owner can choose, answer it with askOwner: true and your own text for them, not this report. ${OWNER_TEXT} ${YES_ALLOWS} Your own answer approves nothing.`
     }`,
     [id],
   );
@@ -880,14 +887,31 @@ function reportDeviations(
 }
 
 /** Puts a session's deviation to the owner in the manager's plain words. Only the owner settles it. */
-export function askOwner(store: GoalStore, item: GoalItem, text: string): string {
+export function askOwner(
+  store: GoalStore,
+  item: GoalItem,
+  text: string,
+  shown: { readonly picture?: string | undefined; readonly caption?: string | undefined } = {},
+): string {
   const task = item.taskId ? store.getTask(item.taskId) : null;
   if (!task || !reportsDeviation(item))
     throw new Error("askOwner is for a session's report that its work isn't as agreed.");
   if (item.status === "closed") throw new Error("That item is already closed.");
-  if (!text) throw new Error("Put one plain question to the owner in text.");
+  if (!text.includes("?"))
+    throw new Error(`Put one plain question to the owner in text. ${OWNER_TEXT} ${YES_ALLOWS}`);
+  const caption = shown.caption?.trim();
+  const problem = unreadable(text) ?? (caption ? unreadable(caption) : null);
+  if (problem) throw new Error(`Nothing was sent. ${problem}`);
+  const picture = shown.picture?.trim();
+  if (picture && !item.files.includes(picture))
+    throw new Error(
+      `Nothing was sent. picture is one of this report's files: ${item.files.join(", ") || "none"}.`,
+    );
+  if (picture && !caption)
+    throw new Error("Nothing was sent. Say in caption what the picture shows.");
+  const files = picture ? [picture, ...item.files.filter((f) => f !== picture)] : item.files;
   const parts = JSON.parse(store.getMeta(partsKey(item.id)) ?? "null") as string[] | null;
-  hold(store, task, text, parts ?? (item.about ? [item.about] : []), item.files);
+  hold(store, task, text, parts ?? (item.about ? [item.about] : []), files, caption);
   const asked = goalRules.openHolds(store, task.goalId, task.id).findLast((i) => i.text === text)!;
   store.closeItem(item.id, `${ASKED_OWNER}${asked.id}`);
   return `The owner has it as ${asked.id}. Only their words settle it.`;
@@ -1012,7 +1036,15 @@ function record(
 ): string {
   const files = report.files ?? [];
   const add = (kind: "question" | "idea", forManager = false) =>
-    store.addItem({ goalId: goal.id, taskId: task.id, kind, text: report.text, files, forManager });
+    store.addItem({
+      goalId: goal.id,
+      taskId: task.id,
+      kind,
+      text: report.text,
+      files,
+      forManager,
+      caption: report.caption,
+    });
   const { judge, progress } = task;
   const checking = task.kind === "check";
   if (checking !== ["failing", "pass", "fail"].includes(report.state))
@@ -1159,6 +1191,7 @@ function record(
         files,
         about,
         reference: report.reference ?? judge?.reference ?? null,
+        caption: report.caption,
         build,
         holdUntil: report.hold ? now + LOOK_HOLD_MS : null,
         createdAt: now,
@@ -1234,7 +1267,14 @@ function record(
     case "question": {
       const timer = goalRules.isTaskTimer(task, report) && !!managerOf(store, goal);
       if (report.parts && !timer)
-        return hold(store, task, report.text, goalRules.splitParts(report.parts), files);
+        return hold(
+          store,
+          task,
+          report.text,
+          goalRules.splitParts(report.parts),
+          files,
+          report.caption,
+        );
       const forManager = timer || report.ask === "manager";
       const old = replaced(store, threadId, report);
       const duplicate = openQuestions(store, task).find(

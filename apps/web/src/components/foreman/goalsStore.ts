@@ -79,6 +79,8 @@ export interface GoalItem {
   readonly fixId: string | null;
   /** The picture or clip to compare a look with. */
   readonly reference?: string | null;
+  /** One sentence on what its first picture or clip shows. */
+  readonly caption?: string | null;
   readonly build?: string | null;
   /** The next task waits for the owner until then. */
   readonly holdUntil?: number | null;

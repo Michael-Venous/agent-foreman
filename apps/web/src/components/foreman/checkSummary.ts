@@ -14,11 +14,18 @@ import type { Goal, GoalItem, GoalTask } from "./goalsStore";
 /** Reports are written for chat, where backticks mark code. */
 export const plain = (text: string) => text.replaceAll("`", "");
 
-/** With the title, label and buttons a card stays around 60 words. */
-const WORDS = 42;
-const QUESTION_WORDS = 28;
-const RECOMMENDED_WORDS = 16;
-const LEAST_WORDS = 17;
+/** A question this short is shown whole, with its explanation and recommendation. */
+const WORDS = 70;
+const QUESTION_WORDS = 40;
+const RECOMMENDED_WORDS = 25;
+/** Room for what happened, however long the question is. */
+const LEAST_WORDS = 24;
+/** What a yes and a no lead to. */
+const CHOICES_WORDS = 30;
+/** Changes listed on the card, and the words they share. */
+const POINTS = 3;
+const POINT_WORDS = 48;
+const NAME_WORDS = 10;
 /** A result that ends a goal has no question of its own, so more of it fits. */
 const OUTCOME_WORDS = 44;
 /** Enough for a result and its problem, whatever else the card has to say. */
@@ -68,9 +75,15 @@ export const CHECK_LABEL: Record<CheckType, CheckLabel> = {
 export interface CheckSummary {
   readonly label: CheckLabel;
   readonly said: string | null;
+  /** What differs from the plan, one entry for each part, when a report lists several. */
+  readonly points: ReadonlyArray<{ readonly name: string | null; readonly text: string }>;
+  /** Entries that are only in the details. */
+  readonly morePoints: number;
   /** What a finished goal leaves open, and which task has it. */
   readonly open: string | null;
   readonly question: string | null;
+  /** What was written after the question, such as what a yes and a no lead to. */
+  readonly choices: string | null;
   /** Questions that are only in the details. */
   readonly moreQuestions: number;
   /** What accepting a whole goal does, and what it doesn't. */
@@ -82,7 +95,59 @@ export interface CheckSummary {
 }
 
 const RECOMMENDS =
-  /\b(?:I(?:['’]d| would)? (?:strongly )?recommend|as I recommend|my (?:pick|recommendation) is)\b/i;
+  /\b(?:I(?:['’]d| would)? (?:strongly )?recommend|as I recommend|my (?:pick|recommendation) is|the manager recommends)\b|^(?:my |the manager['’]s )?recommend(?:ation|ed):/i;
+/** The card says "Recommended:" itself. */
+const RECOMMENDS_LEAD =
+  /^(?:I(?:['’]d| would)? (?:strongly )?recommend|the manager recommends|(?:my |the manager['’]s )?recommend(?:ation|ed):)\s+/i;
+
+const ID = /\b[rtgi]-[a-f0-9]{4,}\b/gi;
+
+/** The goal's own words for one of its ids. */
+function idName(id: string, goal: Goal): string | null {
+  const name =
+    goal.doneWhen.find((line) => line.id === id)?.text ??
+    goal.tasks.find((t) => t.id === id)?.title ??
+    (goal.id === id ? goal.title : null);
+  return name && shorten(plain(name), NAME_WORDS).replace(/\.$/, "");
+}
+
+/** A report without the board's ids: the owner knows a requirement or task by its words. */
+export const withoutIds = (text: string, goal: Goal) =>
+  plain(text)
+    .replace(/\s*\((?:[rtgi]-[a-f0-9]{4,}(?:,\s*|\s+and\s+)?)+\)/gi, "")
+    .replace(/^[tgi]-[a-f0-9]{4,}:\s*/i, "")
+    .replace(ID, (id) => {
+      const name = idName(id, goal);
+      return name ? `“${name}”` : id;
+    });
+
+/** What an agreed part is called on a card. */
+export const partName = (part: string, goal: Goal) =>
+  withoutIds(
+    part.replace(/^r-[a-f0-9]{4,}\b/i, (id) => idName(id, goal) ?? "One requirement"),
+    goal,
+  );
+
+/** "Unmet" is the board's word for it. */
+export const changeText = (text: string, goal: Goal) =>
+  withoutIds(text, goal).replace(/^unmet\b/i, "Not met");
+
+/** Whole sentences as far as they fit. Always shows that something was left out. */
+function fit(list: readonly string[], words: number): string | null {
+  if (list.length === 0) return null;
+  let count = 0;
+  let used = 0;
+  while (count < list.length && used + wordCount(list[count]!) <= words)
+    used += wordCount(list[count++]!);
+  if (count === 0) return shortenClause(list[0]!, words);
+  return `${list.slice(0, count).join(" ")}${count < list.length ? " …" : ""}`;
+}
+
+/** What a hold asks when its author left the question out. */
+const keepOrChange = (count: number) =>
+  count > 1
+    ? "Accept these changes, or keep your original plan?"
+    : "Accept this change, or keep your original plan?";
 
 /** What came out of a goal, in the words of its report. The request itself is never an outcome. */
 export function outcomeOf(goal: Goal): string | null {
@@ -157,6 +222,8 @@ export function scoreText({ judge, standing }: GoalTask): string | null {
   return verdict ? verdict.charAt(0).toUpperCase() + verdict.slice(1) : null;
 }
 
+const NOTHING_MORE = { points: [], morePoints: 0, choices: null, moreQuestions: 0 } as const;
+
 function goalSummary(need: OwnerNeed, goals: readonly Goal[]): CheckSummary {
   const { goal, kind } = need;
   const type = checkType(need);
@@ -184,9 +251,9 @@ function goalSummary(need: OwnerNeed, goals: readonly Goal[]): CheckSummary {
         ? SHORT_REPORT_WORDS
         : Math.max(LEAST_OUTCOME_WORDS, OUTCOME_WORDS - used),
     ),
+    ...NOTHING_MORE,
     open,
     question,
-    moreQuestions: 0,
     accepting,
     recommended: null,
     recommendation: null,
@@ -200,65 +267,71 @@ export function checkSummary(need: OwnerNeed, goals: readonly Goal[] = [need.goa
   const label = CHECK_LABEL[checkType(need)];
   const changed = kind === "question" ? parseDeviationMessage(plain(text), item?.parts) : null;
   if (changed) {
-    const name = (entry: (typeof changed.items)[number]) =>
-      goal.doneWhen.find((line) => line.id === entry.label)?.text ??
-      (entry.label && !/^r-[a-f0-9]+$/i.test(entry.label) ? entry.label : entry.detail);
-    const [first] = changed.items;
-    const said =
-      changed.items.length === 1 && first
-        ? shorten(first.label ? `${name(first)}: ${first.detail}` : first.detail, 28)
-        : `${changed.items.length} agreed parts changed, starting with “${shorten(name(first!), 12)}”.`;
+    const points = changed.items.map((entry) => ({
+      name: entry.label && shorten(partName(entry.label, goal), NAME_WORDS),
+      text: changeText(entry.detail, goal),
+    }));
+    const share = POINT_WORDS / Math.min(points.length, POINTS);
+    const only = points.length === 1 ? points[0]! : null;
     return {
-      label,
-      said,
-      open: null,
-      question: changed.footer ?? "Is that what you want?",
-      moreQuestions: 0,
-      accepting: null,
-      recommended: null,
-      recommendation: null,
+      ...{ label, ...NOTHING_MORE, open: null, accepting: null },
+      ...{ recommended: null, recommendation: null },
+      said: only && `${only.name ? `${only.name}: ` : ""}${fit(sentences(only.text), WORDS / 2)}`,
+      points: only
+        ? []
+        : points
+            .slice(0, POINTS)
+            .map((p) => ({ ...p, text: shortenClause(sentences(p.text)[0] ?? "", share) })),
+      morePoints: only ? 0 : Math.max(0, points.length - POINTS),
+      question: keepOrChange(points.length),
     };
   }
-  const all = sentences(text);
-  const asked = kind === "question" || kind === "look" ? all.filter((s) => s.endsWith("?")) : [];
+  const deciding = kind === "question" || kind === "look";
+  const all = sentences(deciding ? withoutIds(text, goal) : text);
+  const asked = deciding ? all.filter((s) => s.endsWith("?")) : [];
   const ask =
     asked.at(-1) ??
     (kind === "look"
       ? "Does this look right?"
-      : kind === "question" || kind === "session"
-        ? null
-        : checkType(need) === "partial"
-          ? "It missed its target. Accept anyway?"
-          : "Accept this result?");
-  const statement = all.find((s) => !asked.includes(s)) ?? null;
-  const recommends =
-    kind === "question" || kind === "look" ? all.filter((s) => RECOMMENDS.test(s)) : [];
-  // With several, none of them is "the" recommendation. They are in the details.
+      : kind === "question"
+        ? item?.parts
+          ? keepOrChange(item.parts.length)
+          : null
+        : kind === "session"
+          ? null
+          : checkType(need) === "partial"
+            ? "It missed its target. Accept anyway?"
+            : "Accept this result?");
+  const recommends = deciding ? all.filter((s) => RECOMMENDS.test(s)) : [];
+  // With several, none of them is "the" recommendation.
   const only = recommends.length === 1 ? recommends[0]! : null;
-  // It is not repeated when the sentence or the question already says it.
-  const terms =
-    only && only !== statement && only !== ask
-      ? only.replace(/^I(?:['’]d| would)? (?:strongly )?recommend /, "")
-      : null;
+  // It is not repeated when the question already says it.
+  const terms = only && only !== ask ? only.replace(RECOMMENDS_LEAD, "") : null;
   const recommended = terms && shorten(terms, RECOMMENDED_WORDS);
   const question = ask && shorten(ask, QUESTION_WORDS);
-  const left = Math.max(
+  const room = Math.max(
     LEAST_WORDS,
     WORDS - wordCount(question ?? "") - wordCount(recommended ?? ""),
   );
-  const said =
-    statement && (kind === "gate" ? digest(all.join(" "), left) : shorten(statement, left));
+  const told = all.filter((s) => !asked.includes(s) && (terms === null || s !== only));
+  const askedAt = asked.length > 0 ? all.lastIndexOf(asked.at(-1)!) : all.length;
+  const before = told.filter((s) => all.indexOf(s) < askedAt);
+  const after = told.filter((s) => all.indexOf(s) > askedAt);
+  const choices = fit(after, Math.min(CHOICES_WORDS, before.length > 0 ? room / 2 : room));
+  const left = room - wordCount(choices ?? "");
   // One click may only agree to what is on the card: a single recommendation, uncut, that answers
-  // the only question and has no conditions after it that the card leaves out.
-  const onCard = (s: string) =>
-    s === ask ? question === s : s === statement ? said === s : s === only && recommended === terms;
+  // the only question and has no conditions after it.
+  const onCard = (s: string) => (s === ask ? question === s : s === only && recommended === terms);
   const agreeable =
     only !== null && asked.length <= 1 && all.slice(all.indexOf(only)).every(onCard);
   return {
     label,
-    said,
+    said: deciding ? fit(before, left) : told.length > 0 ? digest(told.join(" "), left) : null,
+    points: [],
+    morePoints: 0,
     open: null,
     question,
+    choices,
     moreQuestions: Math.max(0, asked.length - 1),
     accepting: null,
     recommended,

@@ -239,3 +239,50 @@ it("fits every real wait on a map card", () => {
     expect(short.length).toBeLessThanOrEqual(15);
   }
 });
+
+describe("a question about changed work", () => {
+  const item = (parts: string[] | null) => ({ id: "i", kind: "question", parts }) as GoalItem;
+  const of = (text: string, parts: string[] | null = null, g = goal()) =>
+    checkSummary(need("question", text, { goal: g, item: item(parts) }));
+
+  it("keeps the whole explanation, and what each answer does after the question", () => {
+    expect(
+      of(
+        "The filter fails. Previews are slow. Drop both? Yes keeps them on your PC. No costs a day. Recommendation: yes, your PC does both.",
+        ["a", "b"],
+      ),
+    ).toMatchObject({
+      said: "The filter fails. Previews are slow.",
+      question: "Drop both?",
+      choices: "Yes keeps them on your PC. No costs a day.",
+      recommended: "yes, your PC does both.",
+    });
+    expect(of("The manager recommends B. Which one?").recommended).toBe("B.");
+    expect(of("The film plays by day.", ["a"]).question).toBe(
+      "Accept this change, or keep your original plan?",
+    );
+  });
+
+  it("marks what a long explanation leaves out", () => {
+    const { said } = of(`${"One more long sentence about this work. ".repeat(20)}Keep it?`);
+    expect(said).toMatch(/ …$/);
+    expect(wordCount(said!)).toBeLessThanOrEqual(70);
+  });
+
+  it("lists what changed in the goal's own words instead of counting parts", () => {
+    const g = goal({
+      doneWhen: [{ id: "r-fca179", text: "Cold start works.", met: false, metBy: null }],
+      tasks: [task({ id: "t-6e81c6a9", title: "Speed batch" })],
+    });
+    const text =
+      "Made differently from what you agreed: r-fca179 on Arc: Unmet: not run (r-fca179).; Previews: Unmet as a route: see t-6e81c6a9.. Is that what you want?";
+    expect(of(text, ["r-fca179 on Arc", "Previews"], g)).toMatchObject({
+      said: null,
+      points: [
+        { name: "Cold start works on Arc", text: "Not met: not run." },
+        { name: "Previews", text: "Not met as a route: see “Speed batch”." },
+      ],
+      question: "Accept these changes, or keep your original plan?",
+    });
+  });
+});

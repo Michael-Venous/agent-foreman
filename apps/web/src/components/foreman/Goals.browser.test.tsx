@@ -178,7 +178,7 @@ describe("GoalsDrawer To check cards", () => {
     await expect.element(screen.getByText(/Accept closes this goal/)).toBeVisible();
 
     // Measured tasks and criteria are only in the details. The request is not shown as a result.
-    const details = screen.getByText("Details · 6 checks · 2 criteria");
+    const details = screen.getByText("Details · 2 criteria");
     await expect.element(details).toBeVisible();
     for (const hidden of [
       "Measured task 1",
@@ -201,6 +201,9 @@ describe("GoalsDrawer To check cards", () => {
     // Expanding details reveals all 6 labeled Judged blocks, and DoneWhen.
     await details.click();
     await expect.element(screen.getByText("9 of 9 tasks done · 2/2 met")).toBeVisible();
+    // How sessions are scored is for sessions, so it takes one more click.
+    await expect.element(screen.getByText("Measure for task 6")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Technical details" }).click();
     await expect.element(screen.getByText("Measure for task 6")).toBeVisible();
     await expect.element(screen.getByText("Measured task 6")).toBeVisible();
     await expect.element(screen.getByText("Reviewer runs automatically")).toBeVisible();
@@ -229,6 +232,7 @@ describe("GoalsDrawer To check cards", () => {
               parts: ["r-abcd", "White studio reference match"],
               text: "Made differently from what you agreed: r-abcd: Four of five whole-car views and four of five detail pairs passed. Side panels and paint fell short.; White studio reference match: The nose and roof are brighter. Is that what you want?",
               files: ["/tmp/car.blend", "/tmp/overview.jpg", "/tmp/detail.jpg"],
+              caption: "Our car on the left, the real one on the right.",
             }),
           ],
         }),
@@ -241,16 +245,26 @@ describe("GoalsDrawer To check cards", () => {
     await expect.element(screen.getByRole("button", { name: "To check 1" })).toBeVisible();
     await expect.element(screen.getByText("Decide", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("Done", { exact: true })).not.toBeInTheDocument();
-    await expect.element(screen.getByText(/2 agreed parts changed/)).toBeVisible();
-    await expect.element(screen.getByText("Is that what you want?")).toBeVisible();
+    // What happened is on the card itself, without ids or the board's own words.
+    await expect.element(screen.getByText(/Four of five whole-car views/)).toBeVisible();
+    await expect.element(screen.getByText(/The nose and roof are brighter/)).toBeVisible();
+    await expect.element(screen.getByText(/r-abcd|agreed parts/)).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("Accept these changes, or keep your original plan?"))
+      .toBeVisible();
+    await expect.element(screen.getByText("Photorealistic Koenigsegg CCGT")).toBeVisible();
     // One picture on the card. The rest loads with the details.
     await expect.element(screen.getByText(/overview.jpg/)).toBeVisible();
+    await expect.element(screen.getByText(/Our car on the left/)).toBeVisible();
     await expect.element(screen.getByText(/detail.jpg/)).not.toBeInTheDocument();
     const card = screen
-      .getByText(/2 agreed parts changed/)
+      .getByText(/Four of five whole-car views/)
       .element()
       .closest("li")!;
-    expect(visibleWords(card)).toBeLessThanOrEqual(60);
+    expect(visibleWords(card)).toBeLessThanOrEqual(100);
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+    await expect.element(screen.getByText("It still has to be done as you agreed.")).toBeVisible();
+    await expect.element(screen.getByText("The work goes on as described here.")).toBeVisible();
     await screen.getByRole("button", { name: "Details", exact: true }).click();
     await expect.element(screen.getByText(/Side panels and paint fell short/)).toBeVisible();
     await expect.element(screen.getByText("First two views")).not.toBeInTheDocument();
@@ -260,7 +274,7 @@ describe("GoalsDrawer To check cards", () => {
     await screen.getByRole("button", { name: "More files (2)" }).click();
     await expect.element(screen.getByText(/car.blend/)).toBeVisible();
     expect(mocks.goalAction).not.toHaveBeenCalled();
-    await screen.getByRole("button", { name: "Accept as shown" }).click();
+    await screen.getByRole("button", { name: "Approve both changes" }).click();
     expect(mocks.goalAction).toHaveBeenCalledExactlyOnceWith({
       action: "answer",
       itemId: "current",
@@ -324,12 +338,15 @@ describe("GoalsDrawer To check cards", () => {
     await expect.element(screen.getByText("Reference")).not.toBeInTheDocument();
     for (const button of screen.getByRole("button", { name: /^Details/ }).elements())
       (button as HTMLElement).click();
+    await expect.element(screen.getByText(/Build: /)).not.toBeInTheDocument();
+    for (const button of screen.getByRole("button", { name: "Technical details" }).elements())
+      (button as HTMLElement).click();
     await expect.element(screen.getByText("Build: 10a4c9d6 on render PC")).toBeVisible();
     await expect.element(screen.getByText("Reference")).toBeVisible();
     await expect.element(screen.getByText("Touches of quit.blend")).toBeVisible();
 
-    await expect.element(screen.getByRole("button", { name: "Keep current plan" })).toBeVisible();
-    await screen.getByRole("button", { name: "Approve change" }).click();
+    await expect.element(screen.getByRole("button", { name: "Keep original plan" })).toBeVisible();
+    await screen.getByRole("button", { name: "Approve this change" }).click();
     expect(mocks.goalAction).toHaveBeenCalledWith({
       action: "answer",
       itemId: "i-decision",
@@ -363,12 +380,12 @@ describe("GoalsDrawer To check cards", () => {
 
     await using screen = await render(<GoalsDrawer overGraph={false} />);
 
-    // Labels the remaining part count and makes clear the single reply covers all parts.
-    await expect.element(screen.getByText(/Your reply applies to all 2 parts/)).toBeVisible();
+    // One answer covers both.
+    await expect.element(screen.getByText("One answer covers both changes.")).toBeVisible();
 
     const input = screen.getByRole("textbox", { name: "What should happen instead?" });
     await userEvent.type(input, "Careful with AI filter, otherwise good with everything");
-    await screen.getByRole("button", { name: "Answer all 2" }).click();
+    await screen.getByRole("button", { name: "Answer", exact: true }).click();
 
     expect(mocks.goalAction).toHaveBeenCalledWith({
       action: "answer",
@@ -376,16 +393,12 @@ describe("GoalsDrawer To check cards", () => {
       text: "Careful with AI filter, otherwise good with everything",
       allParts: true,
     });
-    await expect
-      .element(screen.getByRole("status"))
-      .toHaveTextContent("Answer sent for all 2 parts.");
+    await expect.element(screen.getByRole("status")).toHaveTextContent("Answer sent.");
 
     // If a multi-step card narrows to 1 remaining part, progress is clearly displayed.
     mocks.board = buildBoard(["Mesa shot"]);
     await screen.rerender(<GoalsDrawer overGraph={false} />);
-    await expect
-      .element(screen.getByRole("status"))
-      .toHaveTextContent("1 of 2 answered · 1 part remaining.");
+    await expect.element(screen.getByRole("status")).toHaveTextContent("1 of 2 answered, 1 left.");
   });
 
   it("collapses individual To check cards with primary action intact and collapses the entire To check section", async () => {
@@ -591,8 +604,9 @@ describe("GoalsDrawer To check cards", () => {
     expect(mocks.openTasksPopout).toHaveBeenCalledTimes(1);
     expect(mocks.setGoalsOpen).toHaveBeenCalledWith(false);
 
-    // A verbose deviation wall becomes one sentence. All of it is in the details.
-    await expect.element(page.getByText(/5 agreed parts changed/)).toBeVisible();
+    // A verbose deviation wall becomes a short list. All of it is in the details.
+    await expect.element(page.getByText(/Tone is about 14% closer/)).toBeVisible();
+    await expect.element(page.getByText("2 more changes in Details")).toBeVisible();
     await expect.element(page.getByText("Smoke motion blur")).not.toBeInTheDocument();
     // The historical best isn't on the card either.
     await expect.element(page.getByText("best 0.0341 after 2 rounds")).not.toBeInTheDocument();
@@ -601,6 +615,8 @@ describe("GoalsDrawer To check cards", () => {
       .first()
       .click();
     await expect.element(page.getByText("Smoke motion blur")).toBeVisible();
+    await expect.element(page.getByText("Blind side by side realism")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Technical details" }).click();
     await expect.element(page.getByText("Blind side by side realism")).toBeVisible();
     // Without a numeric target the score has no scale, so it stays out of the details too.
     await expect.element(page.getByText(/0\.0341/)).not.toBeInTheDocument();
@@ -1022,18 +1038,19 @@ it("keeps a dense technical question to about 60 words and answers only with the
   await using screen = await render(<GoalsDrawer overGraph={false} />);
   const cards = [...document.querySelectorAll("[data-checks] ul > li")];
   expect(cards).toHaveLength(2);
-  for (const card of cards) expect(visibleWords(card)).toBeLessThanOrEqual(65);
-  await expect
-    .element(screen.getByText(/That is not a whole-bake estimate/))
-    .not.toBeInTheDocument();
-  await expect.element(screen.getByText(/a.png/)).toBeVisible();
+  for (const card of cards) expect(visibleWords(card)).toBeLessThanOrEqual(95);
+  // The whole explanation fits, so nothing of it hides in the details.
+  await expect.element(screen.getByText(/That is not a whole-bake estimate/)).toBeVisible();
+  // Nobody said what the picture shows, so it waits in the details.
+  await expect.element(screen.getByText(/a.png/)).not.toBeInTheDocument();
   await expect.element(screen.getByText(/b.mp4/)).not.toBeInTheDocument();
   // Only the question that came with a recommendation offers one, and nothing is sent by itself.
   const use = screen.getByRole("button", { name: "Use recommendation" });
   expect(use.elements()).toHaveLength(1);
   expect(mocks.goalAction).not.toHaveBeenCalled();
-  await screen.getByRole("button", { name: "Details", exact: true }).first().click();
-  await expect.element(screen.getByText(/That is not a whole-bake estimate/)).toBeVisible();
+  await screen.getByRole("button", { name: "Details · 2 files" }).click();
+  await screen.getByRole("button", { name: "Files from this work (2)" }).click();
+  await expect.element(screen.getByText(/a.png/)).toBeVisible();
   await use.click();
   expect(mocks.goalAction).toHaveBeenCalledExactlyOnceWith({
     action: "answer",
@@ -1180,4 +1197,58 @@ it("shows what each platform proved without counting the requirement as met", as
   await expect.element(panel.getByText("RX 7600: met · M4: open", { exact: true })).toBeVisible();
   await expect.element(panel.getByText(/not compared across platforms yet/)).toBeVisible();
   await expect.element(panel.getByText("RX 7600", { exact: true })).toBeVisible();
+});
+
+it("shows the manager's question on a phone as what happened, the question, both outcomes and the advice", async () => {
+  mocks.goalAction.mockReset().mockResolvedValue(undefined);
+  mocks.board = {
+    ...mocks.board,
+    goals: [
+      makeGoal("g-cars", {
+        title: "Cars",
+        status: "active",
+        tasks: [
+          makeTask("t-6e81c6a9", "Try the cloud graphics card", {
+            status: "working",
+            judge: { measure: "Seconds per frame", target: "30 seconds" },
+          }),
+        ],
+        items: [
+          makeItem("i-19fa69af", {
+            taskId: "t-6e81c6a9",
+            kind: "question",
+            text: "The cloud card renders the film correctly, but two extras failed there: the noise filter stops at once, and quick previews take about a minute per frame. Should we stop trying those two on the cloud card? Yes keeps both on your own PC. No means another day of looking for the cause. I recommend yes, because your own PC already does both.",
+            parts: ["DLSS NR probe on the L4", "EEVEE probe on the L4"],
+            files: ["/tmp/README.md", "/tmp/sheet.jpg"],
+          }),
+        ],
+      }),
+    ],
+  };
+  await page.viewport(390, 844);
+  await using screen = await render(<GoalsDrawer overGraph={false} />);
+  const card = document.querySelector("[data-checks] ul > li") as HTMLElement;
+  const text = card.innerText;
+  // In reading order, whole, and with nothing of the board's own wording.
+  const order = [
+    "Cars",
+    "Try the cloud graphics card",
+    "two extras failed there",
+    "Should we stop trying those two on the cloud card?",
+    "Yes keeps both on your own PC.",
+    "Recommended: yes, because your own PC already does both.",
+    "Approve both changes",
+    "Details",
+  ].map((part) => text.indexOf(part));
+  expect(order).not.toContain(-1);
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+  expect(text).not.toMatch(
+    /agreed parts|Made differently|Judged|probe|sheet\.jpg|[ti]-[0-9a-f]{6}/,
+  );
+  expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+  await screen.getByRole("button", { name: "Details · 1 picture" }).click();
+  await expect.element(screen.getByText("Seconds per frame")).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Technical details" }).click();
+  await expect.element(screen.getByText("Seconds per frame")).toBeVisible();
+  await page.viewport(1280, 800);
 });

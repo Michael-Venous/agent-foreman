@@ -49,14 +49,17 @@ import {
 } from "./checkAttachments";
 import { parseDeviationMessage } from "./checkFormat";
 import {
+  changeText,
   checkSummary,
   firstWords,
   looseEndPlace,
   looseEndText,
   nextStep,
   outcomeOf,
+  partName,
   plain,
   scoreText,
+  withoutIds,
   type CheckLabel,
 } from "./checkSummary";
 import { folderText, waitsElsewhere, type GoalFolder } from "./goalFolders";
@@ -486,7 +489,7 @@ const CHECK_STYLES: Record<
 const clock = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-/** What was asked, beside what the work reached. */
+/** What was asked, beside what the work reached. Written for sessions, so it stays folded. */
 function Judged({ task }: { task: GoalTask }) {
   const { judge } = task;
   if (!judge) return null;
@@ -568,10 +571,47 @@ const checkFiles = (need: OwnerNeed) =>
 /** The one picture or clip a card shows. */
 const leadMedia = (need: OwnerNeed) => checkFiles(need).find((file) => MEDIA.test(file)) ?? null;
 
-/** Everything else that came with a check, inside its details. */
-function CheckFiles({ need, threadId }: { need: OwnerNeed; threadId: string | null }) {
+const CLIP = /\.(mp4|webm|mov)$/i;
+const ABOUT_PICTURE =
+  /\b(?:pictures?|images?|photos?|clips?|videos?|stills|screenshots?|side by side|(?:on|to) the (?:left|right)|(?:top|bottom) row)\b/i;
+
+/** What a card says about its picture. A question whose picture nobody explained keeps it in the details. */
+function leadCaption(need: OwnerNeed, lead: string | null): { show: boolean; text: string | null } {
+  if (!lead) return { show: false, text: null };
+  const caption = need.item?.caption?.trim();
+  if (caption) return { show: true, text: plain(caption) };
+  if (need.kind === "question")
+    return {
+      show: !parseDeviationMessage(need.text) && ABOUT_PICTURE.test(need.text),
+      text: null,
+    };
+  // The text of a look says what it shows.
+  return {
+    show: true,
+    text: need.kind === "look" ? null : `${CLIP.test(lead) ? "Clip" : "Picture"} from this work`,
+  };
+}
+
+/** How many pictures and clips wait in the details. */
+function mediaCount(files: readonly string[]): string | null {
+  const media = files.filter((file) => MEDIA.test(file));
+  if (media.length === 0) return null;
+  const clips = media.filter((file) => CLIP.test(file)).length;
+  const name = clips === 0 ? "picture" : clips === media.length ? "clip" : "file";
+  return `${media.length} ${name}${media.length === 1 ? "" : "s"}`;
+}
+
+/** Everything that came with a check and isn't on the card, inside its details. */
+function CheckFiles({
+  need,
+  lead,
+  threadId,
+}: {
+  need: OwnerNeed;
+  lead: string | null;
+  threadId: string | null;
+}) {
   const { reference, previews } = need;
-  const lead = leadMedia(need);
   const rest = checkFiles(need).filter((file) => file !== lead);
   return (
     <>
@@ -581,7 +621,7 @@ function CheckFiles({ need, threadId }: { need: OwnerNeed; threadId: string | nu
         </Field>
       ) : null}
       {rest.length > 0 ? (
-        <Gallery label={`More files (${rest.length})`}>
+        <Gallery label={`${lead ? "More files" : "Files from this work"} (${rest.length})`}>
           <Files files={rest} threadId={threadId} />
         </Gallery>
       ) : null}
@@ -717,9 +757,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
     if (partsCount > initialPartsRef.current) initialPartsRef.current = partsCount;
     if (prevPartsRef.current > partsCount && partsCount > 0) {
       const settled = initialPartsRef.current - partsCount;
-      setSentNotice(
-        `${settled} of ${initialPartsRef.current} answered · ${partsCount} ${partsCount === 1 ? "part" : "parts"} remaining.`,
-      );
+      setSentNotice(`${settled} of ${initialPartsRef.current} answered, ${partsCount} left.`);
     }
     prevPartsRef.current = partsCount;
   }, [partsCount]);
@@ -739,16 +777,22 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const targets = goal.doneWhen.filter((line) => item?.parts?.includes(line.id));
   const goals = useGoals().board?.goals ?? [goal];
   const loose = goalLevel ? looseEnds(goal) : [];
+  const firstMedia = leadMedia(need);
+  const { show: showLead, text: caption } = leadCaption(need, firstMedia);
+  const lead = showLead ? firstMedia : null;
   const detailParts = [
-    judged.length > 0 ? `${judged.length} ${judged.length === 1 ? "check" : "checks"}` : null,
+    lead ? null : mediaCount(checkFiles(need)),
     totalCriteria > 0 ? `${totalCriteria} ${totalCriteria === 1 ? "criterion" : "criteria"}` : null,
   ].filter(Boolean);
   const detailsLabel = ["Details", ...detailParts].join(" · ");
   const type = checkType(need);
-  const { label, said, open, question, moreQuestions, accepting, recommended, recommendation } =
-    checkSummary(need, goals);
+  const { label, said, points, morePoints, open, question, choices, ...summary } = checkSummary(
+    need,
+    goals,
+  );
+  const { moreQuestions, accepting, recommended, recommendation } = summary;
+  const goalName = named && need.task && need.task.title !== goal.title ? goal.title : null;
   const { icon: LabelIcon, card, badge } = CHECK_STYLES[label];
-  const lead = leadMedia(need);
   const heading = need.task ? need.task.title : named ? goal.title : null;
   const accept = item
     ? { action: "answer", itemId: item.id, accepted: true }
@@ -820,6 +864,11 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               <LabelIcon aria-hidden="true" className="size-3.5" />
               {label}
             </span>
+            {goalName ? (
+              <span className="ml-1.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                {goalName}
+              </span>
+            ) : null}
             {heading ? (
               <span
                 className="block text-sm leading-snug font-semibold [overflow-wrap:anywhere]"
@@ -878,10 +927,39 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               {said}
             </p>
           ) : null}
-          {lead ? <Files files={[lead]} threadId={threadId} /> : null}
+          {points.length > 0 ? (
+            <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground/90 [overflow-wrap:anywhere]">
+              {points.map((point, idx) => (
+                <li key={`${point.name ?? "point"}-${idx}`}>
+                  {point.name ? <strong className="font-semibold">{point.name}: </strong> : null}
+                  {point.text}
+                </li>
+              ))}
+              {morePoints > 0 ? (
+                <li className="text-amber-500">
+                  {morePoints} more {morePoints === 1 ? "change" : "changes"} in Details
+                </li>
+              ) : null}
+            </ul>
+          ) : null}
+          {lead ? (
+            <figure className="space-y-1">
+              <Files files={[lead]} threadId={threadId} />
+              {caption ? (
+                <figcaption className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  {caption}
+                </figcaption>
+              ) : null}
+            </figure>
+          ) : null}
           {open ? <p className="text-xs text-amber-500 [overflow-wrap:anywhere]">{open}</p> : null}
           {question ? (
             <p className="text-sm leading-snug font-medium [overflow-wrap:anywhere]">{question}</p>
+          ) : null}
+          {choices ? (
+            <p className="text-xs leading-relaxed text-foreground/90 [overflow-wrap:anywhere]">
+              {choices}
+            </p>
           ) : null}
           {moreQuestions > 0 ? (
             <p className="text-xs text-amber-500">
@@ -905,7 +983,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
             <>
               {partsCount > 1 ? (
                 <p className="text-xs text-muted-foreground">
-                  Your reply applies to all {partsCount} parts.
+                  One answer covers {partsCount === 2 ? "both" : `all ${partsCount}`} changes.
                 </p>
               ) : null}
               {recommendation && item && !item.parts ? (
@@ -927,57 +1005,33 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                   Use recommendation
                 </Button>
               ) : null}
-              {!parsedDeviations || replying || !item?.parts ? (
-                <Reply
-                  {...(parsedDeviations && item?.parts
-                    ? { onCancel: () => setReplying(false) }
-                    : {})}
-                  placeholder={item?.parts ? "What should happen instead?" : "Your answer"}
-                  send={
-                    item?.parts && item.parts.length > 1
-                      ? `Answer all ${item.parts.length}`
-                      : "Answer"
-                  }
-                  busy={busy}
-                  allowImages
-                  onSend={async (text, images) => {
-                    const ok = await sendWithImages(
-                      {
-                        action: "answer",
-                        itemId: item!.id,
-                        text: text || "See attached image(s).",
-                        ...(item?.parts ? { allParts: true } : {}),
-                      },
-                      images,
-                    );
-                    if (ok) {
-                      setSentNotice(
-                        item?.parts && item.parts.length > 1
-                          ? `Answer sent for all ${item.parts.length} parts.`
-                          : "Answer sent.",
-                      );
-                    }
-                    return ok;
-                  }}
-                />
-              ) : null}
               {item?.parts && (!parsedDeviations || !replying) ? (
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    [
-                      parsedDeviations ? "Keep requirements" : "Keep current plan",
-                      "Keep all of it as we agreed.",
-                    ],
-                    [
-                      parsedDeviations ? "Accept as shown" : "Approve change",
-                      "Yes to all of it, do this instead.",
-                    ],
-                  ].map(([label, text]) => (
+                    {
+                      label: "Keep original plan",
+                      hint: "It still has to be done as you agreed.",
+                      text: "Keep all of it as we agreed.",
+                    },
+                    {
+                      label:
+                        partsCount > 2
+                          ? `Approve all ${partsCount} changes`
+                          : partsCount === 2
+                            ? "Approve both changes"
+                            : "Approve this change",
+                      hint: "The work goes on as described here.",
+                      text: "Yes to all of it, do this instead.",
+                    },
+                  ].map(({ label, hint, text }) => (
                     <Button
                       key={label}
                       size="xs"
                       variant="outline"
                       disabled={busy}
+                      aria-label={label}
+                      aria-description={hint}
+                      className="h-auto min-w-40 flex-1 flex-col items-start gap-0 py-1.5 text-left whitespace-normal sm:h-auto"
                       onClick={() =>
                         void act({ action: "answer", itemId: item.id, text, allParts: true }).then(
                           (ok) => {
@@ -986,7 +1040,8 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                         )
                       }
                     >
-                      {label}
+                      <span>{label}</span>
+                      <span className="text-[11px] font-normal text-muted-foreground">{hint}</span>
                     </Button>
                   ))}
                   {parsedDeviations && !replying ? (
@@ -1000,6 +1055,32 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                     </Button>
                   ) : null}
                 </div>
+              ) : null}
+              {!parsedDeviations || replying || !item?.parts ? (
+                <Reply
+                  {...(parsedDeviations && item?.parts
+                    ? { onCancel: () => setReplying(false) }
+                    : {})}
+                  placeholder={item?.parts ? "What should happen instead?" : "Your answer"}
+                  send="Answer"
+                  busy={busy}
+                  allowImages
+                  onSend={async (text, images) => {
+                    const ok = await sendWithImages(
+                      {
+                        action: "answer",
+                        itemId: item!.id,
+                        text: text || "See attached image(s).",
+                        ...(item?.parts ? { allParts: true } : {}),
+                      },
+                      images,
+                    );
+                    if (ok) {
+                      setSentNotice("Answer sent.");
+                    }
+                    return ok;
+                  }}
+                />
               ) : null}
             </>
           ) : replying ? (
@@ -1046,7 +1127,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
           )}
           <Gallery label={detailsLabel}>
             <div className="space-y-2 border-l border-border pl-2 [overflow-wrap:anywhere]">
-              {need.task && heading !== goal.title ? (
+              {need.task && !goalName && heading !== goal.title ? (
                 <p className="text-muted-foreground">Goal: {goal.title}</p>
               ) : null}
               {parsedDeviations ? (
@@ -1057,18 +1138,18 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                       <li key={`${entry.label ?? "item"}-${idx}`}>
                         {entry.label ? (
                           <strong className="block font-semibold">
-                            {/^r-[a-f0-9]+$/i.test(entry.label)
-                              ? `Requirement ${goal.doneWhen.findIndex((line) => line.id === entry.label) + 1 || idx + 1}`
-                              : entry.label}
+                            {partName(entry.label, goal)}
                           </strong>
                         ) : null}
-                        {entry.detail}
+                        {changeText(entry.detail, goal)}
                       </li>
                     ))}
                   </ul>
                 </div>
               ) : (
-                <p className="leading-relaxed whitespace-pre-wrap">{fullText}</p>
+                <p className="leading-relaxed whitespace-pre-wrap">
+                  {kind === "question" || kind === "look" ? withoutIds(fullText, goal) : fullText}
+                </p>
               )}
               {targets.map((line) => (
                 <p key={line.id}>
@@ -1077,13 +1158,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               ))}
               {!parsedDeviations && item?.parts?.length ? (
                 <p className="text-muted-foreground">
-                  About{" "}
-                  {item.parts
-                    .map((part) => {
-                      const target = targets.find((line) => line.id === part);
-                      return target ? `Requirement ${goal.doneWhen.indexOf(target) + 1}` : part;
-                    })
-                    .join(" · ")}
+                  About {item.parts.map((part) => partName(part, goal)).join(" · ")}
                 </p>
               ) : null}
               {loose.length > 0 ? (
@@ -1106,12 +1181,16 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                   {totalCriteria > 0 ? ` · ${metCriteria}/${totalCriteria} met` : ""}
                 </p>
               ) : null}
-              {judged.map((t) => (
-                <Judged key={t.id} task={t} />
-              ))}
               {totalCriteria > 0 ? <DoneWhen goal={goal} /> : null}
-              <CheckFiles need={need} threadId={threadId} />
-              {need.build ? <p className="text-muted-foreground">Build: {need.build}</p> : null}
+              <CheckFiles need={need} lead={lead} threadId={threadId} />
+              {judged.length > 0 || need.build ? (
+                <Gallery label="Technical details">
+                  {judged.map((t) => (
+                    <Judged key={t.id} task={t} />
+                  ))}
+                  {need.build ? <p className="text-muted-foreground">Build: {need.build}</p> : null}
+                </Gallery>
+              ) : null}
             </div>
           </Gallery>
         </>

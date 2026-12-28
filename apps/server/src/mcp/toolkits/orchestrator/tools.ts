@@ -48,6 +48,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { goalActionFields } from "../../../foreman/GoalService.ts";
+import { CAPTION_TEXT, OWNER_TEXT, YES_ALLOWS } from "../../../foreman/OwnerText.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -595,7 +596,9 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "With a manager batch grant, use ready after preparation with minutes and eligible devices to queue one approved phase. Report unavailable only after confirming Colab is closed and releasing its lock. Use diagnostic:true for rejected or incomparable measurements. Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `withdraw`: retire your superseded proposal by its id in about and explain what replaces it in text. This grants no exception. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
+    "With a manager batch grant, use ready after preparation with minutes and eligible devices to queue one approved phase. Report unavailable only after confirming Colab is closed and releasing its lock. Use diagnostic:true for rejected or incomparable measurements. Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `withdraw`: retire your superseded proposal by its id in about and explain what replaces it in text. This grants no exception. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences. This counts most for `look`, `question`, `idea` and `done`, which the owner sees. " +
+    OWNER_TEXT +
+    " A `look` or `done` without a choice needs only what happened and what it means.",
   parameters: Schema.Struct({
     devices: Schema.optional(Schema.Array(Schema.Literals(reservationDevices))),
     cleanup: Schema.optional(
@@ -665,6 +668,9 @@ const GoalReportTool = Tool.make("goal_report", {
       description:
         "What a look shows, such as a scene. A newer look about the same replaces it. On `answered`: the id of the question. On `question`: the id of your older one that this replaces. On `changed`: the one part the owner changed, such as Film 18.",
     }),
+    caption: Schema.optional(Schema.String).annotate({
+      description: `On \`look\` and \`question\`. ${CAPTION_TEXT}`,
+    }),
     reference: Schema.optional(Schema.String).annotate({
       description: "Path of the picture or clip to compare a look with.",
     }),
@@ -672,8 +678,7 @@ const GoalReportTool = Tool.make("goal_report", {
       description: "Before a render over an hour: wait up to 4 hours for the owner's answer.",
     }),
     parts: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description:
-        "On `question`: the agreed parts that can't be made as agreed, one each. They stop until the owner answers.",
+      description: `On \`question\`: the agreed parts that can't be made as agreed, one each, named in a few plain words the owner knows. They stop until the owner answers. ${YES_ALLOWS}`,
     }),
     version: Schema.optional(Schema.Finite).annotate({
       description: "On `done`: the version of the agreed result you compared yours with.",
@@ -688,7 +693,7 @@ const GoalReportTool = Tool.make("goal_report", {
       ),
     ).annotate({
       description:
-        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none. kind: unmet when it is missing, failed or blocked; proposed when you made it, or want it, another way. The manager gets both, and only the owner can allow either.",
+        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none. Say in plain words what is different for the owner, then the cause; logs and numbers belong in evidence. kind: unmet when it is missing, failed or blocked; proposed when you made it, or want it, another way. The manager gets both, and only the owner can allow either.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])).annotate({
       description:
