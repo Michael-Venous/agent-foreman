@@ -30,11 +30,13 @@ import {
   type Plan,
 } from "./GoalHardware.ts";
 
+import { checkPlatforms, coverageLine, reopenPlatforms } from "./GoalPlatforms.ts";
 import {
   checkEvidence,
   checkWording,
   latestProofs,
   proofLine,
+  proofPlace,
   recordEvidence,
   requirementLines,
   unsaved,
@@ -398,6 +400,14 @@ const OUTCOME =
 
 const PROOF = `In \`evidence\`, item is the id of the requirement a proof is for. Leave item out for a point that only your own part has.`;
 
+/** Nothing for a goal whose requirements name no platforms. */
+const platformProof = (goal: Goal) =>
+  goal.doneWhen.some((c) => c.platforms)
+    ? [
+        `Requirements judged on each platform need one entry per platform, with its name as \`platform\` and its own \`met\`. That shows only that platform. The whole requirement is met by an entry with platform: "all", from whoever compared the results of every platform. Leave it out if that isn't your part. Report a failure or gap as met: false on its platform.`,
+      ]
+    : [];
+
 export function taskPrompt(
   store: GoalStore,
   goal: Goal,
@@ -430,7 +440,7 @@ export function taskPrompt(
               : []),
             ...proofs
               .filter((p) => p.taskId === t.id && p.criterionId !== null)
-              .map((p) => `For ${p.criterionId}: ${proofLine(p)}`),
+              .map((p) => `For ${p.criterionId}${proofPlace(p)}: ${proofLine(p)}`),
           ].join("\n  "),
         ),
       )}`,
@@ -449,6 +459,7 @@ export function taskPrompt(
         : []),
       OUTCOME,
       `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem. Give your verdict on each requirement in \`evidence\`, with its id as item: met: true with the build, test or clip you saw it in as \`proof\`, or met: false and why. In a pass, met: false is only for what nobody can show yet; the owner sees it as open. A pass needs \`leftovers\`: whatever the reports or your check show still has to be done outside the list above, such as a submission or a follow-up someone promised, or [] for nothing. The goal stays open until each has an owner or a reason to drop it.`,
+      ...platformProof(goal),
     ].join("\n\n");
   }
   const others = store
@@ -478,10 +489,11 @@ export function taskPrompt(
     ...(full
       ? [
           PROOF,
+          ...platformProof(goal),
           `You own the method. Fix small safe things you notice, as separate changes, and list them as extras. Show bigger ideas with quick proof instead of building them. Publishing, spending, prices and contacting people need the owner's OK in this goal.`,
           `Use goal_report: "look" for stills on a big visual direction (keep working), "question" when only someone else can decide, "done" when your part is finished and tested, with anything still to be done by someone as \`leftovers\`. Before "done", save decisions and owner feedback in the project notes; this chat may be cleared after it.`,
         ]
-      : [PROOF, `Report with goal_report when done.`]),
+      : [PROOF, ...platformProof(goal), `Report with goal_report when done.`]),
     ...(goal.check || goal.doneWhen.length === 0
       ? []
       : [
@@ -547,6 +559,7 @@ export const lastWorkTask = (store: GoalStore, goalId: string) =>
 
 /** Sends a finished or stuck task back to its session with what should change. */
 export function reopenTask(store: GoalStore, task: GoalTask, note: string): void {
+  reopenPlatforms(store, task);
   store.updateTask(task.id, {
     status: "waiting",
     note,
@@ -953,8 +966,20 @@ function record(
 
   if ((report.state === "done" || report.state === "pass") && task.status === "done") {
     const more = unsaved(store, goal, task, report.evidence);
-    if (more.length === 0) return "Already recorded.";
+    if (more.length === 0) {
+      // Repeating old words can't close what was opened since.
+      const open = goal.doneWhen.filter(
+        (c) =>
+          c.platforms &&
+          !c.met &&
+          report.evidence?.some((e) => e.met && String(e.item).trim() === c.id),
+      );
+      return open.length === 0
+        ? "Already recorded."
+        : `Already recorded, and still open: ${open.map((c) => `${c.id} (${coverageLine(store.view(goal), c)})`).join("; ")}. After new work, say what you compared this time.`;
+    }
     checkEvidence(goal, "done", more);
+    checkPlatforms(store, goal, task, more, now);
     recordEvidence(store, goal, task, "done", more, now);
     return "Already recorded. The new proof is added.";
   }
@@ -998,6 +1023,7 @@ function record(
   if (final) {
     checkEvidence(goal, report.state, report.evidence);
     checkWording(store, goal, task, report.evidence);
+    checkPlatforms(store, goal, task, report.evidence, now);
   }
   if (report.state === "done" || report.state === "pass") {
     const stop = notAsAgreed(store, task, report, said);

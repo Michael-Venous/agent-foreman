@@ -53,11 +53,13 @@ import {
   wants,
   type GoalDevice,
 } from "./GoalHardware.ts";
+import { coverageLine, platformStates, setPlatforms } from "./GoalPlatforms.ts";
 import {
   editRequirements,
   latestProofs,
   noteReworded,
   proofLine,
+  proofPlace,
   requirementLines,
   unmatched,
 } from "./GoalProof.ts";
@@ -417,6 +419,13 @@ export const goalActionFields = {
       "On save_goal for a reviewed or finished goal, the actual outcome in plain language, including unresolved work and its destination. No scores without units.",
   }),
   doneWhen: texts,
+  platforms: texts.annotate({
+    description:
+      "On save_goal: two or more platforms that doneWhen lines must each be shown on, such as RX 7600, M4, Arc 140V. Each gets its own verdict, and one on all of them, after comparing, meets the line. It reopens lines that change. [] for none.",
+  }),
+  requirements: texts.annotate({
+    description: "With platforms: ids of the doneWhen lines they are for. Omit for all lines.",
+  }),
   boundaries: text,
   approach: text,
   agreed: texts.annotate({
@@ -577,6 +586,23 @@ function agreedEdits(goal: Goal, input: GoalActionInput, doneWhen: Goal["doneWhe
       ? goal.doneWhen.map(
           (c) => [c.id, c.text, doneWhen.find((d) => d.id === c.id)?.text ?? ""] as const,
         )
+      : []),
+    // More platforms ask for more proof. Fewer would drop what was agreed.
+    ...(doneWhen
+      ? goal.doneWhen.flatMap((c) => {
+          const now = doneWhen.find((d) => d.id === c.id);
+          const had = c.platforms ?? [];
+          const kept = new Set(now?.platforms?.map((p) => p.toLowerCase()));
+          return now && had.some((p) => !kept.has(p.toLowerCase()))
+            ? [
+                [
+                  `the platforms of ${c.id}`,
+                  had.join(", "),
+                  now.platforms?.join(", ") ?? "",
+                ] as const,
+              ]
+            : [];
+        })
       : []),
   ] as const;
   return pairs.filter(([, before, after]) => !same(before, after));
@@ -761,7 +787,9 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       )
         return yield* refuse("These goals would wait for each other.");
       const sessionId = input.sessionId && (yield* goals.findSession(input.sessionId));
-      const edited = input.doneWhen
+      if (input.requirements && !input.platforms)
+        return yield* refuse("Requirements only says which lines platforms are for.");
+      const listed = input.doneWhen
         ? yield* attempt(() =>
             editRequirements(
               target ?? { doneWhen: [] },
@@ -770,6 +798,16 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
             ),
           )
         : null;
+      const edited = input.platforms
+        ? yield* attempt(() => ({
+            doneWhen: setPlatforms(
+              listed?.doneWhen ?? target?.doneWhen ?? [],
+              input.platforms!,
+              input.requirements,
+            ),
+            note: listed?.note ?? null,
+          }))
+        : listed;
       const edits =
         target && target.approval !== null ? agreedEdits(target, input, edited?.doneWhen) : [];
       const files = yield* attempt(() => goalRules.keepFiles(input.agreed ?? []));
@@ -1456,6 +1494,9 @@ export function describeGoals(
   return views
     .map((view) => {
       const met = view.doneWhen.filter((c) => c.met).length;
+      const partly = view.doneWhen.filter(
+        (c) => !c.met && platformStates(view, c).some((s) => s.state === "met"),
+      ).length;
       const proofs = latestProofs(view);
       const head = `${view.id} [${view.status}] ${view.title}`;
       if (!full && view.status === "done") return head;
@@ -1473,9 +1514,10 @@ export function describeGoals(
           ? [
               ...view.doneWhen.flatMap((c) => [
                 `  ${c.met ? "✓" : "·"} ${c.id}: ${c.text}`,
+                ...(c.platforms ? [`      Platforms: ${coverageLine(view, c)}`] : []),
                 ...proofs
                   .filter((p) => p.criterionId === c.id)
-                  .map((p) => `      ${p.taskId}: ${proofLine(p, 200)}`),
+                  .map((p) => `      ${p.taskId}${proofPlace(p)}: ${proofLine(p, 200)}`),
               ]),
               ...(unmatched(view).length > 0
                 ? [`  ${unmatched(view).length} more proofs match no requirement`]
@@ -1486,7 +1528,9 @@ export function describeGoals(
             ]
           : [
               ...(view.doneWhen.length > 0
-                ? [`  ${met}/${view.doneWhen.length} done-when met`]
+                ? [
+                    `  ${met}/${view.doneWhen.length} done-when met${partly > 0 ? `, ${partly} on some platforms` : ""}`,
+                  ]
                 : []),
               ...(view.after.length > 0 ? [`  after ${view.after.join(", ")}`] : []),
             ]),

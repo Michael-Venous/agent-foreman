@@ -100,7 +100,11 @@ export interface Goal {
     readonly met: boolean;
     /** The proof that verdict stands on. */
     readonly metBy: string | null;
+    /** Each is judged by itself; meeting the line takes a comparison across them. */
+    readonly platforms?: readonly string[];
   }>;
+  /** What stands for each platform, by requirement id. */
+  readonly coverage?: Readonly<Record<string, readonly PlatformState[]>>;
   readonly boundaries: string;
   readonly approach: string;
   readonly check: boolean;
@@ -125,6 +129,11 @@ export interface Goal {
   readonly proofs: readonly GoalProof[];
 }
 
+export interface PlatformState {
+  readonly name: string;
+  readonly state: "met" | "not met" | "reported" | "redoing" | "open";
+}
+
 export interface GoalProof {
   readonly id: string;
   /** Null, or no longer in the list, when it matches no requirement. */
@@ -133,6 +142,9 @@ export interface GoalProof {
   readonly text: string;
   /** The build, test or clip that shows it. */
   readonly proof: string | null;
+  readonly met?: boolean | null;
+  /** The platform it is about, or "all" for the comparison across them. */
+  readonly platform?: string | null;
   /** What the requirement said at the time. */
   readonly wording: string | null;
   readonly at: number;

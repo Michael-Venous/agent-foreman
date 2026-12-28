@@ -824,3 +824,41 @@ it("keeps an owner answer that was already being delivered when the manager with
   expect(store.getItem(itemId)?.answer).toBe("Keep as agreed");
   expect(sent).toHaveLength(1);
 });
+
+describe("platforms of requirements", () => {
+  const save = (platforms: readonly string[], more: Partial<GoalActionInput> = {}) =>
+    act({ action: "save_goal", goalId: only().id, platforms, ...more }, manager);
+  const names = () => only().doneWhen.map((c) => c.platforms);
+
+  it("are set for all lines or some, and only as a list", async () => {
+    await expect(save(["M4"])).rejects.toThrow("at least two");
+    await expect(save(["M4", "m4"])).rejects.toThrow("twice");
+    await expect(save(["M4", "all"])).rejects.toThrow("all");
+    await expect(save(["M4", "RX 7600"], { requirements: ["r-none"] })).rejects.toThrow("r-none");
+    await save(["M4", "RX 7600"], { requirements: [only().doneWhen[0]!.id] });
+    expect(names()).toEqual([["M4", "RX 7600"], undefined]);
+    // An edit from the board's form says nothing about them.
+    await act({ action: "save_goal", goalId: only().id, doneWhen: ["b", "a"] });
+    expect(names()).toEqual([undefined, ["M4", "RX 7600"]]);
+  });
+
+  it("can be added by the manager after the approval, but only dropped in the owner's words", async () => {
+    await act({ action: "approve", goalId: only().id });
+    await save(["M4", "RX 7600", "Arc 140V"]);
+    await expect(save(["M4", "RX 7600"])).rejects.toThrow(/The owner agreed the platforms of/);
+    await expect(save([])).rejects.toThrow(/The owner agreed the platforms of/);
+    expect(names()[0]).toHaveLength(3);
+    const words = "Drop the Arc 140V from these checks";
+    (goals as { said: Goals["said"] }).said = () => [
+      {
+        ...{ id: "m-1", thread: "manager", link: "t3://manager", where: "manager" },
+        ...{ at: "2099-01-01T00:00:00.000Z", text: words },
+      },
+    ];
+    await save(["M4", "RX 7600"], { text: `The owner: "${words}"` });
+    expect(names()).toEqual([
+      ["M4", "RX 7600"],
+      ["M4", "RX 7600"],
+    ]);
+  });
+});

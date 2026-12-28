@@ -72,6 +72,7 @@ import {
   type GoalBoard,
   type GoalItem,
   type GoalProof,
+  type PlatformState,
   type GoalTask,
 } from "./goalsStore";
 import {
@@ -89,6 +90,7 @@ import {
   pausedTasks,
   pausedToCheck,
   proofOf,
+  metCount,
   requirementLines,
   taskHardware,
   taskTone,
@@ -608,6 +610,33 @@ function CheckFiles({ need, threadId }: { need: OwnerNeed; threadId: string | nu
   );
 }
 
+const PLATFORM_COLORS: Partial<Record<PlatformState["state"], string>> = {
+  met: "text-emerald-500",
+  "not met": "text-amber-500",
+};
+
+/** What each platform showed, and whether anyone compared them. */
+function Platforms({
+  states,
+  met,
+}: {
+  states: readonly PlatformState[] | undefined;
+  met: boolean;
+}) {
+  if (!states?.length) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {states.map(({ name, state }, index) => (
+        <span key={name}>
+          {index > 0 ? " · " : ""}
+          {name}: <span className={PLATFORM_COLORS[state]}>{state}</span>
+        </span>
+      ))}
+      {!met && states.every((s) => s.state === "met") ? " · not compared across platforms yet" : ""}
+    </p>
+  );
+}
+
 function DoneWhen({ goal }: { goal: Goal }) {
   const finished = goal.status === "review" || goal.status === "done";
   const loose = unmatchedProof(goal);
@@ -619,7 +648,15 @@ function DoneWhen({ goal }: { goal: Goal }) {
             key={proof.id}
             goal={goal}
             proof={proof}
-            note={proof.wording === line.text ? null : "for an earlier wording"}
+            note={
+              [
+                proof.platform === "all" ? "All platforms" : proof.platform,
+                proof.platform && proof.met === false ? "not met" : null,
+                proof.wording === line.text ? null : "for an earlier wording",
+              ]
+                .filter(Boolean)
+                .join(" · ") || null
+            }
           />
         ));
         return (
@@ -637,6 +674,7 @@ function DoneWhen({ goal }: { goal: Goal }) {
             )}
             <div className="min-w-0 space-y-0.5">
               <p>{line.text}</p>
+              <Platforms states={goal.coverage?.[line.id]} met={line.met} />
               {finished && !line.met ? (
                 <p className="text-xs text-amber-500">Still open: not proven yet</p>
               ) : null}
@@ -1650,10 +1688,7 @@ export function GoalDetails({
         <p className="text-sm whitespace-pre-wrap">{goal.result}</p>
       </Field>
       {goal.doneWhen.length > 0 ? (
-        <DetailSection
-          label={gt`Done when`}
-          count={`${goal.doneWhen.filter((line) => line.met).length} of ${goal.doneWhen.length} met`}
-        >
+        <DetailSection label={gt`Done when`} count={metCount(goal)}>
           <DoneWhen goal={goal} />
         </DetailSection>
       ) : null}

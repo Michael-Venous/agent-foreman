@@ -1135,3 +1135,49 @@ it("shows long names, holds and queue lines without clipping them", async () => 
     await page.viewport(1280, 800);
   }
 });
+
+it("shows what each platform proved without counting the requirement as met", async () => {
+  const line = (id: string, text: string) => ({
+    ...{ id, text, met: false, metBy: null },
+    platforms: ["RX 7600", "M4"],
+  });
+  const goal = makeGoal("g-platforms", {
+    title: "Release checks",
+    status: "active",
+    doneWhen: [line("r-1", "Same package"), line("r-2", "No regression")],
+    coverage: {
+      "r-1": [
+        { name: "RX 7600", state: "met" },
+        { name: "M4", state: "open" },
+      ],
+      "r-2": [
+        { name: "RX 7600", state: "met" },
+        { name: "M4", state: "met" },
+      ],
+    },
+    proofs: [
+      {
+        ...{ id: "p-1", criterionId: "r-1", taskId: null, text: "40 of 40", proof: null },
+        ...{ met: true, platform: "RX 7600", wording: "Same package", at: 1 },
+      },
+    ],
+  });
+  await using screen = await render(
+    <GoalPanel
+      panel={{ goalId: goal.id }}
+      goal={goal}
+      goals={[goal]}
+      label="Active"
+      tone="working"
+      at={{ x: 50, y: 60 }}
+      canvas={{ width: 950, height: 680 }}
+      onClose={vi.fn()}
+    />,
+  );
+  const panel = screen.getByRole("dialog", { name: "Goal: Release checks" });
+  await expect.element(panel.getByText("0 of 2 met · 2 on some platforms")).toBeVisible();
+  await panel.getByText("Done when", { exact: true }).click();
+  await expect.element(panel.getByText("RX 7600: met · M4: open", { exact: true })).toBeVisible();
+  await expect.element(panel.getByText(/not compared across platforms yet/)).toBeVisible();
+  await expect.element(panel.getByText("RX 7600", { exact: true })).toBeVisible();
+});

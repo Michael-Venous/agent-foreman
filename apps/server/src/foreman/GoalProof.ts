@@ -15,19 +15,37 @@ export interface Evidence {
   readonly text: string;
   readonly proof?: string | undefined;
   readonly met?: boolean | undefined;
+  /** One of the requirement's platforms, or "all" for the comparison across them. */
+  readonly platform?: string | undefined;
+}
+
+export const ALL = "all";
+
+/** The platform as the requirement writes it, or null when it has none by that name. */
+export function platformName(
+  criterion: GoalCriterion | undefined,
+  value: string | undefined,
+): string | null {
+  const plain = (name: string) => name.replace(/\s+/g, " ").trim().toLowerCase();
+  if (value === undefined || !criterion?.platforms) return null;
+  return [...criterion.platforms, ALL].find((name) => plain(name) === plain(value)) ?? null;
 }
 
 const cut = (value: string, length: number) =>
   value.length > length ? `${value.slice(0, length).trimEnd()}…` : value;
 
 /** The list as sessions and checkers read it. */
-export const requirementLines = (goal: Goal) => goal.doneWhen.map((c) => `- ${c.id}: ${c.text}`);
+export const requirementLines = (goal: Goal) =>
+  goal.doneWhen.map(
+    (c) =>
+      `- ${c.id}: ${c.text}${c.platforms ? `\n  Judged on each platform: ${c.platforms.join(", ")}` : ""}`,
+  );
 
 const quoted = (criteria: readonly GoalCriterion[]) =>
   criteria.map((c) => `${c.id} “${cut(c.text, 90)}”`).join("; ");
 
 /** Only a check decides, or the work itself where the goal has no check. */
-const decides = (goal: Goal, task: GoalTask) => task.kind === "check" || !goal.check;
+export const decides = (goal: Goal, task: GoalTask) => task.kind === "check" || !goal.check;
 
 /**
  * Refuses evidence that could end up under the wrong requirement or call one met without proof.
@@ -51,14 +69,30 @@ export function checkEvidence(
     );
   if (state !== "pass") return;
   const judged = new Set(
-    entries.flatMap((e) => (e.met === undefined ? [] : [String(e.item).trim()])),
+    entries.flatMap((e) => {
+      const id = String(e.item).trim();
+      const target = goal.doneWhen.find((c) => c.id === id);
+      // One platform is no verdict on the whole requirement.
+      const partial = target?.platforms && platformName(target, e.platform) !== ALL;
+      return e.met === undefined || partial ? [] : [id];
+    }),
   );
   const silent = goal.doneWhen.filter((c) => !judged.has(c.id));
   if (silent.length > 0)
     throw new Error(
-      `Nothing was saved. A pass needs a verdict on every requirement: evidence with its id as item, and met: true with proof, or met: false with why it can't be shown yet. Missing: ${quoted(silent)}`,
+      `Nothing was saved. A pass needs a verdict on every requirement: evidence with its id as item, and met: true with proof, or met: false with why it can't be shown yet.${silent.some((c) => c.platforms) ? ` Where platforms are named, that verdict has platform: ${ALL}.` : ""} Missing: ${quoted(silent)}`,
     );
 }
+
+const targetOf = (goal: Goal, entry: Evidence) =>
+  goal.doneWhen.find((c) => c.id === String(entry.item).trim());
+
+/** Only the one who decides can call something met. A failure on a platform counts from anyone. */
+const verdictOf = (goal: Goal, task: GoalTask, entry: Evidence): boolean | null =>
+  decides(goal, task) ||
+  (entry.met === false && platformName(targetOf(goal, entry), entry.platform) !== null)
+    ? (entry.met ?? null)
+    : null;
 
 /** What a repeated report adds to the first one. */
 export const unsaved = (
@@ -74,7 +108,8 @@ export const unsaved = (
         (p) =>
           p.text === e.text &&
           p.proof === (e.proof?.trim() || null) &&
-          p.met === (decides(goal, task) ? (e.met ?? null) : null),
+          p.platform === platformName(targetOf(goal, e), e.platform) &&
+          p.met === verdictOf(goal, task, e),
       ),
   );
 };
@@ -127,8 +162,9 @@ export function recordEvidence(
   );
   const given = new Set<string>();
   for (const entry of evidence ?? []) {
-    const target = goal.doneWhen.find((c) => c.id === String(entry.item).trim());
-    const met = decides(goal, task) ? (entry.met ?? null) : null;
+    const target = targetOf(goal, entry);
+    const platform = platformName(target, entry.platform);
+    const met = verdictOf(goal, task, entry);
     const proofId = store.addProof({
       goalId: goal.id,
       criterionId: target?.id ?? null,
@@ -136,10 +172,13 @@ export function recordEvidence(
       text: entry.text,
       proof: entry.proof?.trim() || null,
       met,
+      platform,
       wording: target?.text ?? null,
       at,
     });
     if (!target || met === null) continue;
+    // One platform never meets a requirement on several, but its failure does open it again.
+    if (target.platforms && platform !== ALL && met) continue;
     // Two entries on one requirement: a single "not met" counts.
     const refused = given.has(target.id) && verdicts.get(target.id) === null;
     given.add(target.id);
@@ -157,11 +196,11 @@ export function recordEvidence(
 type Proven = Pick<GoalView, "doneWhen" | "proofs">;
 
 /**
- * What each task last said about each requirement, and always the proof a verdict stands on. Its
+ * What each task last said about each requirement and platform, and always the proof a verdict stands on. Its
  * earlier words stay in the list of all.
  */
 export function latestProofs({ doneWhen, proofs }: Proven): readonly GoalProof[] {
-  const key = (p: GoalProof) => `${p.taskId} ${p.criterionId}`;
+  const key = (p: GoalProof) => `${p.taskId} ${p.criterionId} ${p.platform}`;
   const last = new Map(proofs.map((p) => [key(p), p.at]));
   const standing = new Set(doneWhen.map((c) => c.metBy));
   return proofs.filter(
@@ -177,11 +216,14 @@ export function latestProofs({ doneWhen, proofs }: Proven): readonly GoalProof[]
 export const unmatched = (goal: Proven) =>
   latestProofs(goal).filter((p) => !goal.doneWhen.some((c) => c.id === p.criterionId));
 
+export const proofPlace = ({ platform, met }: GoalProof) =>
+  platform ? ` on ${platform}${met === false ? ", not met" : ""}` : "";
+
 export const proofLine = (proof: GoalProof, length = Infinity) =>
   `${cut(proof.text, length)}${proof.proof ? ` (${proof.proof})` : ""}`;
 
 /** A corrected comma or first capital is no new requirement. "<" to ">", "5" to ".5" or "mW" to "MW" is. */
-const same = (a: string, b: string) => {
+export const same = (a: string, b: string) => {
   const plain = (value: string) => {
     const text = value
       .replace(/(?<!\d)["'“”‘’.,;:](?!\d)/g, "")
@@ -190,6 +232,14 @@ const same = (a: string, b: string) => {
     return text.charAt(0).toLowerCase() + text.slice(1);
   };
   return plain(a) === plain(b);
+};
+
+/** One that was taken out comes back with the platforms its proof names. */
+const restored = (proofs: readonly GoalProof[], id: string) => {
+  const names = proofs.flatMap((p) =>
+    p.criterionId === id && p.platform && p.platform !== ALL ? [p.platform] : [],
+  );
+  return names.length > 0 ? { platforms: [...new Set(names)] } : {};
 };
 
 /** "r-1a2b3c: words", also as copied from a list, or the id alone to keep the words. */
@@ -210,6 +260,7 @@ export function editRequirements(
       before.set(p.criterionId, {
         ...{ id: p.criterionId, text: p.wording ?? "" },
         ...{ met: false, metBy: null },
+        ...restored(proofs, p.criterionId),
       });
   const named = new Set<string>();
   const parsed = lines

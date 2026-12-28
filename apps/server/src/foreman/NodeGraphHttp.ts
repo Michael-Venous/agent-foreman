@@ -32,6 +32,7 @@ import {
   readScheduleChecks,
   type Goals,
 } from "./GoalService.ts";
+import { coverageOf } from "./GoalPlatforms.ts";
 import { latestProofs } from "./GoalProof.ts";
 import { goalRules } from "./GoalLive.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
@@ -147,6 +148,7 @@ const goalBoard = (goals: Goals, graph: T3NodeGraphStore) => {
     goals: goals.store.listGoals({ finished: 30 }).map((goal) => ({
       ...goal,
       proofs: latestProofs(goal),
+      coverage: coverageOf(goal),
       tasks: goal.tasks.map(({ progress, ...task }) => ({
         ...task,
         standing: goalRules.standing({ judge: task.judge, progress }),

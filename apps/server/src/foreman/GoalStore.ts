@@ -35,6 +35,8 @@ export interface GoalCriterion {
   readonly met: boolean;
   /** The proof that verdict stands on. Without one it is open. */
   readonly metBy: string | null;
+  /** Each needs its own verdict before one on all of them can meet it. Absent for a plain one. */
+  readonly platforms?: readonly string[];
 }
 export const criterion = (line: string): GoalCriterion => ({
   id: `r-${randomBytes(3).toString("hex")}`,
@@ -56,6 +58,8 @@ export interface GoalProof {
   readonly proof: string | null;
   /** The verdict of a check, or of the work itself in a goal without one. */
   readonly met: boolean | null;
+  /** The platform it is about, "all" for the comparison across them, or null when none was named. */
+  readonly platform: string | null;
   /** What the requirement said at the time. */
   readonly wording: string | null;
   readonly at: number;
@@ -349,11 +353,12 @@ const toGoal = (r: Row): Goal => ({
   managerId: nullable(r.manager_id),
   title: text(r.title),
   result: text(r.result),
-  doneWhen: parse<GoalCriterion[]>(r.done_when, []).map(({ id, text, metBy }) => ({
+  doneWhen: parse<GoalCriterion[]>(r.done_when, []).map(({ id, text, metBy, platforms }) => ({
     id,
     text,
     met: !!metBy,
     metBy: metBy ?? null,
+    ...(platforms?.length ? { platforms } : {}),
   })),
   boundaries: text(r.boundaries),
   approach: text(r.approach),
@@ -440,6 +445,7 @@ const toProof = (r: Row): GoalProof => ({
   text: text(r.text),
   proof: nullable(r.proof),
   met: r.met === null ? null : r.met === 1,
+  platform: nullable(r.platform),
   wording: nullable(r.wording),
   at: Number(r.at),
 });
@@ -615,6 +621,7 @@ export class GoalStore {
     this.addColumn("goal_items", "build", "TEXT");
     this.addColumn("goal_items", "hold_until", "INTEGER");
     this.addColumn("goal_items", "parts_json", "TEXT");
+    this.addColumn("goal_proofs", "platform", "TEXT");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
       if (this.columns("goal_tasks").includes("device"))
@@ -760,13 +767,14 @@ export class GoalStore {
 
   /** Returns its id. */
   addProof(
-    proof: Omit<GoalProof, "id" | "proof" | "met"> & Partial<Pick<GoalProof, "proof" | "met">>,
+    proof: Omit<GoalProof, "id" | "proof" | "met" | "platform"> &
+      Partial<Pick<GoalProof, "proof" | "met" | "platform">>,
   ): string {
     const proofId = id("p-");
     this.db
       .prepare(
-        `INSERT INTO goal_proofs (id, goal_id, criterion_id, task_id, text, proof, met, wording, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO goal_proofs (id, goal_id, criterion_id, task_id, text, proof, met, platform, wording, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         proofId,
@@ -776,6 +784,7 @@ export class GoalStore {
         proof.text,
         proof.proof ?? null,
         proof.met == null ? null : Number(proof.met),
+        proof.platform ?? null,
         proof.wording,
         proof.at,
       );
@@ -1102,7 +1111,10 @@ export class GoalStore {
         input.parts ? JSON.stringify(input.parts) : null,
         [
           `Result: ${goal.result}`,
-          ...goal.doneWhen.map((c) => `- ${c.id}: ${c.text}`),
+          ...goal.doneWhen.map(
+            (c) =>
+              `- ${c.id}: ${c.text}${c.platforms ? `\n  Platforms: ${c.platforms.join(", ")}` : ""}`,
+          ),
           ...(goal.boundaries ? [`Boundaries: ${goal.boundaries}`] : []),
         ].join("\n"),
         JSON.stringify([...files.values()]),

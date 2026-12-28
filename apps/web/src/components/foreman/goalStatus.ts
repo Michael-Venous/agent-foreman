@@ -110,6 +110,15 @@ export const proofOf = (goal: Goal, line: Goal["doneWhen"][number]): readonly Go
     .filter((p) => p.criterionId === line.id)
     .toSorted((a, b) => Number(b.id === line.metBy) - Number(a.id === line.metBy) || b.at - a.at);
 
+/** "0 of 5 met · 5 on some platforms": partial proof shows, but never counts as met. */
+export function metCount(goal: Goal): string {
+  const met = goal.doneWhen.filter((line) => line.met).length;
+  const partly = goal.doneWhen.filter(
+    (line) => !line.met && goal.coverage?.[line.id]?.some((p) => p.state === "met"),
+  ).length;
+  return `${met} of ${goal.doneWhen.length} met${partly > 0 ? ` · ${partly} on some platforms` : ""}`;
+}
+
 /** Proof that belongs to no requirement in the list. It is shown apart instead of guessed at. */
 export const unmatchedProof = (goal: Goal) =>
   goal.proofs.filter((p) => !goal.doneWhen.some((c) => c.id === p.criterionId));

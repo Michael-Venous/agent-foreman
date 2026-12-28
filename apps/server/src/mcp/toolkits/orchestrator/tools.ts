@@ -637,11 +637,12 @@ const GoalReportTool = Tool.make("goal_report", {
           text: Schema.String,
           proof: Schema.optional(Schema.String),
           met: Schema.optional(Schema.Boolean),
+          platform: Schema.optional(Schema.String),
         }),
       ),
     ).annotate({
       description:
-        "Proof per requirement of the goal. item: its id, such as r-1a2b3c; leave it out for a point only your own part has. proof: the build, test or clip that shows it. met: a checker's verdict; true needs proof.",
+        "Proof per requirement of the goal. item: its id, such as r-1a2b3c; leave it out for a point only your own part has. proof: the build, test or clip that shows it. met: a checker's verdict; true needs proof. platform: where the requirement names platforms, the one this shows, or all for the comparison across them.",
     }),
     extras: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: "Small improvements you also made.",
