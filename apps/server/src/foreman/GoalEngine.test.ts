@@ -3402,6 +3402,25 @@ describe("approved follow-up batches", () => {
     scope: "RainFlow optics",
     portable: { runner: "optics.ipynb", inputs: "stripped mesh", output: "proof/" },
   };
+  it("surfaces an expired portable route without renewing it or retrying blocked access", async () => {
+    const g = goal();
+    const t = task(g, "preview", {
+      threadId: "a",
+      devices: [],
+      brief: "Prefer the paid Colab L4 for this preview.",
+    });
+    const list = () => dispatchNotices([store.view(g)], { devices, computers }, now);
+    const first = list()[0]!.key;
+    await act({ action: "save_task", taskId: t.id, batchGrant: policy }, "manager");
+    expect(list()).toEqual([]);
+    const batch = store.getTask(t.id)!.progress.batch!;
+    now = batch.until;
+    expect(list()).toHaveLength(1);
+    expect(list()[0]!.key).not.toBe(first);
+    expect(store.getTask(t.id)!.has).toEqual([]);
+    store.setProgress(t.id, { batch: { ...batch, unavailable: "sign in" } });
+    expect(list()).toEqual([]);
+  });
   async function configure() {
     const g = goal();
     const t = task(g, "preview", { threadId: "a", devices: [] });

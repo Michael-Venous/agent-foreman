@@ -203,6 +203,7 @@ export function dispatchNotices(
     !cloud.queue.length &&
     !views.some((g) => g.tasks.some((t) => t.has.includes("colab")));
   const candidates: string[] = [];
+  const expiredWindows: string[] = [];
   for (const g of views) {
     if (g.status !== "active") continue;
     const loose = looseEnds(g).filter((i) => now - i.createdAt >= 30 * 60_000);
@@ -226,22 +227,25 @@ export function dispatchNotices(
       if (
         cloudFree &&
         (t.status === "waiting" || t.status === "working") &&
-        !t.progress.batch?.portable &&
         !t.devices?.includes("colab") &&
-        !t.dropped?.includes("colab") &&
+        (t.progress.batch?.portable
+          ? t.progress.batch.until <= now && !t.progress.batch.unavailable
+          : !t.dropped?.includes("colab")) &&
         /\b(?:prefer|prioriti[sz]e|request|use) (?:the )?(?:paid )?(?:Google )?(?:Colab|L4)\b/i.test(
           t.brief,
         ) &&
         !/\b(?:do not|never|don't) (?:use|request|upload to) (?:Google )?(?:Colab|L4)\b/i.test(
           t.brief,
         )
-      )
+      ) {
         candidates.push(t.id);
+        if (t.progress.batch?.portable) expiredWindows.push(t.id + "@" + t.progress.batch.until);
+      }
     }
   }
   if (candidates.length)
     result.push({
-      key: `portable:${candidates.sort().join(":")}`,
+      key: `portable:${[...candidates, ...expiredWindows].sort().join(":")}`,
       text: `Colab is free. ${candidates.join(", ")} mention portable work with no notebook route. Check for a ready bundle, actual runner and permission. Split ready work where useful or record the blocker. No allocation or upload is implied.`,
     });
   return result;
