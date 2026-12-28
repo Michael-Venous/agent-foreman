@@ -198,7 +198,8 @@ it("loads open goals and their folders on the Tasks page after the opener closes
   await page.getByRole("button", { name: "Goals", exact: true }).click();
   const main = page.getByRole("region", { name: "Main goals" });
   await expect.element(main.getByText("Alpine", { exact: true })).toBeVisible();
-  await expect.element(main.getByText("0 of 1 done")).toBeVisible();
+  // Progress is in the opened goal. The card has its name, status and next step.
+  await expect.element(main.getByText("0 of 1 done")).not.toBeInTheDocument();
   await expect
     .element(main.getByRole("button", { name: "Pause “Edit terrain heights”" }))
     .not.toBeInTheDocument();

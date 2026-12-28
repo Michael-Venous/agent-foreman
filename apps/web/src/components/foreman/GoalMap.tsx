@@ -4,9 +4,10 @@ import { memo, useEffect, useId, useRef, useState, type CSSProperties } from "re
 import { cn } from "~/lib/utils";
 
 import { Button } from "../ui/button";
-import { GoalDetails, GoalForm, GoalProgressBar, TONES } from "./Goals";
+import { GoalDetails, GoalForm, TONES } from "./Goals";
+import { nextStep } from "./checkSummary";
 import { folderText, waitsElsewhere, type GoalTree } from "./goalFolders";
-import { GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
+import { fitName, GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
 import { goalAction, toggleFolder, type Goal } from "./goalsStore";
 import { goalsBefore, ownerNeeds, type GoalTone } from "./goalStatus";
 import type { GraphPoint } from "@t3tools/shared/nodeFrames";
@@ -209,7 +210,7 @@ export const GoalDots = memo(function GoalDots(props: {
               <span
                 style={{ "--room": `${dot.labelWidth}px` } as CSSProperties}
                 className={cn(
-                  "absolute left-[22px] max-w-(--room) truncate rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-4 font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
+                  "absolute left-[22px] max-w-(--room) overflow-hidden whitespace-nowrap rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-4 font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
                   on
                     ? "text-white underline decoration-(--goal) underline-offset-2"
                     : paused
@@ -217,7 +218,12 @@ export const GoalDots = memo(function GoalDots(props: {
                       : "text-slate-200",
                 )}
               >
-                {dot.name}
+                <span className="group-hover/goal:hidden group-focus-visible/goal:hidden">
+                  {fitName(dot.name, dot.labelWidth)}
+                </span>
+                <span className="hidden group-hover/goal:inline group-focus-visible/goal:inline">
+                  {dot.name}
+                </span>
               </span>
             ) : null}
           </div>
@@ -319,7 +325,11 @@ export function GoalPanel(props: {
                   <span className={cn("size-2 rounded-full", TONES[props.tone].dot)} />
                   {props.label}
                 </span>
-                <GoalProgressBar goal={goal} label={props.label} />
+                {folded ? (
+                  <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {nextStep(goal)}
+                  </span>
+                ) : null}
               </span>
             </button>
           </h2>

@@ -13,10 +13,6 @@ const DEVIATION_PREFIX = /^Made differently from what you agreed:\s*/i;
 export const isResultWithChanges = (text: string) => DEVIATION_PREFIX.test(text.trim());
 
 const DEVIATION_FOOTER = /\s+(Is that what you want\?)\s*$/i;
-const MAX_VISIBLE_DEVIATIONS = 3;
-const LONG_DETAIL_CHARS = 120;
-const LONG_MESSAGE_CHARS = 240;
-const LONG_MESSAGE_LINES = 4;
 
 const cleanText = (value: string) => value.trim().replace(/\.{2,}$/, ".");
 
@@ -81,18 +77,3 @@ export function parseDeviationMessage(
     footer,
   };
 }
-
-export function isLongDeviationList(parsed: ParsedDeviationMessage): boolean {
-  return (
-    parsed.items.length > MAX_VISIBLE_DEVIATIONS ||
-    parsed.items.some((item) => item.detail.length > LONG_DETAIL_CHARS)
-  );
-}
-
-export function isLongCheckText(text: string): boolean {
-  const trimmed = text.trim();
-  if (trimmed.length > LONG_MESSAGE_CHARS) return true;
-  return trimmed.split(/\r?\n/).length > LONG_MESSAGE_LINES;
-}
-
-export const COMPACT_DEVIATION_COUNT = MAX_VISIBLE_DEVIATIONS;

@@ -1,6 +1,8 @@
 import { GoalsButton, TaskPause, useTaskLayout } from "./Goals";
 import { goalAction, pickGoal, useGraphFrames, useLiveGoals } from "./goalsStore";
 import { taskOfSession } from "./goalStatus";
+import { shortWait } from "./checkSummary";
+import { SessionCardText } from "./SessionCardText";
 import { goalTree, threadNodes } from "./goalFolders";
 import { layoutGoals } from "./goalMap";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
@@ -3615,7 +3617,7 @@ export function NodeGraphPage() {
                 !resting && (status.kind === "idle" || status.kind === "saved")
                   ? (work?.task.wait ?? null)
                   : null;
-              const nodeLabel = resting ? "Paused" : waits ? "Waiting" : status.label;
+              const nodeLabel = resting ? "Paused" : waits ? shortWait(waits) : status.label;
 
               return (
                 <div
@@ -3675,27 +3677,10 @@ export function NodeGraphPage() {
                     </button>
                   ) : null}
 
-                  {/* Primary Chat Title (large, up to 2 lines, fills upper body cleanly) */}
-                  <div className="flex min-h-0 flex-1 flex-col justify-center gap-1">
-                    <span
-                      className={cn(
-                        waits ? "line-clamp-1" : "line-clamp-2",
-                        "w-full text-[15px] font-semibold leading-[1.2] tracking-[-0.01em]",
-                        status.kind === "frozen" ? "text-slate-300" : "text-slate-100",
-                      )}
-                      title={title}
-                    >
-                      {title}
-                    </span>
-                    {waits ? (
-                      <span
-                        className="truncate text-[11px] leading-none text-slate-300"
-                        title={waits}
-                      >
-                        {waits}
-                      </span>
-                    ) : null}
-                  </div>
+                  <SessionCardText
+                    title={title}
+                    className={status.kind === "frozen" ? "text-slate-300" : "text-slate-100"}
+                  />
 
                   {/* Simplified Footer: Status dot/icon + label + recency | Provider pill */}
                   <div className="flex items-center justify-between gap-1.5">
@@ -3726,7 +3711,10 @@ export function NodeGraphPage() {
                           />
                         </span>
                       )}
-                      <span className={cn("truncate font-medium", status.textClass)}>
+                      <span
+                        className={cn("truncate font-medium", status.textClass)}
+                        title={waits ?? nodeLabel}
+                      >
                         {nodeLabel}
                       </span>
                       {/* The pause button needs the room, and the state matters more. */}

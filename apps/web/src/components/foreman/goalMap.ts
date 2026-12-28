@@ -37,7 +37,7 @@ const RISE = 8;
 const JUNCTION = 9;
 /** Lines keep this far from what they pass. */
 const CLEAR = 8;
-const LABEL = { gap: 13, char: 6.3, max: 150, min: 34 };
+const LABEL = { gap: 13, char: 6.3, max: 240, min: 34 };
 /** The strip under the goals' names, for lines that run side by side. */
 const STRIP = [23, 25, 27];
 
@@ -349,8 +349,24 @@ export interface GoalMapInput {
 /** "Clair de Lune film" for "Fumaris Clair de Lune film" in Fumaris: there is little room. */
 export function nameIn(folder: string | null, title: string): string {
   const rest =
-    folder && title.startsWith(`${folder} `) ? title.slice(folder.length + 1).trim() : "";
+    folder && title.startsWith(`${folder} `)
+      ? title
+          .slice(folder.length + 1)
+          .replace(/^[\s•·:–—-]+/u, "")
+          .trim()
+      : "";
   return rest ? rest[0]!.toUpperCase() + rest.slice(1) : title;
+}
+
+/** As many whole words as the label has room for, so a name is never cut inside one. */
+export function fitName(name: string, room: number): string {
+  const chars = Math.floor((room - 8) / LABEL.char);
+  if (name.length <= chars + 1) return name;
+  const cut = name
+    .slice(0, chars)
+    .replace(/\s+\S*$/u, "")
+    .replace(/[\s•·:,–—-]+$/u, "");
+  return cut.length < chars ? `${cut}…` : `${name.slice(0, Math.max(1, chars - 1))}…`;
 }
 
 export function layoutGoals(input: GoalMapInput): GoalMapLayout {
