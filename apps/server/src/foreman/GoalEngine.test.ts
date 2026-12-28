@@ -3584,3 +3584,49 @@ describe("Blender project handoff", () => {
     expect(status(w.id)).toBe("done");
   });
 });
+
+describe("owner outcomes", () => {
+  it("requests missing outcomes once, without accepting the goal or repeating the original request", async () => {
+    const g = goal("Report");
+    store.updateGoal(g.id, { status: "review", summary: g.result });
+    await tick();
+    await minutes(3);
+    expect(store.view(store.getGoal(g.id)!).managerReview).toBe(true);
+    expect(told("manager").filter((t) => t.includes("Write a short outcome"))).toHaveLength(1);
+    await expect(
+      act({ action: "save_goal", goalId: g.id, outcome: g.result }, "manager"),
+    ).rejects.toThrow(/actual result/);
+    await act(
+      { action: "save_goal", goalId: g.id, outcome: "Two builds passed. One Mac test remains." },
+      "manager",
+    );
+    expect(store.view(store.getGoal(g.id)!).managerReview).toBeFalsy();
+    expect(store.getGoal(g.id)?.status).toBe("review");
+  });
+  it("keeps an administrative handoff off the owner list until the manager routes it", async () => {
+    const g = goal("Add-on test audit");
+    await act({ action: "save_goal", goalId: g.id, handoff: true }, "manager");
+    task(g, "test", { threadId: "a" });
+    await tick();
+    done("a", "Mac took 12.2 s vs 6.6 s.");
+    await tick();
+    await tick();
+    expect(store.view(store.getGoal(g.id)!)).toMatchObject({
+      status: "review",
+      managerReview: true,
+    });
+    await act(
+      {
+        action: "save_goal",
+        goalId: g.id,
+        handoff: false,
+        outcome: "The Mac slowdown went to Terraris release checks.",
+      },
+      "manager",
+    );
+    expect(store.view(store.getGoal(g.id)!).managerReview).toBeFalsy();
+    expect(store.getGoal(g.id)?.doneWhen[0]?.met).toBe(false);
+    await minutes(2);
+    expect(told("manager")).toHaveLength(0);
+  });
+});

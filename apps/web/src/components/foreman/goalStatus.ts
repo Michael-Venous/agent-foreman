@@ -169,7 +169,7 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
   if (goal.status === "draft") return [];
   const needs: OwnerNeed[] = [];
   const open = goal.status !== "done";
-  const passed = goal.status === "review" && !goal.accepted;
+  const passed = goal.status === "review" && !goal.accepted && !goal.managerReview;
   const add = (kind: OwnerNeed["kind"], text: string, task: GoalTask | null, item?: GoalItem) =>
     needs.push({
       key: item?.id ?? task?.id ?? goal.id,
@@ -196,7 +196,7 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
       else if (running(task) && task.wait && OWNER_WAITS.has(task.wait))
         add("session", task.wait, task);
     }
-  if (passed || (!open && goal.seen === false)) {
+  if (passed || (!open && goal.seen === false && !goal.managerReview)) {
     const work = liveTasks(goal).filter((t) => t.kind === "work");
     needs.push({
       key: goal.id,
@@ -277,6 +277,8 @@ export function pausedToCheck(goals: readonly Goal[]): readonly OwnerNeed[] {
 export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly label: string } {
   if (goal.status === "draft") return { tone: "draft", label: "Draft" };
   if (goal.status === "done") return { tone: "done", label: "Done" };
+  if (goal.managerReview && goal.status === "review" && !ownerNeeds(goal).some(blocks))
+    return { tone: "waiting", label: "With manager" };
   if (goal.status === "review")
     return goal.accepted
       ? { tone: "waiting", label: "Settling loose ends" }
@@ -299,7 +301,13 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
 /** One line on what is happening now, for a closed card. */
 export function goalNow(goal: Goal, first?: GoalTask): string {
   if (goal.status === "draft") return goal.result;
-  if (goal.status === "done" || goal.status === "review") return goal.summary ?? goal.result;
+  if (goal.managerReview) return "Preparing the handoff";
+  if (goal.status === "done" || goal.status === "review")
+    return (
+      goal.summary ||
+      liveTasks(goal).findLast((t) => t.status === "done" && !!t.summary)?.summary ||
+      "Outcome pending"
+    );
   const need = ownerNeeds(goal).find(blocks);
   if (need) return need.text;
   const tasks = liveTasks(goal);

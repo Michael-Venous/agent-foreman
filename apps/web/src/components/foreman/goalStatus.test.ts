@@ -420,3 +420,25 @@ describe("goal pauses on session cards", () => {
     });
   });
 });
+
+it("hides manager handoffs without hiding actual questions or work needing approval", () => {
+  const audit = goal({
+    title: "Add-on test audit",
+    status: "review",
+    managerReview: true,
+    summary: "Mac slowdown moved to Terraris.",
+  });
+  expect(ownerNeeds(audit)).toHaveLength(0);
+  expect(goalStatus(audit)).toEqual({ tone: "waiting", label: "With manager" });
+  expect(goalNow(audit)).toBe("Preparing the handoff");
+  expect(
+    ownerNeeds({ ...audit, items: [item({ kind: "question", forManager: false })] }).map(
+      (n) => n.kind,
+    ),
+  ).toEqual(["question"]);
+  expect(ownerNeeds({ ...audit, tasks: [task({ status: "gate" })] }).map((n) => n.kind)).toEqual([
+    "gate",
+  ]);
+  expect(ownerNeeds({ ...audit, managerReview: false })).toHaveLength(1);
+  expect(ownerNeeds({ ...audit, status: "done", seen: false })).toHaveLength(0);
+});

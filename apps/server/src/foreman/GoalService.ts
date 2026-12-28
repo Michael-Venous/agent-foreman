@@ -408,6 +408,14 @@ export const goalActionFields = {
   itemId: text,
   title: text,
   result: text,
+  handoff: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "On save_goal, route an administrative handoff to the manager before a final owner card. This never grants approval. Clear with false.",
+  }),
+  outcome: text.annotate({
+    description:
+      "On save_goal for a reviewed or finished goal, the actual outcome in plain language, including unresolved work and its destination. No scores without units.",
+  }),
   doneWhen: texts,
   boundaries: text,
   approach: text,
@@ -732,6 +740,18 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
     case "save_goal": {
       if (!target && (!input.title?.trim() || !input.result?.trim()))
         return yield* refuse("A goal needs a title and a result.");
+      if ((input.outcome !== undefined || input.handoff !== undefined) && !manages)
+        return yield* refuse("Only the manager or owner can route the final handoff.");
+      if (
+        input.outcome !== undefined &&
+        (!target ||
+          !["review", "done"].includes(target.status) ||
+          !input.outcome.trim() ||
+          input.outcome.trim() === target.result.trim())
+      )
+        return yield* refuse("Give the actual result for a reviewed or finished goal.");
+      if (input.handoff && target?.status === "done")
+        return yield* refuse("The handoff is closed.");
       const own = target ? [target.id, ...store.listTasks(target.id).map((t) => t.id)] : [];
       if (input.after?.some((ref) => !store.getGoal(ref)))
         return yield* refuse("A goal can only wait for other goals.");
@@ -789,7 +809,12 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       const saved = target ?? store.createGoal({ title: input.title!, result: input.result! });
       if (!target && sessionId)
         store.createTask(saved.id, { title: input.title!.trim(), threadId: sessionId });
+      if (input.handoff !== undefined) {
+        store.setMeta("handoff:" + saved.id, input.handoff ? "yes" : "");
+        store.setMeta("outcome-notified:" + saved.id, "");
+      }
       store.updateGoal(saved.id, {
+        summary: input.outcome?.trim(),
         title: input.title?.trim() || undefined,
         result: input.result?.trim() || undefined,
         boundaries: input.boundaries,
@@ -1436,6 +1461,14 @@ export function describeGoals(
       if (!full && view.status === "done") return head;
       const lines = [
         `${head}: ${view.result}`,
+        ...(view.managerReview
+          ? [
+              "  Manager handoff pending. Write the actual outcome before asking for an owner decision.",
+            ]
+          : []),
+        ...(view.summary && (view.status === "review" || view.status === "done")
+          ? ["  Outcome: " + cut(view.summary, 400)]
+          : []),
         ...(full
           ? [
               ...view.doneWhen.flatMap((c) => [

@@ -393,6 +393,9 @@ const changedPart = (store: GoalStore, task: GoalTask) =>
     ...(task.judge ? [judged(task, task.judge)] : []),
   ].join("\n\n");
 
+const OUTCOME =
+  "Write for the owner in about 60 words. Lead with what actually happened, name any unresolved issue and who has it, and state the effect of accepting. Give numbers units and meaning. Put supporting detail in evidence. Ask at most one question with a clear recommendation. Resolve routine technical choices yourself.";
+
 const PROOF = `In \`evidence\`, item is the id of the requirement a proof is for. Leave item out for a point that only your own part has.`;
 
 export function taskPrompt(
@@ -444,6 +447,7 @@ export function taskPrompt(
             "Include the production cleanup reports in this checklist. Verify retained files and dependencies. Fail on missing evidence or broken references. Never move or delete files.",
           ]
         : []),
+      OUTCOME,
       `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem. Give your verdict on each requirement in \`evidence\`, with its id as item: met: true with the build, test or clip you saw it in as \`proof\`, or met: false and why. In a pass, met: false is only for what nobody can show yet; the owner sees it as open. A pass needs \`leftovers\`: whatever the reports or your check show still has to be done outside the list above, such as a submission or a follow-up someone promised, or [] for nothing. The goal stays open until each has an owner or a reason to drop it.`,
     ].join("\n\n");
   }
@@ -470,6 +474,7 @@ export function taskPrompt(
     ...(full && goal.approach ? [`Ideas you may use or ignore: ${goal.approach}`] : []),
     ...(task.note ? [`Change requested: ${task.note}`] : []),
     ...(dependents(store, task).length > 0 ? [PASSED_ON] : []),
+    OUTCOME,
     ...(full
       ? [
           PROOF,
@@ -1312,7 +1317,7 @@ function record(
         checkFailures: 0,
       });
       const open = store.getGoal(goal.id)!.doneWhen.filter((c) => !c.met);
-      if (open.length > 0)
+      if (open.length > 0 && !store.view(store.getGoal(goal.id)!).managerReview)
         wakeManager(
           store,
           goal,
@@ -2278,10 +2283,15 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   });
 
   const deliverWakes = Effect.gen(function* () {
-    const settled = (id: string) =>
-      id.startsWith("t-")
+    const settled = (id: string) => {
+      if (id.startsWith("outcome:")) {
+        const goal = store.getGoal(id.slice("outcome:".length));
+        return !goal || !store.view(goal).managerReview;
+      }
+      return id.startsWith("t-")
         ? store.getTask(id)?.status !== "stuck"
         : store.getItem(id)?.status !== "open";
+    };
     const wakes = store.listWakes().flatMap((wake) => {
       const over = wake.about.filter(settled);
       if (over.length === 0) return [wake];
@@ -3808,7 +3818,25 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const { at } = yield* logged(task, "outdated", result);
       yield* runtime.logChanged(at, task.id, "Not used: the plan or its numbers changed meanwhile");
     }
-    for (const view of store.listGoals({ finished: 0 })) {
+    // Wait for a usable outcome before returning a result to the owner.
+    // Individual owner questions, explicit gates and acceptance rules stay in force.
+    for (const view of [...store.listGoals({ finished: 0 }), ...store.unseenWithoutOutcome()]) {
+      if (view.managerReview) {
+        const key = "outcome-notified:" + view.id;
+        const version = String(view.updatedAt);
+        if (store.getMeta(key) !== version) {
+          store.setMeta(key, version);
+          wakeManager(
+            store,
+            view,
+            "Write a short outcome using save_goal with outcome. Say what happened, what remains and where it went. For an authorized administrative handoff close with finish after preserving open work. Otherwise set handoff false to show the owner the decision.",
+            ["outcome:" + view.id],
+          );
+        }
+        if (view.status === "review") yield* clearChecks(view);
+        continue;
+      }
+      if (view.status === "done") continue;
       yield* clearChecks(view);
       if (view.status === "review" && !needsOwner(view)) {
         // It passed and nothing in it is the owner's to decide, so the owner isn't asked.

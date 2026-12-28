@@ -90,6 +90,7 @@ export interface GoalItem {
 }
 
 export interface Goal {
+  readonly managerReview?: boolean;
   readonly id: string;
   readonly title: string;
   readonly result: string;

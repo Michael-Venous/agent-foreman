@@ -324,6 +324,8 @@ export interface GoalJobWait {
 }
 
 export interface GoalView extends Goal {
+  /** An administrative handoff or missing outcome is with the manager. */
+  readonly managerReview?: boolean;
   readonly tasks: readonly GoalTask[];
   readonly items: readonly GoalItem[];
   readonly proofs: readonly GoalProof[];
@@ -708,8 +710,25 @@ export class GoalStore {
     return [...open, ...done].map((row) => this.view(toGoal(row)));
   }
 
+  /** Include only older results missing an outcome, not the entire history, on ticks. */
+  unseenWithoutOutcome(): readonly GoalView[] {
+    return (
+      this.reads.all`SELECT * FROM goals WHERE status='done' AND seen=0 AND
+      (summary IS NULL OR trim(summary)='' OR trim(summary)=trim(result))` as Row[]
+    ).map((r) => this.view(toGoal(r)));
+  }
+
   view(goal: Goal): GoalView {
+    const pending =
+      (goal.status === "review" && !goal.accepted) || (goal.status === "done" && !goal.seen);
+    const managerReview =
+      pending &&
+      (goal.managerId || this.getMeta("manager")) &&
+      ((goal.status === "review" && this.getMeta("handoff:" + goal.id) === "yes") ||
+        !goal.summary?.trim() ||
+        goal.summary.trim() === goal.result.trim());
     return {
+      ...(managerReview ? { managerReview: true } : {}),
       ...goal,
       tasks: this.listTasks(goal.id),
       items: this.listItems(goal.id),
