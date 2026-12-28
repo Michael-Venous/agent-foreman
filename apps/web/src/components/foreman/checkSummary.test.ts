@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { checkSummary, firstWords, nextStep, sentences, shortWait } from "./checkSummary";
+import {
+  checkSummary,
+  digest,
+  firstWords,
+  nextStep,
+  outcomeOf,
+  scoreText,
+  sentences,
+  shortWait,
+  wordCount,
+} from "./checkSummary";
 import type { OwnerNeed } from "./goalStatus";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
 
@@ -89,7 +99,8 @@ describe("checkSummary", () => {
       checkSummary(need("review", "Done", { goal: goal({ status: "review", doneWhen: [line] }) })),
     ).toMatchObject({
       label: "Decide",
-      question: "1 of 1 requirements still open. Accept anyway?",
+      open: "Still open: Sound",
+      question: "Accept anyway?",
     });
     expect(
       checkSummary(need("gate", "Ready", { task: task({ standing: "4, below the minimum" }) })),
@@ -99,6 +110,98 @@ describe("checkSummary", () => {
       "Blocked",
     );
   });
+});
+
+const AUDIT =
+  "The add-on test audit is finished. The new Terraris build takes 12.2 s per Alpine build on Mac versus 6.6 s in shipping. That fix moved to Terraris release checks. Nothing is approved for release.";
+const leftover = (patch: Partial<GoalItem> = {}) =>
+  ({
+    id: "l",
+    kind: "leftover",
+    status: "open",
+    text: "t-3e6bac1b: Fix the Mac slowdown",
+    fixId: null,
+    ...patch,
+  }) as GoalItem;
+
+describe("a finished goal", () => {
+  const card = (patch: Partial<Goal>, kind: "review" | "result" = "result", goals?: Goal[]) => {
+    const g = goal({ status: kind === "result" ? "done" : "review", ...patch });
+    return checkSummary(
+      need(kind, g.summary ?? "Finished and checked", { goal: g }),
+      goals && [g, ...goals],
+    );
+  };
+
+  it("shows the whole audit handoff, what Accept does and no second question", () => {
+    const line = { id: "r", text: "Fix the issues", met: false, metBy: null };
+    for (const patch of [{}, { items: [leftover({ fixId: "x" })] }, { doneWhen: [line] }]) {
+      const shown = card({ summary: AUDIT, ...patch });
+      expect(shown.said).toBe(AUDIT);
+      expect(shown.question).toBeNull();
+      expect(shown.accepting).toBe("Accept clears this card. It doesn’t approve a release.");
+    }
+    expect(card({ summary: AUDIT }).open).toBeNull();
+    expect(card({ summary: AUDIT }, "review").accepting).toMatch(/closes this goal/);
+  });
+
+  it("keeps the problem of a long report, not only how it starts", () => {
+    const { said } = card({
+      summary:
+        "The Alpine mismatch did not appear on the Mac M4: alpha.13 matched in 40 of 40 same-worker builds and 20 of 20 separate cold processes, byte-identical in all 18 fields. But alpha.13 takes 12.2 s per 2048 Alpine build against 6.6 s for shipping 1.2.1, and nearly all the extra time is in the detail stage. That speed regression needs a decision.",
+    });
+    expect(said).toContain(
+      "But alpha.13 takes 12.2 s per 2048 Alpine build against 6.6 s for shipping 1.2.1",
+    );
+    expect(wordCount(said!)).toBeLessThanOrEqual(36);
+    expect(digest("One two three four five six seven eight.", 4)).toBe("One two three four…");
+  });
+
+  it("never passes the request off as the outcome", () => {
+    expect(outcomeOf(goal())).toBeNull();
+    expect(
+      outcomeOf(
+        goal({
+          summary: " ",
+          tasks: [task({ status: "done", summary: "Rendered." }), task({ summary: "Halfway" })],
+        }),
+      ),
+    ).toBe("Rendered.");
+    expect(card({}).said).toBe("No result was reported.");
+    expect(nextStep(goal({ status: "done" }))).toBe("No result was reported.");
+    expect(nextStep(goal({ status: "review", summary: AUDIT }))).toContain("12.2 s");
+  });
+
+  it("names what is still open and the task that has it", () => {
+    const other = goal({ id: "o", tasks: [task({ id: "t-3", title: "Terraris release checks" })] });
+    const items = [leftover({ fixId: "t-3" })];
+    expect(card({ summary: "Finished.", items }, "review", [other])).toMatchObject({
+      open: "Still open: Fix the Mac slowdown (moved to “Terraris release checks”)",
+      question: null,
+    });
+    expect(card({ summary: "Finished.", items }).open).toMatch(/moved to a later task/);
+    expect(card({ summary: "Finished.", items: [leftover()] }).open).toMatch(/no task has it yet/);
+  });
+});
+
+it("shows a score only where the target gives it a scale", () => {
+  const judge = { measure: "Matching builds", target: "40 of 40 builds" };
+  expect(scoreText(task({ standing: "40, target reached", judge }))).toBe("40, target reached");
+  const loose = { measure: "Side by side realism", target: "As real as NR" };
+  expect(scoreText(task({ standing: "best 0.0341 after 2 rounds", judge: loose }))).toBeNull();
+  expect(scoreText(task({ standing: "4, below the minimum" }))).toBe("Below the minimum");
+  expect(scoreText(task({ standing: "4" }))).toBeNull();
+});
+
+it("offers one click only for a single recommendation that is fully on the card", () => {
+  const of = (text: string) => checkSummary(need("question", text)).recommendation;
+  const long = `I recommend B with ${"many extra terms ".repeat(15)}and a price.`;
+  expect(of("I recommend B. Which one?")).toBe("I recommend B.");
+  expect(of(`Two cuts work. ${long} Which one?`)).toBeNull();
+  expect(of(`${long} Which one?`)).toBeNull();
+  expect(of("Two cuts work. I recommend B. It costs $40. Which one?")).toBeNull();
+  expect(of("Two cuts work. I recommend B. I recommend a new lens. Which one?")).toBeNull();
+  expect(of("Two cuts work. I recommend B. Which cut? Which lens?")).toBeNull();
 });
 
 describe("nextStep", () => {

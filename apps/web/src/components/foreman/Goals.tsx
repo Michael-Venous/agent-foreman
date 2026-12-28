@@ -48,7 +48,17 @@ import {
   type PendingCheckImage,
 } from "./checkAttachments";
 import { parseDeviationMessage } from "./checkFormat";
-import { checkSummary, firstWords, nextStep, plain, type CheckLabel } from "./checkSummary";
+import {
+  checkSummary,
+  firstWords,
+  looseEndPlace,
+  looseEndText,
+  nextStep,
+  outcomeOf,
+  plain,
+  scoreText,
+  type CheckLabel,
+} from "./checkSummary";
 import { folderText, waitsElsewhere, type GoalFolder } from "./goalFolders";
 import {
   goalAction,
@@ -483,7 +493,7 @@ function Judged({ task }: { task: GoalTask }) {
     ["Customers have now", judge.now],
     ["Target", judge.target],
     ["Minimum", judge.minimum],
-    ["Reached", task.standing],
+    ["Reached", scoreText(task)],
   ].filter((row): row is [string, string] => !!row[1]);
   return (
     <div className="space-y-1 rounded-lg border border-border/60 bg-background/50 p-2 text-foreground">
@@ -685,21 +695,20 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const progress = goalLevel ? goalProgress(goal) : null;
   const totalCriteria = goalLevel ? goal.doneWhen.length : 0;
   const metCriteria = goalLevel ? goal.doneWhen.filter((line) => line.met).length : 0;
-  const fullText = goalLevel ? plain(goal.result || need.text) : plain(need.text);
+  const fullText = goalLevel ? (outcomeOf(goal) ?? "No result was reported.") : plain(need.text);
   const parsedDeviations =
     kind === "question" ? parseDeviationMessage(fullText, item?.parts) : null;
   const targets = goal.doneWhen.filter((line) => item?.parts?.includes(line.id));
-  const latestNote =
-    goalLevel && goal.summary && goal.summary.trim() !== goal.result.trim()
-      ? plain(goal.summary)
-      : null;
+  const goals = useGoals().board?.goals ?? [goal];
+  const loose = goalLevel ? looseEnds(goal) : [];
   const detailParts = [
     judged.length > 0 ? `${judged.length} ${judged.length === 1 ? "check" : "checks"}` : null,
     totalCriteria > 0 ? `${totalCriteria} ${totalCriteria === 1 ? "criterion" : "criteria"}` : null,
   ].filter(Boolean);
   const detailsLabel = ["Details", ...detailParts].join(" · ");
   const type = checkType(need);
-  const { label, said, question, moreQuestions, recommended, recommendation } = checkSummary(need);
+  const { label, said, open, question, moreQuestions, accepting, recommended, recommendation } =
+    checkSummary(need, goals);
   const { icon: LabelIcon, card, badge } = CHECK_STYLES[label];
   const lead = leadMedia(need);
   const heading = need.task ? need.task.title : named ? goal.title : null;
@@ -832,6 +841,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
             </p>
           ) : null}
           {lead ? <Files files={[lead]} threadId={threadId} /> : null}
+          {open ? <p className="text-xs text-amber-500 [overflow-wrap:anywhere]">{open}</p> : null}
           {question ? (
             <p className="text-sm leading-snug font-medium [overflow-wrap:anywhere]">{question}</p>
           ) : null}
@@ -845,6 +855,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               <span className="font-medium">Recommended:</span> {recommended}
             </p>
           ) : null}
+          {accepting ? <p className="text-xs text-muted-foreground">{accepting}</p> : null}
           {item?.holdUntil ? (
             <p className="text-xs text-amber-500">
               The next task waits for you until {clock(item.holdUntil)}
@@ -1037,9 +1048,18 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                     .join(" · ")}
                 </p>
               ) : null}
-              {latestNote ? (
-                <Field label="Latest note">
-                  <p className="whitespace-pre-wrap">{latestNote}</p>
+              {loose.length > 0 ? (
+                <Field label="Still open">
+                  <ul className="list-disc space-y-1 pl-4">
+                    {loose.map((entry) => (
+                      <li key={entry.id}>
+                        {looseEndText(entry)}{" "}
+                        <span className="text-muted-foreground">
+                          ({looseEndPlace(goal, entry, goals)})
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </Field>
               ) : null}
               {progress && progress.total > 0 ? (
@@ -1149,6 +1169,7 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
   const hardware = paused ? null : taskHardware(task);
   const state = paused ? pauseText(task) || "Goal paused" : task.wait;
   const longState = !!state && firstWords(state) !== state;
+  const score = scoreText(task);
   const summary = task.status === "done" && task.summary ? plain(task.summary) : null;
   return (
     <li className="flex items-start gap-2">
@@ -1187,13 +1208,13 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
         {hardware && !task.wait?.startsWith("Waiting for the") ? (
           <div className="text-xs text-muted-foreground first-letter:uppercase">{hardware}</div>
         ) : null}
-        {longState || task.standing || summary ? (
+        {longState || score || summary ? (
           <More label="Details">
             {longState ? <p>{state}</p> : null}
-            {task.standing ? (
+            {score ? (
               <p>
                 {task.judge ? `${task.judge.measure}: ` : ""}
-                {task.standing}
+                {score}
               </p>
             ) : null}
             {summary ? <p className="whitespace-pre-wrap">{summary}</p> : null}
@@ -1601,6 +1622,12 @@ export function GoalDetails({
   const peers = goals.filter((g) => g.status === goal.status).toSorted((a, b) => a.rank - b.rank);
   const index = peers.findIndex((g) => g.id === goal.id);
   const above = peers[index - 1];
+  // A card above it already has the outcome.
+  const outcome =
+    (goal.status === "done" || goal.status === "review") &&
+    !needs.some((need) => !need.task && !need.item)
+      ? outcomeOf(goal)
+      : null;
   return (
     <div className="space-y-3">
       {needs.length > 0 ? (
@@ -1614,7 +1641,12 @@ export function GoalDetails({
         <AddTask goal={goal} goals={goals} session={addFor} onDone={() => setMode("view")} />
       ) : null}
       <GoalProgressBar goal={goal} />
-      <Field label="Result">
+      {outcome ? (
+        <Field label="Outcome">
+          <p className="text-sm whitespace-pre-wrap">{outcome}</p>
+        </Field>
+      ) : null}
+      <Field label="Asked for">
         <p className="text-sm whitespace-pre-wrap">{goal.result}</p>
       </Field>
       {goal.doneWhen.length > 0 ? (

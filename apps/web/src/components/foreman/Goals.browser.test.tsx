@@ -172,18 +172,19 @@ describe("GoalsDrawer To check cards", () => {
       .element(screen.getByText("A system that keeps improving how we work"))
       .toBeVisible();
     await expect
-      .element(screen.getByText(/Work gets better without the owner chasing it/))
+      .element(screen.getByText(/window-test startup ways touch the marker/))
       .toBeVisible();
     await expect.element(screen.getByText("Accept this result?")).toBeVisible();
+    await expect.element(screen.getByText(/Accept closes this goal/)).toBeVisible();
 
-    // Outcomes, criteria and the raw sub-task note are only in the details.
+    // Measured tasks and criteria are only in the details. The request is not shown as a result.
     const details = screen.getByText("Details · 6 checks · 2 criteria");
     await expect.element(details).toBeVisible();
     for (const hidden of [
       "Measured task 1",
       "Measure for task 1",
       "Reviewer runs automatically",
-      /window-test startup ways touch the marker/,
+      /Work gets better without the owner chasing it/,
       /9 of 9 tasks done/,
     ])
       await expect.element(screen.getByText(hidden)).not.toBeInTheDocument();
@@ -197,13 +198,9 @@ describe("GoalsDrawer To check cards", () => {
     expect(card.getBoundingClientRect().height).toBeLessThan(260);
     expect(visibleWords(card)).toBeLessThanOrEqual(60);
 
-    // Expanding details reveals the latest note, all 6 labeled Judged blocks, and DoneWhen.
+    // Expanding details reveals all 6 labeled Judged blocks, and DoneWhen.
     await details.click();
-    await expect.element(screen.getByText("Latest note")).toBeVisible();
     await expect.element(screen.getByText("9 of 9 tasks done · 2/2 met")).toBeVisible();
-    await expect
-      .element(screen.getByText(/window-test startup ways touch the marker/))
-      .toBeVisible();
     await expect.element(screen.getByText("Measure for task 6")).toBeVisible();
     await expect.element(screen.getByText("Measured task 6")).toBeVisible();
     await expect.element(screen.getByText("Reviewer runs automatically")).toBeVisible();
@@ -397,7 +394,7 @@ describe("GoalsDrawer To check cards", () => {
       goals: [
         makeGoal("g-one", {
           title: "Improve memory watchdog",
-          result: "Catches low RAM and high swap pressure cleanly.",
+          summary: "Catches low RAM and high swap pressure cleanly.",
         }),
         makeGoal("g-two", {
           title: "Cars batch lighting",
@@ -605,6 +602,8 @@ describe("GoalsDrawer To check cards", () => {
       .click();
     await expect.element(page.getByText("Smoke motion blur")).toBeVisible();
     await expect.element(page.getByText("Blind side by side realism")).toBeVisible();
+    // Without a numeric target the score has no scale, so it stays out of the details too.
+    await expect.element(page.getByText(/0\.0341/)).not.toBeInTheDocument();
 
     // One-click Pause button pauses the goal directly.
     await page.getByRole("button", { name: "Pause goal" }).click();
@@ -1041,6 +1040,54 @@ it("keeps a dense technical question to about 60 words and answers only with the
     itemId: "dense",
     text: "Go with your recommendation: “I recommend rejecting this design.”",
   });
+  await page.viewport(1280, 800);
+});
+
+it("explains the audit handoff in about 60 words and says what Accept does", async () => {
+  const summary =
+    "The add-on test audit is finished. The new Terraris build takes 12.2 s per Alpine build on Mac versus 6.6 s in shipping. That fix moved to Terraris release checks. Nothing is approved for release.";
+  mocks.goalAction.mockReset().mockResolvedValue(undefined);
+  mocks.board = {
+    ...mocks.board,
+    goals: [
+      makeGoal("audit", {
+        title: "Add-on test audit • results and handoff",
+        result: "Profile and improve all three test suites and fix real bugs.",
+        summary,
+        status: "done",
+        seen: false,
+        tasks: [makeTask("t", "Mac control", { standing: "40" })],
+        items: [
+          makeItem("l", {
+            kind: "leftover",
+            text: "t-3e6bac1b: Resolve the Mac slowdown",
+            fixId: "t-3e6bac1b",
+            files: [],
+          }),
+        ],
+      }),
+      makeGoal("release", {
+        title: "Terraris",
+        status: "active",
+        tasks: [makeTask("t-3e6bac1b", "Terraris release checks", { status: "waiting" })],
+      }),
+    ],
+  };
+  await page.viewport(420, 900);
+  await using screen = await render(<GoalsDrawer overGraph={false} />);
+  const card = document.querySelector("[data-checks] ul > li")!;
+  await expect.element(screen.getByText(summary).first()).toBeVisible();
+  expect(visibleWords(card)).toBeLessThanOrEqual(62);
+  expect(card.textContent).toContain(summary);
+  expect(card.textContent).not.toMatch(/Profile and improve|\?/);
+  await expect.element(screen.getByText(/It doesn’t approve a release/)).toBeVisible();
+  await screen.getByRole("button", { name: "Details", exact: true }).click();
+  expect(card.textContent).toContain(
+    "Resolve the Mac slowdown (moved to “Terraris release checks”)",
+  );
+  expect(card.textContent).not.toMatch(/Reached|Profile and improve/);
+  await screen.getByRole("button", { name: "Accept" }).click();
+  expect(mocks.goalAction).toHaveBeenCalledExactlyOnceWith({ action: "seen", goalId: "audit" });
   await page.viewport(1280, 800);
 });
 
