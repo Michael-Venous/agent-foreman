@@ -509,11 +509,16 @@ export function NodeGraphPage() {
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const [viewport, setViewport] = useState<ViewportState>(
+  const [viewport, setViewportState] = useState<ViewportState>(
     () => readSavedViewport(cachedGraphSnapshot?.workspaceId) ?? { x: 80, y: 80, scale: 0.9 },
   );
+  // The view on screen. Pan and zoom move it ahead of the state until they end, so a render must
+  // never write the state back into it.
   const viewportRef = useRef(viewport);
-  viewportRef.current = viewport;
+  const setViewport = useCallback((next: ViewportState) => {
+    viewportRef.current = next;
+    setViewportState(next);
+  }, []);
 
   const [grid, setGridState] = useState<NodeGridSettings>(readNodeGrid);
   const [gridMenuOpen, setGridMenuOpen] = useState(false);
@@ -689,6 +694,12 @@ export function NodeGraphPage() {
     },
     [applyViewportDom],
   );
+  // A new gesture can move the map before the last one's view commits.
+  useLayoutEffect(() => {
+    if (viewportRef.current !== viewport) {
+      applyViewportDom(viewportRef.current, viewportZoomingRef.current);
+    }
+  }, [applyViewportDom, viewport]);
   useEffect(
     () => () => {
       cancelTouchHold();
@@ -1269,7 +1280,7 @@ export function NodeGraphPage() {
     const x = (rect.width - contentW * scale) / 2 - minX * scale;
     const y = (rect.height - contentH * scale) / 2 - minY * scale;
     setViewport({ x, y, scale });
-  }, [snapshot]);
+  }, [setViewport, snapshot]);
 
   // Restore saved pan/zoom per workspace; only auto-fit if no saved view exists yet.
   useLayoutEffect(() => {
@@ -1283,13 +1294,13 @@ export function NodeGraphPage() {
     }
     const timer = window.setTimeout(() => fitView(), 30);
     return () => window.clearTimeout(timer);
-  }, [fitView, snapshot]);
+  }, [fitView, setViewport, snapshot]);
 
   // Persist pan/zoom continuously so closing & reopening Nodes (esp. on mobile) restores the exact view.
   useEffect(() => {
     const wsId = snapshot?.workspaceId;
     if (!wsId || initializedWorkspaceRef.current !== wsId) return;
-    lastViewportByWorkspace.set(wsId, viewport);
+    lastViewportByWorkspace.set(wsId, viewportRef.current);
     const timer = window.setTimeout(() => {
       writeSavedViewport(wsId, viewportRef.current);
     }, 100);
@@ -2671,6 +2682,9 @@ export function NodeGraphPage() {
       setViewport(viewportRef.current);
     }, 120);
   };
+
+  const zoomTo = (next: (scale: number) => number) =>
+    setViewport({ ...viewportRef.current, scale: next(viewportRef.current.scale) });
 
   const handleAdjustAnnotation = (nextAnn: NodeAnnotation) => {
     const beforeAnn = annotationsRef.current.find((a) => a.id === nextAnn.id);
@@ -5363,7 +5377,7 @@ export function NodeGraphPage() {
                 type="button"
                 aria-label="Zoom out"
                 title="Zoom out"
-                onClick={() => setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 0.85) }))}
+                onClick={() => zoomTo((scale) => clampZoom(scale * 0.85))}
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <MinusIcon className="size-4" />
@@ -5371,7 +5385,7 @@ export function NodeGraphPage() {
               <button
                 type="button"
                 title="Reset zoom to 100%"
-                onClick={() => setViewport((p) => ({ ...p, scale: 1 }))}
+                onClick={() => zoomTo(() => 1)}
                 className="h-8 min-w-11 rounded-lg px-1.5 text-center text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <span ref={zoomLabelRef}>{Math.round(viewport.scale * 100)}%</span>
@@ -5380,7 +5394,7 @@ export function NodeGraphPage() {
                 type="button"
                 aria-label="Zoom in"
                 title="Zoom in"
-                onClick={() => setViewport((p) => ({ ...p, scale: clampZoom(p.scale * 1.15) }))}
+                onClick={() => zoomTo((scale) => clampZoom(scale * 1.15))}
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <PlusIcon className="size-4" />
