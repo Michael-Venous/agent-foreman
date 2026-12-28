@@ -1,0 +1,21 @@
+#!/bin/sh
+# The Vite hooks path supersedes .git/hooks. Preserve the local guard.
+set -eu
+guard="$(git rev-parse --git-common-dir)/hooks/pre-push"
+if [ -x "$guard" ]; then
+  "$guard" "$@"
+else
+  gitleaks git . --log-opts=--all --redact --no-banner
+fi
+# Recheck the outgoing history without any baseline exceptions.
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) continue ;;
+  esac
+  case "$remote_sha" in
+    *[!0]*) range="$remote_sha..$local_sha" ;;
+    *) range="$local_sha" ;;
+  esac
+  gitleaks git . --log-opts="$range" --gitleaks-ignore-path=/dev/null --redact --no-banner
+done
