@@ -43,7 +43,9 @@ export function lowerIsBetter(judge: GoalJudge | null): boolean {
 }
 
 const measured = (progress: GoalProgress) =>
-  progress.rounds.flatMap((r) => (r.value === null ? [] : [{ ...r, value: r.value }]));
+  progress.rounds
+    .slice(progress.scoreFrom ?? 0)
+    .flatMap((r) => (r.value === null ? [] : [{ ...r, value: r.value }]));
 
 /** The best measured round, and how many came after it without beating it. */
 export function bestOf({ judge, progress }: Judged) {
@@ -65,6 +67,15 @@ export function bestOf({ judge, progress }: Judged) {
 
 /** Whether a value reaches a target or minimum, or null when that names no number. */
 export function reaches(judge: GoalJudge, value: number, line: string | undefined): boolean | null {
+  // Resolution, version numbers, time budgets and example counts in prose are not thresholds.
+  if (
+    !line ||
+    !/^(?:[<>≤≥=]?\s*-?\d|(?:at least|at most|no (?:less|more) than|under|over|below|above|within|less than|greater than)\s+-?\d)/i.test(
+      line.trim(),
+    ) ||
+    /^\s*\d+(?:k\b|[x×]\d|\.\d+\.\d+)/i.test(line)
+  )
+    return null;
   const wanted = numberIn(line);
   if (wanted === null) return null;
   return lowerIsBetter(judge) ? value <= wanted : value >= wanted;
@@ -110,11 +121,30 @@ const limitOf = ({ judge }: Judged) => (judge?.hours ?? DEFAULT_HOURS) * HOUR_MS
 export const halfway = (task: Judged) => task.progress.worked >= limitOf(task) / 2;
 
 /** What code should do about a task's progress now. */
-export function nextStep(task: GoalTask): "read" | "ask" | "over" | null {
+export function nextStep(task: GoalTask, now?: number): "read" | "ask" | "over" | null {
   const { judge, progress } = task;
   if (task.kind === "check") return null;
   if (judge?.hours && progress.worked >= limitOf(task) && !progress.over) return "over";
   const best = bestOf(task);
+  // An unchanged plateau already reviewed does not need another reader on every pair of updates.
+  // A different result, a changed build, the halfway check and the deadline still take precedence.
+  if (
+    progress.reviewAt &&
+    !progress.due &&
+    progress.read > 0 &&
+    best &&
+    best.rounds > progress.read
+  ) {
+    const rounds = measured(progress);
+    const seen = rounds[progress.read - 1];
+    if (
+      seen &&
+      (now ?? rounds.at(-1)!.at) - progress.reviewAt < 15 * 60_000 &&
+      rounds.slice(progress.read).every((r) => r.value === seen.value && r.build === seen.build) &&
+      (!halfway(task) || progress.half)
+    )
+      return null;
+  }
   // One flat stretch is read once, and again only after two more rounds without a gain.
   if (
     best &&
@@ -132,6 +162,8 @@ export function nextStep(task: GoalTask): "read" | "ask" | "over" | null {
 export const renewed = (progress: GoalProgress): GoalProgress => ({
   ...progress,
   worked: 0,
+  batch: null,
+  reviewAt: 0,
   read: measured(progress).length,
   half: false,
   asked: false,
@@ -146,7 +178,7 @@ const short = (line: string, length: number) =>
   line.length > length ? `${line.slice(0, length).trimEnd()}…` : line;
 
 const roundLine = (round: GoalRound) =>
-  `- ${clock(round.at)} ${round.plan ? "New plan" : (round.value ?? "no number")}: ${short(round.text, 300)}`;
+  `- ${clock(round.at)} ${round.plan ? "New plan" : round.diagnostic !== undefined ? `${round.reason} ${round.diagnostic}` : (round.value ?? "no number")}: ${short(round.text, 300)}`;
 
 /** A task's numbers, for the reviewer. */
 export function roundsText(task: Judged): string {

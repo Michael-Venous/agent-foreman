@@ -341,12 +341,15 @@ describe("goal actions", () => {
     await expect(act({ action: "remove", goalId }, manager)).rejects.toThrow("loose ends");
     await act({ action: "save_task", goalId, title: "submit", itemId: submit }, manager);
     expect(store.getItem(submit)).toMatchObject({
-      status: "closed",
-      answer: `Taken by “submit” (${only().tasks[1]!.id})`,
+      status: "open",
+      fixId: only().tasks[1]!.id,
     });
     await act({ action: "answer", itemId: rename, taskId: build!.id }, manager);
-    expect(store.getItem(rename)!.answer).toBe(`Taken by “build” (${build!.id})`);
+    expect(store.getItem(rename)).toMatchObject({ status: "open", fixId: build!.id });
     store.updateTask(build!.id, { status: "done" });
+    await Effect.runPromise(goals.engine.tick);
+    expect(store.getItem(rename)!.status).toBe("closed");
+    expect(store.getItem(submit)!.status).toBe("open");
     await expect(
       act({ action: "answer", itemId: post, taskId: build!.id }, manager),
     ).rejects.toThrow("finished");

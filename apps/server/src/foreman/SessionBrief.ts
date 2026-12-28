@@ -171,7 +171,21 @@ type Job = {
   hold_source?: string | null;
   clears_at?: number | null;
 };
+type NotebookState = {
+  state: "active" | "signed-in" | "closed" | "blocked" | "unconfirmed";
+  at: number;
+  gpu?: string | null;
+  rate?: number | null;
+};
+type JobCoverage = {
+  minutes: number;
+  percent: number;
+  gap: number;
+  estimates: number;
+  count: number;
+};
 type Device = {
+  notebook?: NotebookState | null;
   personal_since?: number;
   given?: { task: string; session?: string } | null;
   temperature?: string;
@@ -184,6 +198,7 @@ type Device = {
 };
 export type PublicJob = ReturnType<typeof publicJob>;
 export type LocalDeviceStatus = {
+  notebook?: NotebookState | null;
   id: string;
   personal: number | null;
   /** The goal task it belongs to, with its session. */
@@ -227,6 +242,7 @@ async function readDevices(...options: string[]): Promise<LocalDeviceStatus[]> {
   const data = JSON.parse(stdout) as Record<string, Device>;
   return Object.entries(data).map(([id, d]) => ({
     id,
+    ...(id === "colab" ? { notebook: d.notebook ?? null } : {}),
     personal: d.personal_since ? d.personal_since * 1000 : null,
     given: d.given
       ? `“${excerpt(d.given.task, 80)}”${d.given.session ? ` (${excerpt(d.given.session, 80)})` : ""}`
@@ -387,7 +403,14 @@ export function mergeUsage(
   return devices.map((d) => {
     const reading = readings.find((r) => r.id === d.id);
     return reading
-      ? { ...reading, personal: d.personal, given: d.given, holder: d.holder, waiting: d.waiting }
+      ? {
+          ...reading,
+          personal: d.personal,
+          given: d.given,
+          holder: d.holder,
+          waiting: d.waiting,
+          ...(d.id === "colab" ? { notebook: d.notebook ?? null } : {}),
+        }
       : d;
   });
 }
@@ -403,12 +426,23 @@ function mergeStatus(devices: LocalDeviceStatus[] | null, remote: RenderRemoteSt
     remote,
   };
 }
+// Job receipts are heavier than live locks. Refresh only for the UI, never during dispatch.
+const coverage = liveReading(
+  async () => {
+    const { stdout } = await execute(join(homedir(), ".local/bin/gpu"), ["usage", "6h", "--json"], {
+      timeout: 5000,
+    });
+    return JSON.parse(stdout) as Record<string, JobCoverage>;
+  },
+  { ttl: 120_000, maxAge: 300_000, now: () => wallTime() },
+);
 /** For screens: answers at once with the last reading and refreshes it in the background. */
 export async function resourceStatus() {
   const remote = render.peek();
   const readings = usage.peek();
   const devices = await locks.soon(200);
   return {
+    coverage: coverage.peek().value ?? null,
     ...mergeStatus(
       devices.value ? mergeUsage(devices.value, readings.value) : null,
       remote.value ?? null,
@@ -442,7 +476,12 @@ export function describeDevices(devices: readonly LocalDeviceStatus[]) {
               : "free";
     const first = d.waiting.slice(0, 3).map((job) => job.session || "someone");
     const more = d.waiting.length > 3 ? ` and ${d.waiting.length - 3} more` : "";
-    const scope = d.id === "colab" ? " (reservation only, check runtime in Colab)" : "";
+    const scope =
+      d.id === "colab"
+        ? d.notebook
+          ? ` (last controller report: ${d.notebook.state}${d.notebook.gpu ? " " + d.notebook.gpu : ""})`
+          : " (reservation only, check runtime in Colab)"
+        : "";
     return `${d.id}${scope}: ${d.given ? `belongs to ${d.given}; ` : ""}${state}${
       d.waiting.length > 0 ? `; queue: ${first.join(", ")}${more}` : ""
     }${d.total > 0 ? `; ${Math.round(d.used / 1024)}/${Math.round(d.total / 1024)} GB` : ""}`;

@@ -4,6 +4,7 @@ import type { ChatAttachment } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { batchInstructions, requestBatch, expireBatches } from "./GoalBatch.ts";
 import { goalRules } from "./GoalLive.ts";
 import {
   IDLE_MS,
@@ -185,6 +186,66 @@ export const FINISHED = new Set<GoalTask["status"]>(["done", "cancelled"]);
 export const managerOf = (store: GoalStore, goal: Pick<Goal, "managerId">) =>
   goal.managerId ?? store.getMeta("manager");
 
+/** Surface scheduling contradictions without starting a job or granting upload permission. */
+export function dispatchNotices(
+  views: readonly GoalView[],
+  hardware: HardwareState,
+  now: number,
+): Notice[] {
+  const result: Notice[] = [];
+  const cloud = hardware.devices.get("colab");
+  const cloudFree =
+    cloud &&
+    !cloud.held &&
+    !cloud.user &&
+    !cloud.job &&
+    !cloud.queue.length &&
+    !views.some((g) => g.tasks.some((t) => t.has.includes("colab")));
+  const candidates: string[] = [];
+  for (const g of views) {
+    if (g.status !== "active") continue;
+    const loose = looseEnds(g).filter((i) => now - i.createdAt >= 30 * 60_000);
+    if (loose.length >= 3)
+      result.push({
+        key: `triage:${g.id}:${loose.at(-1)!.id}`,
+        text: `${g.title} (${g.id}) has ${loose.length} unassigned follow-ups over 30 minutes old. Reconcile them with existing task IDs via answer, keeping evidence and release gates. See board with goalId.`,
+      });
+    for (const t of g.tasks) {
+      if (t.pause || t.held || t.kind !== "work") continue;
+      if (t.status === "stuck" && t.threadId) {
+        const used = [...hardware.devices]
+          .filter(([, d]) => d.user === t.threadId)
+          .map(([id]) => id);
+        if (used.length)
+          result.push({
+            key: `outside:${t.id}:${t.round}`,
+            text: `${t.title} (${t.id}) is marked stuck but its session has a job on ${used.join(", ")}. Check receipts, schedule and session before any retry. Do not duplicate work or take its device.`,
+          });
+      }
+      if (
+        cloudFree &&
+        (t.status === "waiting" || t.status === "working") &&
+        !t.progress.batch?.portable &&
+        !t.devices?.includes("colab") &&
+        !t.dropped?.includes("colab") &&
+        /\b(?:prefer|prioriti[sz]e|request|use) (?:the )?(?:paid )?(?:Google )?(?:Colab|L4)\b/i.test(
+          t.brief,
+        ) &&
+        !/\b(?:do not|never|don't) (?:use|request|upload to) (?:Google )?(?:Colab|L4)\b/i.test(
+          t.brief,
+        )
+      )
+        candidates.push(t.id);
+    }
+  }
+  if (candidates.length)
+    result.push({
+      key: `portable:${candidates.sort().join(":")}`,
+      text: `Colab is free. ${candidates.join(", ")} mention portable work with no notebook route. Check for a ready bundle, actual runner and permission. Split ready work where useful or record the blocker. No allocation or upload is implied.`,
+    });
+  return result;
+}
+
 export function wakeManager(
   store: GoalStore,
   goal: Goal,
@@ -307,12 +368,13 @@ const judged = (task: GoalTask, judge: GoalJudge) => {
   const checkpoint = judge.hours
     ? " The manager handles this work estimate. For more time on unchanged work ask the manager without parts. Keep owner deadlines and spending limits."
     : "";
-  return `Judged on: ${goalRules.judgeLine(judge)}.${checkpoint}${stands ? ` So far: ${stands}.` : ""} Report each measured round with goal_report "round" and its proof, and the final number with "done".`;
+  return `Judged on: ${goalRules.judgeLine(judge)}.${checkpoint}${stands ? ` So far: ${stands}.` : ""} Score only comparable rounds in the same units and workload. Mark rejected trials, failed quality gates and isolated timings diagnostic:true. Use files without a number for unrelated milestones. Report the final matching measure with "done".`;
 };
 
 const changedPart = (store: GoalStore, task: GoalTask) =>
   [
     ...(task.brief ? [`Your part: ${task.brief}`] : []),
+    ...(task.progress.batch ? [batchInstructions(task)] : []),
     ...goalRules.wordsLines(task),
     ...(goalRules.leftTo(store, task.id).length > 0
       ? [
@@ -412,6 +474,8 @@ export function taskPrompt(
 export interface GoalReport {
   readonly state:
     | (
+        | "ready"
+        | "unavailable"
         | "done"
         | "round"
         | "plan"
@@ -424,6 +488,8 @@ export interface GoalReport {
         | "waiting"
       )
     | ("failing" | "pass" | "fail");
+  readonly devices?: readonly GoalDevice[] | undefined;
+  readonly diagnostic?: boolean | undefined;
   readonly value?: number | undefined;
   readonly measure?: string | undefined;
   readonly lower?: boolean | undefined;
@@ -833,6 +899,15 @@ function record(
     throw new Error(
       `Give the final value or files that show it. Judged on: ${goalRules.judgeLine(judge)}`,
     );
+  if (
+    report.state === "done" &&
+    report.value !== undefined &&
+    (report.diagnostic ||
+      (judge && report.measure && report.measure.trim() !== judge.measure.trim()))
+  )
+    throw new Error(
+      "Keep diagnostics in round evidence. Supply a comparable final number or just files.",
+    );
   const final = ["done", "pass", "fail"].includes(report.state);
   if (final) {
     checkEvidence(goal, report.state, report.evidence);
@@ -856,6 +931,27 @@ function record(
   }
 
   switch (report.state) {
+    case "ready":
+    case "unavailable": {
+      if (
+        goal.status !== "active" ||
+        atRest(store, task) ||
+        report.parts?.length ||
+        goalRules.openHolds(store, goal.id).length ||
+        openQuestions(store, task).length ||
+        (holdingLook(store, task)?.holdUntil ?? 0) > now ||
+        goalRules.editedFiles(store, goal.id).length
+      )
+        throw new Error("Resolve holds or questions first. No batch was requested.");
+      const result = requestBatch(store, task, now, report);
+      if (report.state === "unavailable")
+        wakeManager(
+          store,
+          goal,
+          `Colab unavailable for ${task.id}: ${report.text.slice(0, 240)}. ${result}`,
+        );
+      return result;
+    }
     case "waiting": {
       const announced = report.text.slice(0, 200);
       const lacks = waitsForDevice(task);
@@ -894,8 +990,15 @@ function record(
     }
     case "round": {
       if (FINISHED.has(task.status)) throw new Error("This task is finished.");
-      const value = report.value ?? null;
       const measure = report.measure?.trim();
+      const reason = report.diagnostic
+        ? "diagnostic"
+        : judge && measure && judge.measure.trim() !== measure
+          ? "different measure"
+          : judge?.lower !== undefined && report.lower !== undefined && report.lower !== judge.lower
+            ? "different direction"
+            : null;
+      const value = reason ? null : (report.value ?? null);
       if (value !== null && !judge && !measure)
         throw new Error(
           "Add measure: what the number says, and lower: true when lower is better. The manager named none for this task.",
@@ -910,14 +1013,26 @@ function record(
           : null;
       if (known !== judge) store.updateTask(task.id, { judge: known });
       const before = goalRules.bestOf({ judge: known, progress });
-      const rounds = [...progress.rounds, { at: now, value, text: report.text, files }];
+      const rounds = [
+        ...progress.rounds,
+        {
+          at: now,
+          value,
+          text: report.text,
+          files,
+          ...(report.build ? { build: report.build } : {}),
+          ...(reason && report.value !== undefined ? { diagnostic: report.value, reason } : {}),
+        },
+      ];
       const best = goalRules.bestOf({ judge: known, progress: { ...progress, rounds } });
       // A better number is the answer to a reviewer who saw no gain.
       const better = value !== null && before !== null && best!.number > before.number;
       store.setProgress(task.id, { rounds, due: progress.due && !better });
       return [
         value === null
-          ? "Recorded, without a number."
+          ? reason
+            ? `Recorded as ${reason}. The score is unchanged.`
+            : "Recorded, without a number."
           : best!.since === 0
             ? "Recorded. The best so far."
             : `Recorded. Round ${best!.number} is still the best, with ${best!.value}.`,
@@ -1618,8 +1733,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const planned = work
         .filter((t) => t.devices !== null)
         .toSorted((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
-      const { devices = null, allDevices = false } =
-        planned.find((t) => t.devices!.length > 0) ?? planned[0] ?? {};
+      // A manager may have narrowed the check to file inspection. Keep that choice
+      // only for a repeat after a device-free repair, never for a new hardware run.
+      const prior = live.findLast((t) => t.kind === "check");
+      const fileRecheck =
+        view.checkFailures > 0 &&
+        prior?.devices?.length === 0 &&
+        !prior.dropped?.length &&
+        work.every(
+          (t) =>
+            (t.devices?.length === 0 && !t.dropped?.length) ||
+            (t.startedAt !== null && prior.startedAt !== null && t.startedAt < prior.startedAt),
+        );
+      const { devices = null, allDevices = false } = fileRecheck
+        ? { devices: [], allDevices: false }
+        : (planned.find((t) => t.devices!.length > 0) ?? planned[0] ?? {});
       store.createTask(view.id, {
         title: "Independent check",
         kind: "check",
@@ -2265,7 +2393,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
    */
   const schedule = Effect.gen(function* () {
     const hardware = yield* runtime.hardware();
-    const views = store.listGoals({ finished: 0 });
+    const candidates = store.listGoals({ finished: 0 });
+    const expired = expireBatches(
+      store,
+      candidates.filter((g) => g.status === "active").flatMap((g) => g.tasks),
+      hardware,
+      runtime.now(),
+    );
+    for (const t of expired) {
+      // A pending request never received a hardware message. Send its owner one fresh state.
+      if (!t.told.length) noteChange(store.getTask(t.id)!, "part");
+    }
+    const views = expired.length ? store.listGoals({ finished: 0 }) : candidates;
     const active = views.filter((v) => v.status === "active");
     const running = active
       .flatMap((v) => v.tasks)
@@ -2503,6 +2642,15 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           setWait(task, `Waiting for a job still running on the ${deviceList(task.has, "and")}`);
         continue;
       }
+      const batch = task.progress.batch;
+      if (access.length && batch?.request && !batch.request.grantedAt) {
+        store.setProgress(task.id, {
+          batch: {
+            ...batch,
+            request: { ...batch.request, grantedAt: runtime.now(), grantedDevice: task.has[0]! },
+          },
+        });
+      }
       const sent =
         (yield* keeper.correct(task, "hardware", line)) ||
         (yield* runtime
@@ -2538,6 +2686,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         ...queues.notices,
         ...found.notices,
         ...looseNotices(views),
+        ...dispatchNotices(active, hardware, runtime.now()),
       ],
       clear: [...stopped.clear, ...queues.clear, ...found.clear],
     });
@@ -2717,7 +2866,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     // An answer about an earlier round of the task says nothing about this one.
     const back = review?.about === about ? review : undefined;
     if (review && !back) return;
-    if (!back && goalRules.nextStep(task) === null) return;
+    if (!back && goalRules.nextStep(task, runtime.now()) === null) return;
     const session = yield* runtime.session(task.threadId);
     if (!reachable(session) || talking(session)) return;
     if (back?.result) {
@@ -2750,13 +2899,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         );
       return store.setProgress(taskId, {
         read: goalRules.bestOf(task)?.rounds ?? 0,
+        reviewAt: runtime.now(),
         half: task.progress.half || goalRules.halfway(task),
         verdict: outdated || !verdict ? null : `${verdict}: ${said}`,
         due: wants === "change",
         ...(wants === "change" || wants === "ask owner" ? { unanswered: at } : {}),
       });
     }
-    switch (goalRules.nextStep(task)) {
+    switch (goalRules.nextStep(task, runtime.now())) {
       case "over":
         wakeManager(
           store,

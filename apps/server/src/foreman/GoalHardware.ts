@@ -208,6 +208,7 @@ export function waitText(plan: Plan, task: GoalTask, nameOf: (task: GoalTask) =>
 /** What a session is told about its hardware. Null when nobody planned any. */
 export function hardwareLine(task: GoalTask): string | null {
   if (task.devices === null) return null;
+  const window = task.progress.batch;
   const heavyHosts = loadsHosts(task, task.has.length > 0 ? task.has : task.devices);
   const hostMemory =
     heavyHosts.length === 1 && heavyHosts[0] === "render"
@@ -220,15 +221,20 @@ export function hardwareLine(task: GoalTask): string | null {
       ? ` It may take much of ${hostMemory}; no other heavy goal task runs there meanwhile.`
       : "";
   if (task.devices.length === 0)
-    return `Hardware: this task has no device, so run no \`gpu\` jobs, tests included. If it turns out to need one, ask the manager with goal_report.${heavy}`;
+    return window
+      ? "Hardware: no device held. For prepared work within your grant use goal_report ready with devices, minutes and text. Otherwise ask the manager."
+      : `Hardware: this task has no device, so run no \`gpu\` jobs, tests included. If it turns out to need one, ask the manager with goal_report.${heavy}`;
   if (!satisfied(task))
     return `Hardware: waiting for the ${wants(task)}. You get a message when it is yours. Until then run no \`gpu\` jobs: do other work, then end your turn.${heavy}`;
   if (task.shared)
     return `Hardware: the manager lets you share the ${wants(task)} with the task it belongs to. Run only jobs of a few minutes there, through \`gpu\`; the other session's jobs go first.${heavy}`;
+  const limit = window?.request
+    ? ` Approved batch: ${window.request.label}. Use --eta up to ${window.request.minutes}m and release promptly.`
+    : "";
   if (task.has.includes("colab"))
-    return `Hardware: assigned ${deviceList(task.has, "and")}. Request an L4 first on the paid account. Verify actual CUDA hardware and units. Keep one notebook controller under gpu run colab through cleanup. Batch compatible jobs with measured headroom and throughput gains. Never overlap profiling. Follow ~/Assistant/guides/COLAB.md. Release on refusal and request a fallback. No top-ups.`;
+    return `Hardware: assigned ${deviceList(task.has, "and")}. Request an L4 first on the paid account. Verify actual CUDA hardware and units. Keep one notebook controller under gpu run colab through cleanup. From the holding session record gpu notebook active --gpu L4 --rate RATE (use actual values), then gpu notebook closed after verification and teardown, or blocked on sign-in failure. Batch compatible jobs with measured headroom and throughput gains. Never overlap profiling. Follow ~/Assistant/guides/COLAB.md. Release on refusal and request a fallback. No top-ups.${limit}`;
   const mine = deviceList(task.has, "and");
-  return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone until this task is done. Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
+  return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone${limit ? "." + limit : " until this task is done."} Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
     task.has.length > 1 ? "one" : "it"
   } earlier, run \`gpu drop ${task.has[0]}\` so the next task can start.${heavy}`;
 }

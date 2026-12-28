@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { grantFor } from "./GoalBatch.ts";
 import { join } from "node:path";
 import {
   ChatAttachment,
@@ -431,6 +432,26 @@ export const goalActionFields = {
     description:
       "Any one will do, best first. [] for no device jobs. Colab prefers L4. Include colab only for portable non-profiling batches with permission to use existing units.",
   }),
+  batchGrant: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        devices: Schema.Array(Schema.Literals(goalDevices)),
+        minutes: Schema.Finite,
+        validMinutes: Schema.Finite,
+        scope: Schema.String,
+        portable: Schema.optional(
+          Schema.Struct({ runner: Schema.String, inputs: Schema.String, output: Schema.String }),
+        ),
+      }),
+    ),
+  ).annotate({
+    description:
+      "Manager-approved repeat batches. Give allowed devices, minutes per batch, validMinutes and scope. Include portable runner, permitted inputs and output for colab. Null revokes future requests. Start with devices [] for off-device preparation.",
+  }),
+  resetScore: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "With judge on save_task: start a fresh comparison series. Keep all prior evidence.",
+  }),
   allDevices: Schema.optional(Schema.Boolean).annotate({
     description: "It needs all of `devices` at once, so it starts when all are free.",
   }),
@@ -556,6 +577,8 @@ const RUNNING_FIELDS = new Set([
   "shared",
   "heavy",
   "judge",
+  "batchGrant",
+  "resetScore",
 ]);
 
 /** Another task's devices that a running task would have to wait for while it keeps its own. */
@@ -827,6 +850,17 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         allDevices: input.allDevices ?? task?.allDevices ?? false,
         shared: input.shared ?? task?.shared ?? false,
       };
+      if (input.resetScore && !input.judge)
+        return yield* refuse("A new score series needs a judge.");
+      if (input.batchGrant && task?.progress.batch?.request && task.devices?.length)
+        return yield* refuse("Drop the current batch before replacing its grant.");
+      if (input.batchGrant && (plan.shared || plan.allDevices || task?.kind === "check"))
+        return yield* refuse("Repeat batches are for exclusive single-device work only.");
+      const grant = input.batchGrant
+        ? yield* attempt(() =>
+            grantFor(input.batchGrant!, DateTime.toEpochMillis(DateTime.nowUnsafe())),
+          )
+        : null;
       if ((plan.allDevices || plan.shared) && !plan.devices?.length)
         return yield* refuse("Name the devices too.");
       if (plan.shared && plan.devices?.includes("colab"))
@@ -907,9 +941,34 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
               : undefined,
       } as Parameters<GoalStore["updateTask"]>[1]);
       taskId = saved.id;
+      const updated = store.getTask(taskId)!;
+      const reset =
+        input.resetScore ||
+        (task?.judge &&
+          input.judge &&
+          (task.judge.measure !== input.judge.measure || task.judge.lower !== input.judge.lower));
+      if (
+        input.batchGrant !== undefined ||
+        reset ||
+        (task?.progress.batch &&
+          (input.devices || input.sessionId || input.shared || input.allDevices))
+      ) {
+        store.setProgress(taskId, {
+          ...(reset
+            ? { scoreFrom: updated.progress.rounds.length, read: 0, final: null, reviewAt: 0 }
+            : {}),
+          ...(input.batchGrant !== undefined || input.sessionId || input.shared || input.allDevices
+            ? { batch: grant }
+            : input.devices && updated.progress.batch
+              ? { batch: { ...updated.progress.batch, request: null } }
+              : {}),
+        });
+      }
       if (
         task &&
-        ((input.brief !== undefined && input.brief !== task.brief) ||
+        (input.batchGrant !== undefined ||
+          input.resetScore ||
+          (input.brief !== undefined && input.brief !== task.brief) ||
           (input.judge && JSON.stringify(input.judge) !== JSON.stringify(task.judge)))
       )
         engine.announcePart(store.getTask(saved.id)!);
@@ -920,8 +979,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       if (input.devices && waitsBehind(store, store.getTask(saved.id)!).length > 0)
         expectPause(store, saved.id);
       if (asked?.kind === "question") store.setFix(asked.id, saved.id);
-      else if (asked)
-        store.closeItem(asked.id, `Taken by “${store.getTask(saved.id)!.title}” (${saved.id})`);
+      else if (asked) {
+        store.setFix(asked.id, saved.id);
+        if (STARTED.has(saved.status)) engine.announcePart(store.getTask(saved.id)!);
+      }
       if (target.status === "review") store.updateGoal(target.id, { status: "active" });
       break;
     }
@@ -1113,12 +1174,12 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           return yield* refuse(
             "Give the taskId that has it now, or the reason to drop it in text.",
           );
-        store.closeItem(
-          item.id,
-          task
-            ? `Taken by “${task.title}” (${task.id})${reason ? `: ${reason}` : ""}`
-            : `Dropped: ${reason}`,
-        );
+        if (task) {
+          if (task.kind !== "work" || task.status === "gate")
+            return yield* refuse("Choose an unfinished work task.");
+          store.setFix(item.id, task.id);
+          if (STARTED.has(task.status)) engine.announcePart(task);
+        } else store.closeItem(item.id, `Dropped: ${reason}`);
         break;
       }
       const reply = input.text?.trim() ?? "";
@@ -1301,6 +1362,11 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
         ];
   const facts = [
     ...hardware,
+    ...(task.progress.batch
+      ? [
+          `batch grant ${task.progress.batch.devices.join("/")} up to ${task.progress.batch.minutes}m until ${DateTime.formatIso(DateTime.makeUnsafe(task.progress.batch.until))}${task.progress.batch.unavailable ? " · Colab unavailable" : ""}`,
+        ]
+      : []),
     ...(task.ownerGate ? ["owner gate"] : []),
     ...(goalRules.standing(task) ? [goalRules.standing(task)!] : []),
     ...(task.progress.due ? ["reviewer says change"] : []),

@@ -92,3 +92,35 @@ describe("judging", () => {
     expect(nextStep({ ...again, progress: renewed(again.progress) })).toBeNull();
   });
 });
+
+it("avoids repeat reviews of an unchanged plateau while keeping the initial review and regressions", () => {
+  const base = task([8, 8, 8, 8, 8]);
+  const assessed = { ...base, progress: { ...base.progress, read: 3, reviewAt: 2 } };
+  expect(nextStep(base)).toBe("read");
+  expect(nextStep(assessed)).toBeNull();
+  const later = (at: number, value: number, build?: string) => ({
+    ...assessed,
+    progress: {
+      ...assessed.progress,
+      rounds: [
+        ...assessed.progress.rounds,
+        { at, value, text: "sample", files: [], ...(build ? { build } : {}) },
+      ],
+    },
+  });
+  expect(nextStep(later(100, 7))).toBe("read");
+  expect(nextStep(later(100, 8, "another"))).toBe("read");
+  expect(nextStep(later(16 * 60000, 8))).toBe("read");
+});
+
+it("does not use an image resolution or release number as a metric threshold", () => {
+  for (const target of [
+    "Render in 4K",
+    "4K accepted",
+    "1.2.1 compatibility",
+    "native 2048 fields",
+  ]) {
+    const trial = task([], { measure: "time", lower: true, target });
+    expect(standing({ ...trial, progress: { ...trial.progress, final: 3 } })).toBe("3");
+  }
+});

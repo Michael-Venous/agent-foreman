@@ -54,10 +54,16 @@ type Job = {
   clearsAt?: number | null;
 };
 export type Device = {
+  notebook?: {
+    state: "active" | "signed-in" | "closed" | "blocked" | "unconfirmed";
+    at: number;
+    gpu?: string | null;
+    rate?: number | null;
+  } | null;
   personal?: number | null;
   stopDelivery?: string | null;
   /** The goal task it belongs to. Every other session's jobs are refused. */
-  given?: { task: string; session: string | null } | null;
+  given?: string | null;
   temperature?: number | null;
   id: string;
   holder: Job | null;
@@ -67,7 +73,15 @@ export type Device = {
   utilization?: number | null;
   busy?: boolean;
 };
+export type Coverage = {
+  minutes: number;
+  percent: number;
+  gap: number;
+  estimates: number;
+  count: number;
+};
 type Resources = {
+  coverage?: Record<string, Coverage> | null;
   devices: Device[] | null;
   remote: Device | null;
   at?: number | null;
@@ -196,9 +210,12 @@ function Hardware({
                     : "Reserved"
                   : d.busy
                     ? "In use"
-                    : "Free"}
+                    : d.given
+                      ? "Assigned · no job"
+                      : "Free"}
             </span>
           </div>
+          {d.given && <div className="text-xs text-muted-foreground">Belongs to {d.given}</div>}
           {[...(d.holder ? [d.holder] : []), ...d.waiting].map((j, i) => (
             <button
               type="button"

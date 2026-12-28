@@ -8,7 +8,7 @@ import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { gpuName } from "./deviceNames";
 import { pollJson, requestJson } from "./nodeGraphApi";
 import { isSystemsPopoutWindow, openSystemsPopout } from "./nodesPopoutBridge";
-import { useResources, type Device } from "./SessionOverview";
+import { useResources, type Coverage, type Device } from "./SessionOverview";
 
 type Reading = {
   utilization?: number | null;
@@ -37,7 +37,29 @@ const machines = [
   { key: "colab", name: "Google Colab", ids: ["colab"] },
 ];
 const gb = (mib: number) => (mib / 1024).toFixed(1);
+function NotebookReading({ status }: { status: Device["notebook"] }) {
+  if (!status) return <span>L4 preferred · No recent runtime report</span>;
+  const label =
+    status.state === "active"
+      ? [status.gpu, status.rate != null ? status.rate + " units/h" : ""]
+          .filter(Boolean)
+          .join(" · ")
+      : {
+          "signed-in": "Signed in",
+          closed: "Runtime closed",
+          blocked: "Sign-in or allocation blocked",
+          unconfirmed: "Check runtime shutdown",
+        }[status.state];
+  return (
+    <span>
+      Last report · {label} ·{" "}
+      {new Date(status.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+    </span>
+  );
+}
+
 function DeviceRow({
+  coverage,
   device,
   metric,
   checking,
@@ -45,6 +67,7 @@ function DeviceRow({
   refresh,
 }: {
   device: Device;
+  coverage?: Coverage | undefined;
   metric?: Reading | undefined;
   checking: boolean;
   manage: boolean;
@@ -84,7 +107,9 @@ function DeviceRow({
         : "Reserved"
       : busy
         ? "In use"
-        : "Unreserved";
+        : device.given
+          ? "Assigned · no job"
+          : "Unreserved";
   const request = async (action: "reserve" | "release" | "stop") => {
     if (action === "stop" && !linked && !recipient) {
       setChoose(true);
@@ -126,16 +151,23 @@ function DeviceRow({
                 ? isAutoHold
                   ? "text-amber-400"
                   : "text-violet-400"
-                : "text-muted-foreground"
+                : device.given
+                  ? "text-sky-500"
+                  : "text-muted-foreground"
           }
         >
           {state}
         </span>
       </div>
+      {coverage && (
+        <div className="text-2xs text-muted-foreground tabular-nums">
+          6h · {coverage.percent}% reserved · {coverage.count} jobs · longest gap {coverage.gap}m
+          {coverage.estimates ? " · estimated" : ""}
+        </div>
+      )}
       {device.id === "colab" ? (
         <div className="text-[11px] text-muted-foreground">
-          L4 preferred. One notebook can run compatible jobs together. Verify the allocation in
-          Colab.
+          <NotebookReading status={device.notebook} />
         </div>
       ) : metric && metric.utilization != null ? (
         <div>
@@ -193,10 +225,7 @@ function DeviceRow({
         </div>
       )}
       {device.given && (
-        <div className="break-words text-xs text-muted-foreground">
-          Belongs to {device.given.session ? device.given.session + " · " : ""}
-          {device.given.task}
-        </div>
+        <div className="break-words text-xs text-muted-foreground">Belongs to {device.given}</div>
       )}
       {device.waiting.length > 0 && (
         <details className="text-muted-foreground">
@@ -360,7 +389,7 @@ function SystemsContent({
                   </h3>
                   <div className="mt-1 text-[11px] tabular-nums text-muted-foreground">
                     {cloud
-                      ? "Reservations only. No automatic connection or charge."
+                      ? "Reservations measure controller time. Billing starts in Colab."
                       : failure
                         ? "Last reading unavailable"
                         : host === undefined
@@ -389,6 +418,7 @@ function SystemsContent({
                     <DeviceRow
                       key={id + ":" + device.holder?.lease}
                       device={device}
+                      coverage={resources?.coverage?.[id]}
                       metric={metric}
                       checking={host === undefined && !failure}
                       manage={!!snapshot?.canManage}

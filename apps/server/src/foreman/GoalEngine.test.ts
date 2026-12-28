@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   applyReport as report,
   expectPause,
+  dispatchNotices,
   type GoalReport,
   approveGoal,
   makeGoalEngine,
@@ -1706,6 +1707,43 @@ describe("hardware", () => {
     expect(told("b")).toEqual([expect.stringContaining("has no device")]);
   });
 
+  it.each([false, true])(
+    "respects a file-only recheck unless the repair used hardware (GPU repair %s)",
+    async (usedGpu) => {
+      const film = goal("Film", true);
+      const render = task(film, "render", {
+        threadId: "a",
+        devices: ["3090", "4060"],
+        allDevices: true,
+      });
+      task(film, "archive", { threadId: "b", devices: [], after: [render.id] });
+      await tick();
+      done("a");
+      await tick();
+      done("b");
+      devices.get("3090")!.held = true;
+      await tick();
+      const first = store.listTasks(film.id).find((t) => t.kind === "check")!;
+      await act(
+        { action: "save_task", goalId: film.id, taskId: first.id, devices: [], allDevices: false },
+        "manager",
+      );
+      await tick();
+      const reviewer = store.getTask(first.id)!.threadId!;
+      applyReport(store, reviewer, { state: "fail", text: "flicker" }, now);
+      end(reviewer);
+      await tick();
+      if (usedGpu) store.updateTask(store.taskForThread("b")!.id, { devices: ["4060"] });
+      done("b", "repaired archive");
+      await tick();
+      const repeat = store.listTasks(film.id).findLast((t) => t.kind === "check")!;
+      expect(repeat.id).not.toBe(first.id);
+      expect(repeat.devices).toEqual(usedGpu ? ["4060"] : []);
+      expect(repeat.status).toBe("working");
+      expect(repeat.has).toEqual(usedGpu ? ["4060"] : []);
+    },
+  );
+
   it("checks on the hardware of the work, before any other waiting task", async () => {
     const next = task(goal("Next"), "render", { threadId: "b", devices: ["3090"], held: "later" });
     const film = goal("Film", true);
@@ -3264,5 +3302,122 @@ describe("jobs that hang", () => {
       "3080",
     );
     expect(took).toBeLessThanOrEqual(20);
+  });
+});
+
+describe("dispatch contradictions", () => {
+  it("identifies portable work and stale task status without taking a lock", () => {
+    const g = goal();
+    const t = task(g, "preview", {
+      threadId: "a",
+      devices: ["4060"],
+      brief: "Prefer the paid Colab L4 for portable batches.",
+    });
+    const u = task(g, "maintenance", { threadId: "b", devices: [], brief: "Do not use Colab." });
+    store.updateTask(u.id, { status: "stuck" });
+    devices.get("mac")!.user = "b";
+    const list = () => dispatchNotices([store.view(g)], { devices, computers }, now);
+    expect(list().map((n) => n.key)).toEqual([`outside:${u.id}:0`, `portable:${t.id}`]);
+    expect(store.getTask(t.id)!.has).toEqual([]);
+    devices.get("colab")!.held = true;
+    expect(list()).toHaveLength(1);
+    store.updateTask(u.id, { held: "manual" });
+    expect(list()).toEqual([]);
+  });
+});
+
+describe("approved follow-up batches", () => {
+  const policy = {
+    devices: ["4060", "colab"],
+    minutes: 5,
+    validMinutes: 60,
+    scope: "RainFlow optics",
+    portable: { runner: "optics.ipynb", inputs: "stripped mesh", output: "proof/" },
+  };
+  async function configure() {
+    const g = goal();
+    const t = task(g, "preview", { threadId: "a", devices: [] });
+    await act({ action: "save_task", taskId: t.id, batchGrant: policy }, "manager");
+    await tick();
+    return t.id;
+  }
+  const ready = (minutes = 3) =>
+    applyReport(store, "a", { state: "ready", text: "optics", minutes }, now);
+  it("offers a prepared portable batch one L4, then only approved local fallback after release", async () => {
+    const id = await configure();
+    expect(told("a").join(" ")).toContain("optics.ipynb");
+    expect(ready()).toContain("Queued");
+    await tick();
+    expect(store.getTask(id)!.has).toEqual(["colab"]);
+    expect(() => ready()).toThrow();
+    const failed = () =>
+      applyReport(store, "a", { state: "unavailable", text: "Signed out before allocation" }, now);
+    expect(failed).toThrow();
+    store.updateTask(id, { devices: [], has: [], told: [], dropped: ["4060", "colab"] });
+    expect(failed()).toContain("4060");
+    await tick();
+    expect(store.getTask(id)!.has).toEqual(["4060"]);
+    expect(store.getTask(id)!.progress.batch?.unavailable).toContain("Signed out");
+  });
+  it("respects holds, earlier grants, limits and expiration", async () => {
+    const id = await configure();
+    expect(() => ready(6)).toThrow();
+    expect(() =>
+      applyReport(
+        store,
+        "a",
+        { state: "ready", text: "unexpected", minutes: 1, devices: ["3090"] },
+        now,
+      ),
+    ).toThrow();
+    devices.get("colab")!.held = true;
+    ready();
+    await tick();
+    expect(store.getTask(id)!.has).toEqual(["4060"]);
+    devices.get("4060")!.user = "a";
+    await minutes(6);
+    expect(store.getTask(id)!.has).toEqual(["4060"]);
+    devices.get("4060")!.user = null;
+    await tick();
+    expect(store.getTask(id)!.has).toEqual([]);
+    expect(store.getTask(id)!.devices).toEqual([]);
+    now += 61 * MINUTE;
+    expect(() => ready()).toThrow();
+  });
+  it("does not infer upload authority, accept holds or reuse revoked grants", async () => {
+    const id = await configure();
+    await expect(
+      act(
+        { action: "save_task", taskId: id, batchGrant: { ...policy, portable: undefined } },
+        "manager",
+      ),
+    ).rejects.toThrow(/portable/);
+    await act({ action: "pause", taskId: id });
+    expect(() => ready()).toThrow();
+    await act({ action: "resume", taskId: id });
+    await tick();
+    await act({ action: "save_task", taskId: id, batchGrant: null }, "manager");
+    expect(() => ready()).toThrow();
+  });
+  it("keeps a rejected or unrelated measurement in evidence and out of the ranking", async () => {
+    const g = goal();
+    const t = task(g, "check load", { threadId: "a", judge: { measure: "time", lower: true } });
+    await tick();
+    applyReport(store, "a", { state: "round", text: "control", value: 1.714 });
+    applyReport(store, "a", { state: "round", text: "water", measure: "volume", value: 1e-16 });
+    applyReport(store, "a", {
+      state: "round",
+      text: "lost coverage",
+      diagnostic: true,
+      value: 0.1,
+    });
+    expect(store.getTask(t.id)!.progress.rounds.map((r) => r.value)).toEqual([1.714, null, null]);
+    expect(store.getTask(t.id)!.progress.rounds[2]?.diagnostic).toBe(0.1);
+    await act(
+      { action: "save_task", taskId: t.id, judge: { measure: "coverage", lower: false } },
+      "manager",
+    );
+    expect(store.getTask(t.id)!.progress.scoreFrom).toBe(3);
+    expect(store.getTask(t.id)!.progress.rounds.length).toBe(3);
   });
 });

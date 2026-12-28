@@ -117,10 +117,16 @@ export interface GoalRound {
   readonly text: string;
   readonly files: readonly string[];
   readonly plan?: true;
+  readonly diagnostic?: number;
+  readonly reason?: string;
+  readonly build?: string;
 }
 
 /** What code keeps about a task's measured rounds. `GoalRounds.ts` reads and changes it. */
 export interface GoalProgress {
+  readonly batch?: import("./GoalBatch.ts").BatchGrant | null;
+  readonly reviewAt?: number;
+  readonly scoreFrom?: number;
   readonly rounds: readonly GoalRound[];
   /** Milliseconds in a turn or with an own job on a device. */
   readonly worked: number;
