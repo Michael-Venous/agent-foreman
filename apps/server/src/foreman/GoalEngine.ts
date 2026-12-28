@@ -3047,7 +3047,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const session = yield* runtime.session(wait.threadId);
       if (session.frozen) continue;
       // The wait can be cleared, shortened or replaced during the session lookup.
-      if (!store.listJobWaits().some((w) => w.id === wait.id && w.jobs.length === wait.jobs.length)) continue;
+      if (!store.isCurrentJobWait(wait)) continue;
       const current = store.taskForThread(wait.threadId);
       if (current && atRest(store, current)) continue;
       const sent =

@@ -147,6 +147,7 @@ export interface DraftState {
   readonly runAt: string;
   /** The stored ISO run time, sent back unchanged when the field was not edited. */
   readonly savedRunAt: string;
+  readonly retryIfIdle?: boolean;
   readonly weekdays: ReadonlySet<number>;
   readonly projectId: string;
   readonly threadId: string;
@@ -261,9 +262,10 @@ export function webhookDeliveryLabel(
 export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedule | null {
   if (scheduleDraftErrors(draft).length > 0) return null;
   if (draft.scheduleMode === "once") {
+    const retry = draft.retryIfIdle ? { retryIfIdle: true } : {};
     const saved = draft.savedRunAt ? new Date(draft.savedRunAt) : null;
     if (saved !== null && toDateTimeLocalValue(saved) === draft.runAt)
-      return { type: "once", runAt: draft.savedRunAt };
+      return { type: "once", runAt: draft.savedRunAt, ...retry };
     // A `datetime-local` value has no offset. In an hour that repeats when clocks go
     // back, keep the saved time's offset; otherwise Date reads it as local time.
     const withSavedOffset =
@@ -272,6 +274,7 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
         : new Date(Date.parse(`${draft.runAt}Z`) + saved.getTimezoneOffset() * 60_000);
     return {
       type: "once",
+      ...retry,
       runAt:
         withSavedOffset !== null && toDateTimeLocalValue(withSavedOffset) === draft.runAt
           ? withSavedOffset.toISOString()
@@ -345,6 +348,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     // A time input shows nothing for an unpadded hour such as 9:05, which agents may save.
     timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay.padStart(5, "0") : "09:00",
     runAt: schedule.type === "once" ? toDateTimeLocalValue(new Date(schedule.runAt)) : "",
+    ...(schedule.type === "once" && schedule.retryIfIdle ? { retryIfIdle: true } : {}),
     savedRunAt: schedule.type === "once" ? schedule.runAt : "",
     weekdays,
     projectId: task.projectId,

@@ -128,6 +128,7 @@ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { startCheckOf } from "../foreman/StartCheck.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -342,6 +343,33 @@ function agentStopReason(reason: string | undefined): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+// Once a spent timer disappears, only delivered messages reliably identify the chain.
+// Do not infer who asked for work from a prompt, title, key prefix or model response.
+const SELF_WAKE_WINDOW = 60 * 60_000;
+function repeatedSelfWake(
+  messages: OrchestrationV2ThreadProjection["messages"],
+  active: MessageId,
+  now: number,
+): boolean {
+  let current: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (now - DateTime.toEpochMillis(message.createdAt) > SELF_WAKE_WINDOW) break;
+    if (message.createdBy === "user") break;
+    if (
+      message.createdBy !== "agent" ||
+      message.creationSource !== "mcp" ||
+      !message.scheduledTaskId
+    )
+      continue;
+    if (current === undefined) {
+      if (message.id !== active) return false;
+      current = message.scheduledTaskId;
+    } else if (current !== message.scheduledTaskId) return true;
+  }
+  return false;
 }
 
 function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): OrchestratorMcpScheduledTask {
@@ -2697,6 +2725,7 @@ const make = Effect.gen(function* () {
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
       // rebound: that is an edit of the task as it now stands.
+      let replay = false;
       if (commandId !== undefined) {
         const replayedId = ScheduledTaskService.scheduledTaskIdForCommand(commandId);
         const { tasks } = yield* scheduledTasks
@@ -2707,7 +2736,33 @@ const make = Effect.gen(function* () {
             ),
           );
         const replayed = tasks.find((candidate) => candidate.id === replayedId);
-        if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
+        if (replayed !== undefined) {
+          yield* requireScheduledTaskWithinLimits(replayed, limits);
+          replay = true;
+        }
+      }
+      if (
+        parent &&
+        bindToCurrentThread &&
+        !replay &&
+        input.enabled !== false &&
+        input.schedule.type === "once" &&
+        !input.followUp &&
+        !(limits.runtimeMode === "full-access" && startCheckOf(input.prompt)?.command)
+      ) {
+        const run = ThreadManagementService.latestActiveRun(parent);
+        const now = yield* Clock.currentTimeMillis;
+        if (run && Date.parse(input.schedule.runAt) <= now + SELF_WAKE_WINDOW) {
+          const { messages } = yield* loadThreadRecords(parent.thread.id, ["messages"], {
+            messageRoles: ["user"],
+            recentMessageLimit: 16,
+          });
+          if (repeatedSelfWake(messages, run.userMessageId, now))
+            return yield* failure(
+              "invalid_request",
+              "No schedule saved. Repeated scheduled starts in this thread. Wait for submitted jobs with t3_background_wait, or use one full-access once schedule with retryIfIdle:true and Only when: <read-only check> on the first line (exit 75 while idle). For an owner reminder or a concrete timed action only, set followUp to reminder or action.",
+            );
+        }
       }
       const { task } = yield* scheduledTasks
         .upsert(upsertInput)

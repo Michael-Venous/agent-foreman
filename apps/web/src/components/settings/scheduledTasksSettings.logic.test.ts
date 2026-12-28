@@ -132,6 +132,19 @@ describe("fixed-time scheduled tasks", () => {
 describe("one-time scheduled tasks", () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it("keeps an idle retry on edits to a conditional one-off", () => {
+    const schedule = {
+      type: "once",
+      runAt: "2027-03-14T18:00:00.000Z",
+      retryIfIdle: true,
+    } as const;
+    const draft = taskToDraft({ ...legacyTask, schedule });
+    expect(scheduleFromDraft(draft)).toEqual(schedule);
+    expect(scheduleFromDraft({ ...draft, runAt: "2027-03-14T14:05" })).toMatchObject({
+      retryIfIdle: true,
+    });
+  });
+
   it("round-trips the run time through the local date-time input", () => {
     const runAt = "2026-11-03T17:00:42.000Z";
     const draft = taskToDraft({ ...legacyTask, schedule: { type: "once", runAt } });

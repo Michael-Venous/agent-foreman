@@ -42,11 +42,22 @@ const run = (command: string, timeout: number) =>
  */
 export async function runStartCheck(
   check: { readonly command: string; readonly prompt: string },
-  options: { readonly force?: boolean; readonly hub?: string; readonly timeoutMs?: number } = {},
+  options: {
+    readonly force?: boolean;
+    readonly deadline?: boolean;
+    readonly hub?: string;
+    readonly timeoutMs?: number;
+  } = {},
 ): Promise<StartCheckResult> {
   const problem = await limitsProblem(options.hub);
   if (problem) return { start: false, reason: problem };
   const { code, output } = await run(check.command, options.timeoutMs ?? TIMEOUT_MS);
+  if (code === NOTHING_NEW && options.deadline && !options.force)
+    return {
+      start: true,
+      prompt:
+        "The scheduled check is still idle after 24 hours. Report the timeout. The condition was not met. Do not execute the conditional work or schedule another poll.",
+    };
   if (code === NOTHING_NEW && !options.force)
     return { start: false, reason: output.slice(-300) || "nothing new" };
   const heading =

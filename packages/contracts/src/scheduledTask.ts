@@ -66,6 +66,12 @@ function isIsoWithOffset(value: string): boolean {
 // Checked by filter, not pattern, to keep the MCP tool schema small.
 const ScheduledTaskOnceSchedule = Schema.Struct({
   type: Schema.Literal("once"),
+  retryIfIdle: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Full access only. First prompt line Only when: <command>. Retry exit 75 silently for up to 24h, then report timeout. Use a read-only check.",
+    }),
+  ),
   runAt: TrimmedNonEmptyString.check(
     Schema.makeFilter(
       (value) => isIsoWithOffset(value) || "Expected an ISO date and time with an offset.",

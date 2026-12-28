@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import { ProjectId, ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 import { readScheduleChecks } from "../foreman/GoalService.ts";
 import { GoalStore } from "../foreman/GoalStore.ts";
 import { LIMITS } from "../foreman/Limits.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -52,6 +54,7 @@ it.live("starts a due task only when its own check finds something", () =>
   Effect.gen(function* () {
     const poll = yield* Ref.make<Effect.Effect<void>>(Effect.void);
     const prompts: string[] = [];
+    let reduced = false;
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
       ManagedPolicy.layerTest(),
@@ -77,7 +80,13 @@ it.live("starts a due task only when its own check finds something", () =>
         namedProjectsRoot: "/projects",
         isScratchProject: () => Effect.succeed(false),
       }),
-      Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: (id) =>
+          Effect.succeed({
+            ...liveThreadShell(id, { runtimeMode: reduced ? "approval-required" : "full-access" }),
+            projectId: ProjectId.make("project-loop"),
+          }),
+      }),
       Layer.mock(SecretRequests.SecretRequests)({}),
     );
     const answer = join(hub, "answer");
@@ -147,6 +156,121 @@ it.live("starts a due task only when its own check finds something", () =>
       yield* save({ runtimeMode: "approval-required" });
       yield* due;
       expect(prompts.at(-1)).toContain("Only when: echo looked");
+
+      const id = "scheduled-task:wait" as never;
+      const wait = {
+        type: "once",
+        runAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 })),
+        retryIfIdle: true,
+      };
+      const count = prompts.length;
+      const denied = yield* save({ id, schedule: wait, runtimeMode: "approval-required" }).pipe(
+        Effect.result,
+      );
+      expect(denied._tag).toBe("Failure");
+      expect(
+        (yield* save({ id, schedule: wait, prompt: "No condition" }).pipe(Effect.result))._tag,
+      ).toBe("Failure");
+      const trigger = Effect.gen(function* () {
+        yield* sql`UPDATE scheduled_tasks SET next_run_at='2026-01-01T00:00:00.000Z' WHERE task_id=${id}`;
+        yield* Effect.flatten(Ref.get(poll));
+      });
+      const settled = Effect.gen(function* () {
+        for (let i = 0; i < 120; i++) {
+          yield* Effect.sleep("20 millis");
+          const task = (yield* service.list()).tasks.find((t) => t.id === id)!;
+          if (task.lastRunStatus !== "running" && task.nextRunAt !== "2026-01-01T00:00:00.000Z")
+            return task;
+        }
+        return yield* Effect.die("wait did not settle");
+      });
+      const marker = join(hub, "ready");
+      const bound = {
+        id,
+        schedule: wait,
+        threadId: "thread-check",
+        threadMode: "continue",
+        prompt: `Only when: touch ${marker}
+Proceed`,
+      };
+      yield* save(bound);
+      reduced = true;
+      yield* trigger;
+      expect((yield* settled).runCount).toBe(0);
+      expect(readScheduleChecks(goalStore)[id]?.note).toContain("full access");
+      expect(existsSync(marker)).toBe(false);
+      reduced = false;
+      const goal = goalStore.createGoal({
+        title: "Paused",
+        result: "No new work",
+        check: false,
+        doneWhen: [],
+      });
+      goalStore.createTask(goal.id, {
+        title: "Wait",
+        brief: "Check",
+        threadId: bound.threadId,
+        startedAt: 1,
+        status: "working",
+      });
+      goalStore.updateGoal(goal.id, { status: "paused" });
+      yield* save(bound);
+      yield* trigger;
+      expect((yield* settled).runCount).toBe(0);
+      expect(readScheduleChecks(goalStore)[id]?.note).toContain("paused");
+      expect(existsSync(marker)).toBe(false);
+
+      yield* save({ id, schedule: wait, unbindThread: true, threadMode: "new_thread" });
+      writeFileSync(answer, "75");
+      yield* trigger;
+      const quiet = yield* settled;
+      expect(quiet.schedule).toEqual(wait);
+      expect(quiet.runCount).toBe(0);
+      expect(quiet.nextRunAt).not.toBeNull();
+      expect(prompts).toHaveLength(count);
+      expect(readScheduleChecks(goalStore)[id]?.note).toContain("looked");
+
+      // Pause while an actual preflight command is out. Its result is stale.
+      const release = join(hub, "release");
+      yield* save({
+        id,
+        schedule: wait,
+        prompt: `Only when: touch ${marker}; while ! test -f ${release}; do sleep .02; done; echo ready\nProceed`,
+      });
+      yield* trigger;
+      for (let i = 0; i < 100 && !existsSync(marker); i++) yield* Effect.sleep("20 millis");
+      expect(existsSync(marker)).toBe(true);
+      yield* service.setEnabled({ id, enabled: false });
+      writeFileSync(release, "");
+      yield* Effect.sleep("150 millis");
+      expect(prompts).toHaveLength(count);
+      expect((yield* service.list()).tasks.find((t) => t.id === id)).toMatchObject({
+        enabled: false,
+        runCount: 0,
+        nextRunAt: null,
+      });
+      const past = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 5 }));
+      yield* sql`UPDATE scheduled_tasks SET schedule_json=json_set(schedule_json,'$.runAt',${past}) WHERE task_id=${id}`;
+      yield* service.setEnabled({ id, enabled: true });
+      yield* trigger;
+      expect(yield* settled).toMatchObject({ runCount: 1, nextRunAt: null });
+      yield* Effect.flatten(Ref.get(poll));
+      expect(prompts.slice(count)).toEqual(["Proceed\n\nThe start check found:\nready"]);
+
+      // Simulate a restart after the 24h limit. Never pass conditional work as ready.
+      const expired = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 25 }));
+      yield* save({
+        id,
+        schedule: {
+          ...wait,
+          runAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 10 })),
+        },
+      });
+      yield* sql`UPDATE scheduled_tasks SET schedule_json=json_set(schedule_json,'$.runAt',${expired}) WHERE task_id=${id}`;
+      yield* trigger;
+      expect(yield* settled).toMatchObject({ runCount: 2, nextRunAt: null });
+      expect(prompts.at(-1)).toContain("Report the timeout");
+      expect(prompts.at(-1)).not.toContain("Review it.");
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(dependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

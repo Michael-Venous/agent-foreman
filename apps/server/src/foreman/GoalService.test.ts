@@ -104,6 +104,19 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+it("reopens a submitted-job wait without minting a second delivery key", () => {
+  store.addJobWait("worker", ["a", "b"]);
+  const first = store.listJobWaits();
+  store.close();
+  store = new GoalStore(join(dir, "goals.sqlite"));
+  store.addJobWait("worker", ["b", "a", "a"]);
+  expect(store.listJobWaits()).toEqual(first);
+  store.dropJobWaits("worker", ["a", "b"]);
+  store.close();
+  store = new GoalStore(join(dir, "goals.sqlite"));
+  expect(store.listJobWaits()).toEqual([]);
+});
+
 describe("usage limits", () => {
   const now = Date.parse("2026-12-24T10:00:00Z");
   const past = "2026-12-23T15:40:00.000Z";

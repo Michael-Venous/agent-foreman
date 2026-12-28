@@ -48,6 +48,14 @@ export function nextScheduledRunAt(
   return null;
 }
 
+export const IDLE_WAIT_LIMIT_MS = 24 * 60 * MINUTE_MS;
+
+/** Back off from the saved first check, so neither a restart nor a missed poll causes a burst. */
+export function idleRetryMs(first: number, now: number): number {
+  const minutes = Math.max(0, (now - first) / MINUTE_MS);
+  return Math.min(15, 2 ** Math.floor(Math.log2(1 + minutes))) * MINUTE_MS;
+}
+
 function weekdayKey(weekdays: ReadonlyArray<number> | undefined): string {
   const unique = [...new Set(weekdays ?? [])].toSorted((x, y) => x - y);
   if (unique.length === 0 || unique.length === 7) return "daily";
@@ -61,7 +69,12 @@ export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedul
     );
   }
   if (a.type === "webhook") return b.type === "webhook";
-  if (a.type === "once") return b.type === "once" && Date.parse(a.runAt) === Date.parse(b.runAt);
+  if (a.type === "once")
+    return (
+      b.type === "once" &&
+      !!a.retryIfIdle === !!b.retryIfIdle &&
+      Date.parse(a.runAt) === Date.parse(b.runAt)
+    );
   if (b.type !== "fixed_time") return false;
   // Compare parsed times so padded-hour edits do not reschedule pending runs.
   const aTime = parseTimeOfDay(a.timeOfDay);

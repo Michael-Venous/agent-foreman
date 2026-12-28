@@ -1015,6 +1015,14 @@ export class GoalStore {
     }
   }
 
+  isCurrentJobWait(wait: GoalJobWait): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM goal_job_waits WHERE id = ? AND thread_id = ? AND jobs_json = ?")
+        .get(wait.id, wait.threadId, JSON.stringify(wait.jobs)) !== undefined
+    );
+  }
+
   listJobWaits(): readonly GoalJobWait[] {
     return (this.db.prepare("SELECT * FROM goal_job_waits ORDER BY id").all() as Row[]).map(
       (r) => ({

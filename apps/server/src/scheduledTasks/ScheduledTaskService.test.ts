@@ -269,7 +269,7 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-const restartAfterInterruptedOnceRun = (accepted: boolean) =>
+const restartAfterInterruptedOnceRun = (accepted: boolean, retryIfIdle = false) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const runAt = "2026-09-09T12:00:00.000Z";
@@ -281,7 +281,7 @@ const restartAfterInterruptedOnceRun = (accepted: boolean) =>
         next: runAt,
         enabled: 1,
         status: "running",
-        scheduleJson: `{"type":"once","runAt":"${runAt}"}`,
+        scheduleJson: JSON.stringify({ type: "once", runAt, retryIfIdle }),
       },
       runAt,
     );
@@ -346,6 +346,14 @@ it.effect("a one-time run a restart interrupted before dispatch still sends its 
 it.effect("a one-time run a restart interrupted after dispatch is not sent again", () =>
   Effect.gen(function* () {
     const { launches, row } = yield* restartAfterInterruptedOnceRun(true);
+    assert.deepEqual(launches, []);
+    assert.equal(row?.next_run_at, null);
+  }),
+);
+
+it.effect("an accepted waiting schedule is spent across a restart", () =>
+  Effect.gen(function* () {
+    const { launches, row } = yield* restartAfterInterruptedOnceRun(true, true);
     assert.deepEqual(launches, []);
     assert.equal(row?.next_run_at, null);
   }),

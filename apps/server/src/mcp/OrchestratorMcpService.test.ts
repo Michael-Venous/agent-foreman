@@ -3412,6 +3412,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       saved: ScheduledTask = tasks[0]!,
       /** Stores each keyed create under the id its key derives, as the real service does. */
       created?: Ref.Ref<ReadonlyArray<ScheduledTask>>,
+      history?: () => Partial<OrchestrationV2ThreadProjection>,
     ) =>
       OrchestratorMcpService.layer.pipe(
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -3429,6 +3430,8 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadShell: (threadId) =>
                 Effect.succeed(threadId === boundThreadId ? boundThread : null),
+              getThreadRecords: () =>
+                Effect.succeed(history?.() as OrchestrationV2ThreadProjection),
             }),
             ServerSettings.layerTest(),
             Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -3467,6 +3470,143 @@ describe("OrchestratorMcpService provider resolution", () => {
             }),
           ),
         ),
+      );
+
+    for (const provider of ["codex", "claude", "custom"])
+      it.effect(
+        `stops repeated self-wakes with new IDs for ${provider} without matching prompts`,
+        () =>
+          Effect.gen(function* () {
+            const upserts = yield* Ref.make(0);
+            const now = yield* DateTime.now;
+            const next = {
+              type: "once",
+              runAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+            } as const;
+            const records: Array<OrchestrationV2ThreadProjection["messages"][number]> = [];
+            const providerInstanceId = ProviderInstanceId.make(provider);
+            const shell = {
+              ...liveThreadShell(boundThreadId),
+              projectId: ProjectId.make("project:" + provider),
+              providerInstanceId,
+              modelSelection: { instanceId: providerInstanceId, model: "test" },
+            };
+            let active = MessageId.make("start");
+            const history = () => ({
+              thread: shell as OrchestrationV2ThreadProjection["thread"],
+              runs: [
+                {
+                  status: "running",
+                  ordinal: 1,
+                  userMessageId: active,
+                  providerInstanceId: shell.providerInstanceId,
+                },
+              ] as unknown as OrchestrationV2ThreadProjection["runs"],
+              messages: records,
+            });
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+              Effect.provide(
+                service(
+                  [],
+                  shell,
+                  upserts,
+                  task({ schedule: next, webhook: undefined }),
+                  undefined,
+                  history,
+                ),
+              ),
+            );
+            const caller = {
+              ...supervisedClient,
+              client: undefined,
+              thread: {
+                providerSessionId: "session",
+                threadId: boundThreadId,
+                providerInstanceId: shell.providerInstanceId,
+              },
+            };
+            const create = { prompt: "a new action", schedule: next };
+            for (let i = 0; i < 34; i++) {
+              active = MessageId.make("scheduled-task-message:" + i);
+              records.push({
+                id: active,
+                threadId: boundThreadId,
+                createdAt: now,
+                createdBy: "agent",
+                creationSource: "mcp",
+                role: "user",
+                scheduledTaskId: ScheduledTaskId.make("unique-" + i),
+                text: "unique " + i,
+              } as (typeof records)[number]);
+              const result = yield* mcp
+                .scheduleTask(
+                  { ...caller, requestNamespace: i < 17 ? "session:first" : "session:second" },
+                  {
+                    ...create,
+                    clientRequestId: "new-" + i,
+                    prompt: "different " + i,
+                  },
+                )
+                .pipe(Effect.result);
+              if (i === 0) assert.isTrue(Result.isSuccess(result));
+              else {
+                assert.isTrue(Result.isFailure(result));
+                if (Result.isFailure(result))
+                  assert.include(result.failure.message, "t3_background_wait");
+              }
+            }
+            assert.equal(yield* Ref.get(upserts), 1);
+            yield* mcp.scheduleTask(caller, { ...create, followUp: "reminder" });
+            yield* mcp.scheduleTask(caller, { ...create, followUp: "action" });
+            yield* mcp.scheduleTask(caller, { ...create, enabled: false });
+            yield* mcp.scheduleTask(caller, {
+              ...create,
+              prompt: "Only when: exit 75\nContinue",
+              schedule: { ...next, retryIfIdle: true },
+            });
+            yield* mcp.scheduleTask(caller, {
+              ...create,
+              schedule: { type: "interval", everyMs: 60_000 },
+            });
+            yield* mcp.scheduleTask(caller, {
+              ...create,
+              schedule: { ...next, runAt: DateTime.formatIso(DateTime.add(now, { hours: 3 })) },
+            });
+            // A new thread and a direct owner run are independent even with the very same text.
+            yield* mcp.scheduleTask(caller, { ...create, bindToCurrentThread: false });
+            const scheduled = active;
+            active = MessageId.make("direct-owner");
+            yield* mcp.scheduleTask(caller, create);
+            active = scheduled;
+            // An owner steer after the scheduled start breaks the chain.
+            records.push({
+              ...records.at(-1)!,
+              id: MessageId.make("owner"),
+              createdBy: "user",
+              creationSource: "web",
+              scheduledTaskId: undefined,
+            });
+            yield* mcp.scheduleTask(caller, create);
+            assert.equal(yield* Ref.get(upserts), 10);
+            // Repetition of one interval, distant history, and user-created schedules do not count.
+            const latest = records.at(-2)!;
+            records.splice(0, records.length, { ...latest, id: MessageId.make("prior") }, latest);
+            yield* mcp.scheduleTask(caller, create);
+            records[0] = {
+              ...records[0]!,
+              scheduledTaskId: ScheduledTaskId.make("old"),
+              createdAt: DateTime.subtract(now, { hours: 2 }),
+            };
+            yield* mcp.scheduleTask(caller, create);
+            records[0] = {
+              ...records[0]!,
+              createdAt: now,
+              createdBy: "user",
+              creationSource: "web",
+            };
+            yield* mcp.scheduleTask(caller, create);
+            assert.equal(yield* Ref.get(upserts), 13);
+          }),
       );
 
     it.effect("lists a webhook task without its URL to a caller that may run it", () =>
@@ -3578,17 +3718,20 @@ describe("OrchestratorMcpService provider resolution", () => {
               ),
             ),
           );
-          const create = (prompt: string) =>
+          const create = (prompt: string, followUp?: "action" | "reminder") =>
             mcp.scheduleTask(supervisedClient, {
               projectId,
               prompt,
+              followUp,
               schedule: { type: "webhook" },
               freshSession: true,
               clientRequestId: "nightly",
             });
           yield* create("Check the build");
-          const error = yield* create("Something else").pipe(Effect.flip);
-          assert.equal(error.code, "runtime_mode_escalation_denied");
+          for (const followUp of [undefined, "action", "reminder"] as const) {
+            const error = yield* create("Something else", followUp).pipe(Effect.flip);
+            assert.equal(error.code, "runtime_mode_escalation_denied");
+          }
           assert.equal(yield* Ref.get(upserted), 1);
         }),
     );

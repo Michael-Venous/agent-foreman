@@ -1,9 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
+import { idleRetryMs, isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
 
 describe("scheduled task schedule calculation", () => {
+  it("backs idle checks off from their original due time even after a restart", () => {
+    const minute = 60_000;
+    expect([0, 1, 3, 7, 15, 120, 1440].map((t) => idleRetryMs(0, t * minute) / minute)).toEqual([
+      1, 2, 4, 8, 15, 15, 15,
+    ]);
+  });
   it("skips to the next matching fixed-time weekday", () => {
     const next = nextScheduledRunAt(
       { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },

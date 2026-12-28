@@ -938,6 +938,12 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   projectId: OrchestratorMcpProjectTarget,
   prompt: OrchestratorMcpPrompt,
   schedule: OrchestratorMcpSchedule,
+  followUp: Schema.optional(
+    Schema.Literals(["reminder", "action"]).annotate({
+      description:
+        "Repeated self-schedules only: owner reminder or concrete timed action, never a progress check. Grants no permission.",
+    }),
+  ),
   title: Schema.optional(OrchestratorMcpTitle),
   enabled: Schema.optional(Schema.Boolean.annotate({ description: "Default true." })),
   bindToCurrentThread: Schema.optional(

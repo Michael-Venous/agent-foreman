@@ -35,6 +35,11 @@ it("reads the check from the first line only", () => {
 
 it("starts nothing when there is nothing new", async () => {
   expect(await check("echo quiet; exit 75")).toEqual({ start: false, reason: "quiet" });
+  expect(await check("exit 75")).toEqual({ start: false, reason: "nothing new" });
+  expect(await check("exit 75", { deadline: true })).toEqual({
+    start: true,
+    prompt: expect.stringMatching(/^The scheduled check is still idle/),
+  });
   expect(await check("exit 75", { force: true })).toEqual({ start: true, prompt: "Review it." });
 });
 
@@ -57,6 +62,7 @@ it("stops the review when what only the owner changes was changed", async () => 
   write((text) => text.replace(/ /g, "\n"));
   expect(await limitsProblem(hub)).toBeNull();
   write((text) => `${text}\n- Except on Sundays.`);
+  expect(await check("exit 75", { deadline: true })).toMatchObject({ start: false });
   expect(await check("exit 0")).toMatchObject({ start: false });
   rmSync(join(hub, LIMITS[0]!.file));
   expect(await limitsProblem(hub)).toContain("Limits");

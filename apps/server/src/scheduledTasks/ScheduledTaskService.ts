@@ -50,6 +50,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { atRest } from "../foreman/GoalEngine.ts";
+import { isThreadFrozenAnywhere } from "../foreman/NodeGraphStore.ts";
 import { getPrimaryGoals, recordScheduleCheck } from "../foreman/GoalService.ts";
 import { runStartCheck, startCheckOf } from "../foreman/StartCheck.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -71,6 +73,8 @@ import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
   isSameSchedule,
+  idleRetryMs,
+  IDLE_WAIT_LIMIT_MS,
   nextScheduledRunAt,
 } from "./Schedule.ts";
 import {
@@ -386,6 +390,25 @@ function nextRunAfterRun(
     task.schedule.type === "once"
       ? startedAt.value
       : DateTime.max(DateTime.setZone(startedAt.value, now.zone), now),
+  );
+}
+
+// Pausing a waiting check must not make it impossible to resume once its first time has passed.
+function resumingWait(
+  existing: ScheduledTask | null,
+  schedule: ScheduledTask["schedule"],
+  enabled: boolean,
+  now: DateTime.DateTime,
+) {
+  return (
+    enabled &&
+    existing !== null &&
+    !existing.enabled &&
+    schedule.type === "once" &&
+    schedule.retryIfIdle === true &&
+    (existing.lastRunAt === null || Date.parse(existing.lastRunAt) < Date.parse(schedule.runAt)) &&
+    isSameSchedule(existing.schedule, schedule) &&
+    Date.parse(schedule.runAt) <= DateTime.toEpochMillis(now)
   );
 }
 
@@ -840,7 +863,36 @@ export const layer = Layer.effect(
           ),
         );
 
-    const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
+    // A retry can outlive the permissions or pause state under which it was saved.
+    const waitBlocked = Effect.fn("ScheduledTaskService.waitBlocked")(function* (
+      task: ScheduledTask,
+    ) {
+      const denial = managedRuntimeModeDenial(managedPolicy.summary, task.runtimeMode);
+      if (denial !== undefined || task.threadId === null) return denial;
+      const thread = yield* threadManagement
+        .getThreadShell(ThreadId.make(task.threadId))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        !thread ||
+        thread.deletedAt !== null ||
+        thread.archivedAt !== null ||
+        thread.projectId !== task.projectId ||
+        thread.runtimeMode !== "full-access"
+      )
+        return "Destination unavailable or no longer full access";
+      const store = getPrimaryGoals()?.store;
+      const goalTask = store?.taskForThread(task.threadId);
+      if (isThreadFrozenAnywhere(task.threadId) || (store && goalTask && atRest(store, goalTask)))
+        return "Destination paused";
+      return undefined;
+    });
+
+    const markRunning = (
+      id: ScheduledTaskId,
+      startedAtIso: string,
+      webhookDeliveryId?: string,
+      checked?: ScheduledTask,
+    ) =>
       sql<{ task_id: string }>`
         UPDATE scheduled_tasks
         SET updated_at = ${startedAtIso},
@@ -851,13 +903,22 @@ export const layer = Layer.effect(
             pending_outcome_thread_id = NULL,
             pending_outcome_message_id = NULL
         WHERE task_id = ${id}
+          ${
+            checked
+              ? sql`AND enabled = 1 AND created_at = ${checked.createdAt}
+              AND updated_at = ${checked.updatedAt} AND next_run_at IS ${checked.nextRunAt}
+              AND prompt = ${checked.prompt} AND last_run_status <> 'running'`
+              : sql``
+          }
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
           taskError("Could not mark schedule task as running.", { taskId: id, cause }),
         ),
         Effect.flatMap((rows) =>
-          rows.length > 0 ? Effect.void : taskError("Schedule task not found.", { taskId: id }),
+          rows.length > 0 || checked
+            ? Effect.succeed(rows.length > 0)
+            : taskError("Schedule task not found.", { taskId: id }),
         ),
       );
 
@@ -1192,19 +1253,51 @@ export const layer = Layer.effect(
           webhook === undefined && active.runtimeMode === "full-access"
             ? startCheckOf(active.prompt)
             : null;
-        const checked =
-          check === null
+        const first =
+          active.schedule.type === "once" && active.schedule.retryIfIdle
+            ? Date.parse(active.schedule.runAt)
+            : undefined;
+        const deadline =
+          first !== undefined && DateTime.toEpochMillis(startedAt) >= first + IDLE_WAIT_LIMIT_MS;
+        const blocked =
+          first === undefined
+            ? undefined
+            : !check?.command
+              ? "Missing full-access check"
+              : yield* waitBlocked(active);
+        let checked = blocked
+          ? { start: false as const, reason: blocked }
+          : check === null
             ? null
-            : yield* Effect.promise(() => runStartCheck(check, { force: trigger === "manual" }));
+            : yield* Effect.promise(() =>
+                runStartCheck(check, { force: trigger === "manual", deadline }),
+              );
+        if (first !== undefined && checked?.start) {
+          const reason = yield* waitBlocked(active);
+          if (reason) checked = { start: false, reason };
+        }
         if (checked?.start === false) {
           if (trigger === "manual")
             return yield* taskError(`Not started: ${checked.reason}`, { taskId: task.id });
           const checkedAt = yield* localNow;
-          recordScheduleCheck(getPrimaryGoals()?.store, active.id, {
-            at: DateTime.formatIso(checkedAt),
-            note: checked.reason || "nothing to do",
-          });
-          yield* rescheduleMissedRun(active, checkedAt, checked.reason);
+          const retry =
+            first === undefined || deadline
+              ? undefined
+              : idleRetryMs(first, DateTime.toEpochMillis(checkedAt));
+          const skipped = yield* rescheduleMissedRun(
+            active,
+            checkedAt,
+            checked.reason,
+            undefined,
+            retry,
+          );
+          if (skipped)
+            recordScheduleCheck(getPrimaryGoals()?.store, active.id, {
+              at: DateTime.formatIso(checkedAt),
+              note: retry
+                ? `No turn · retry in ${retry / 60_000} min · ${checked.reason}`
+                : checked.reason,
+            });
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
@@ -1222,8 +1315,16 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
+        if (webhook === undefined) {
+          // The check can run for minutes. A concurrent pause, edit or replacement wins.
+          const claimed = yield* markRunning(
+            active.id,
+            startedAtIso,
+            undefined,
+            trigger === "scheduled" && check ? active : undefined,
+          );
+          if (!claimed) return { task: active, threadId: null, dispatchFailed: false };
+        } else
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1440,8 +1541,9 @@ export const layer = Layer.effect(
       now: DateTime.DateTime,
       reason = "missed",
       runError?: string,
+      retryMs?: number,
     ) {
-      const next = nextRunAt(task, now);
+      const next = retryMs ? iso(DateTime.addDuration(now, retryMs)) : nextRunAt(task, now);
       yield* Effect.logInfo("Skipping schedule task run", {
         taskId: task.id,
         reason,
@@ -1465,6 +1567,7 @@ export const layer = Layer.effect(
             }
         WHERE task_id = ${task.id}
           AND next_run_at IS ${task.nextRunAt}
+          AND created_at = ${task.createdAt} AND updated_at = ${task.updatedAt}
           AND last_run_at IS ${task.lastRunAt}
         RETURNING task_id
       `.pipe(
@@ -1473,6 +1576,7 @@ export const layer = Layer.effect(
         ),
       );
       if (updated.length > 0) yield* notifyChanged;
+      return updated.length > 0;
     });
 
     const runDueTasks = Effect.fn("ScheduledTaskService.runDueTasks", { attributes: routineSpan })(
@@ -1520,7 +1624,7 @@ export const layer = Layer.effect(
                     now,
                     "missed",
                     "Missed a scheduled run because the server was not running at that time.",
-                  )
+                  ).pipe(Effect.asVoid)
                 : runTask(task, "scheduled", undefined, slot);
             }).pipe(
               Effect.catch((cause) =>
@@ -1715,6 +1819,14 @@ export const layer = Layer.effect(
           input.id === undefined ? {} : { taskId: input.id },
         );
       }
+      if (
+        input.schedule.type === "once" &&
+        input.schedule.retryIfIdle &&
+        (input.runtimeMode !== "full-access" || !startCheckOf(input.prompt)?.command)
+      )
+        return yield* taskError(
+          "Idle retries require full access and an Only when: command on the first line.",
+        );
       const now = yield* localNow;
       const uuid =
         input.commandId === undefined
@@ -1789,7 +1901,7 @@ export const layer = Layer.effect(
               ),
             }
           : input.schedule.type === "once"
-            ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
+            ? { ...input.schedule, runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
             : input.schedule;
       const webhook =
         input.schedule.type === "webhook"
@@ -1835,7 +1947,8 @@ export const layer = Layer.effect(
         existingTask !== null &&
         existingTask.enabled === input.enabled &&
         isSameSchedule(existingTask.schedule, schedule);
-      if (!scheduleUnchanged)
+      const resume = resumingWait(existingTask, schedule, input.enabled, now);
+      if (!scheduleUnchanged && !resume)
         yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
       const task: ScheduledTask = {
         id,
@@ -1856,7 +1969,9 @@ export const layer = Layer.effect(
         updatedAt: iso(now),
         nextRunAt: scheduleUnchanged
           ? existingTask.nextRunAt
-          : nextRunAt({ enabled: input.enabled, schedule }, now),
+          : resume
+            ? iso(now)
+            : nextRunAt({ enabled: input.enabled, schedule }, now),
         lastRunAt: existingTask?.lastRunAt ?? null,
         lastRunStatus: existingTask?.lastRunStatus ?? "never",
         lastRunError: existingTask?.lastRunError ?? null,
@@ -1893,12 +2008,16 @@ export const layer = Layer.effect(
         return yield* taskError(modeDenial, { taskId: input.id });
       }
       const now = yield* localNow;
-      yield* requireFutureOnce(
-        { enabled: input.enabled, schedule: existing.schedule },
-        now,
-        input.id,
-      );
-      const next = nextRunAt({ enabled: input.enabled, schedule: existing.schedule }, now);
+      const resume = resumingWait(existing, existing.schedule, input.enabled, now);
+      if (!resume)
+        yield* requireFutureOnce(
+          { enabled: input.enabled, schedule: existing.schedule },
+          now,
+          input.id,
+        );
+      const next = resume
+        ? iso(now)
+        : nextRunAt({ enabled: input.enabled, schedule: existing.schedule }, now);
       // RETURNING so a task deleted between the load and this UPDATE is a
       // visible not-found error, not a false success.
       const updated = yield* sql<{ task_id: string }>`

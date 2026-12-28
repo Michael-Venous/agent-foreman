@@ -253,7 +253,8 @@ const handlers = {
       if (!scope.capabilities.has("background-wait"))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: "This provider supports submitted job IDs only. Check the job IDs and board availability.",
+          message:
+            "This provider supports submitted job IDs only. Check the job IDs and board availability.",
         });
       return yield* threads
         .awaitBackgroundTasks({

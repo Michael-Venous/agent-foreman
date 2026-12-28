@@ -44,7 +44,11 @@ Choose context before the first message. **Personal** includes T3 Code tools. **
 
 ## Scheduled tasks that check first
 
-A scheduled task whose prompt starts with `Only when: <command>` runs that command before it starts a session. Exit 0 starts the session with the command's output in the prompt, and exit 75 means nothing new and costs no model turn. A check that breaks starts the session too, with the error, so a broken loop can't look like a quiet one. **Run now** always starts it. `foreman/StartCheck.ts` runs it.
+For submitted jobs, call `t3_background_wait` with the job IDs and end the turn. T3 threads with orchestration access can use this even when their provider has no native shell waits. The board wakes the thread when all the jobs end, including failures. Use `waiting=false` to remove IDs.
+
+For other conditions in a full-access project, put `Only when: <read-only command>` on the first line, then the work on subsequent lines. Exit 0 starts a session with the output. Exit 75 means idle and costs no model turn. A broken check starts a turn with the error. **Run now** overrides idle, subject to permissions and pauses.
+
+Use one `{type:"once", runAt, retryIfIdle:true}` schedule to check again after 1, 2, 4, 8 and then 15 minutes while idle. After 24 hours the next idle check reports a timeout without passing the conditional work to the model. The default one-time schedule still consumes its slot on idle. Repeated short self-schedules may need an explicit `followUp` of `reminder` for an owner reminder or `action` for a concrete timed action. Neither grants permission. See [replay and limits](docs/research/2026-12-27-scheduled-waits.md).
 
 ## Tasks (Goals & Scheduled tasks)
 
