@@ -236,13 +236,25 @@ const handlers = {
       const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_background_wait");
       const awaited = input.waiting ?? true;
       const store = getPrimaryGoals()?.store;
-      const jobs = store ? input.taskIds.filter((id) => isJob(id)) : [];
-      if (jobs.length > 0) {
-        if (awaited) store!.addJobWait(caller.thread.threadId, jobs);
-        else store!.dropJobWaits(caller.thread.threadId, jobs);
-      }
+      const threadId = caller.thread.threadId;
+      const pending = !awaited && store ? store.jobWaitsOf(threadId) : [];
+      const jobs = store ? input.taskIds.filter((id) => pending.includes(id) || isJob(id)) : [];
       const taskIds = input.taskIds.filter((id) => !jobs.includes(id));
-      if (taskIds.length === 0) return { matched: jobs, unmatched: [] };
+      // A failed mixed request must not leave an unexpected wake behind.
+      const saveJobs = () => {
+        if (!store || !jobs.length) return;
+        if (awaited) store.addJobWait(threadId, jobs);
+        else store.dropJobWaits(threadId, jobs);
+      };
+      if (taskIds.length === 0) {
+        saveJobs();
+        return { matched: jobs, unmatched: [] };
+      }
+      if (!scope.capabilities.has("background-wait"))
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "This provider supports submitted job IDs only. Check the job IDs and board availability.",
+        });
       return yield* threads
         .awaitBackgroundTasks({
           threadId: caller.thread.threadId,
@@ -251,7 +263,10 @@ const handlers = {
           needsUserAction: input.needsUserAction === true,
         })
         .pipe(
-          Effect.map((found) => ({ ...found, matched: [...jobs, ...found.matched] })),
+          Effect.map((found) => {
+            saveJobs();
+            return { ...found, matched: [...jobs, ...found.matched] };
+          }),
           Effect.mapError(
             (cause) =>
               new OrchestratorMcpFailure({

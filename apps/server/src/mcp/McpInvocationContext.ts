@@ -228,12 +228,12 @@ export const hiddenFromOutsideClients = (): boolean => {
   return scope === undefined || scope.thread !== undefined;
 };
 
-/** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
+/** Submitted jobs are held by the board. Only native shell waits depend on the provider. */
 export const hiddenWithoutBackgroundWait = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return (
-    scope === undefined || (scope.thread !== undefined && scope.capabilities.has("background-wait"))
+    scope === undefined || (scope.thread !== undefined && scope.capabilities.has("orchestration"))
   );
 };
 
