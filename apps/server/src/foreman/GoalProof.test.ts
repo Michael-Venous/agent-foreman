@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { applyReport, needsOwner, taskPrompt } from "./GoalEngine.ts";
+import { coverageOf, setPlatforms } from "./GoalPlatforms.ts";
 import { editRequirements, latestProofs, noteReworded, unmatched } from "./GoalProof.ts";
 import { GoalStore, criterion, getGoalStoreForStateDir, getPrimaryGoalStore } from "./GoalStore.ts";
 
@@ -331,6 +332,37 @@ describe("what a fresh review found", () => {
     expect(met("Under 5 s at < 5 mW")).toBe(false);
     expect(met("Under .5 s at < 5 MW")).toBe(false);
   });
+});
+
+it("keeps old verdicts and evidence when adding per-platform coverage", () => {
+  const g = goal(["Works", "Fast"], false);
+  start(g.id, "old");
+  report("old", {
+    state: "done",
+    evidence: g.doneWhen.map((c) => ({ item: c.id, text: "Checked", met: true, proof: "run.log" })),
+  });
+  store.close();
+  const path = join(dir, "goals.sqlite");
+  const db = new DatabaseSync(path);
+  db.exec("ALTER TABLE goal_proofs DROP COLUMN platform");
+  db.close();
+  store = new GoalStore(path);
+  const before = view(g.id);
+  expect(before.doneWhen.map((c) => c.met)).toEqual([true, true]);
+  expect(before.proofs.map((p) => p.platform)).toEqual([null, null]);
+
+  const first = before.doneWhen[0]!.id;
+  store.updateGoal(g.id, { doneWhen: setPlatforms(before.doneWhen, ["RX 7600", "M4"], [first]) });
+  expect(view(g.id).doneWhen.map((c) => c.met)).toEqual([false, true]);
+  expect(view(g.id).proofs).toEqual(before.proofs);
+  const states = () => coverageOf(view(g.id))[first]!.map((s) => s.state);
+  expect(states()).toEqual(["open", "open"]);
+  report("old", {
+    state: "done",
+    evidence: [{ item: first, platform: "RX 7600", text: "Checked", met: true, proof: "run.log" }],
+  });
+  expect(states()).toEqual(["met", "open"]);
+  expect(view(g.id).doneWhen[0]!.met).toBe(false);
 });
 
 it("rolls back a failed proof migration and can retry on the same database", () => {

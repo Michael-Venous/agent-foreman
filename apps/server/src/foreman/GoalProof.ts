@@ -106,6 +106,7 @@ export const unsaved = (
     (e) =>
       !had.some(
         (p) =>
+          p.criterionId === (e.item === undefined ? null : String(e.item).trim()) &&
           p.text === e.text &&
           p.proof === (e.proof?.trim() || null) &&
           p.platform === platformName(targetOf(goal, e), e.platform) &&

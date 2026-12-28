@@ -1,7 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { applyReport, reopenTask, taskPrompt } from "./GoalEngine.ts";
@@ -14,18 +10,15 @@ const RX = "RX 7600";
 const M4 = "M4";
 const ARC = "Arc 140V";
 
-let dir: string;
 let store: GoalStore;
 let at: number;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "platforms-"));
-  store = new GoalStore(join(dir, "goals.sqlite"));
+  store = new GoalStore(":memory:");
   at = 1000;
 });
 afterEach(() => {
   store.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 /** Five requirements like those of Terraris • release checks (g-5e4dd033). */
@@ -198,6 +191,18 @@ describe("late and repeated reports", () => {
     expect(view(g.id).proofs).toHaveLength(6);
   });
 
+  it("keeps identical evidence submitted later for another requirement", () => {
+    const g = goal([RX, M4], ["Fields", "Timing"]);
+    const first = g.doneWhen[0]!.id;
+    const second = g.doneWhen[1]!.id;
+    start(g.id, "rx");
+    report("rx", [says(first, RX)]);
+    report("rx", [says(second, RX)]);
+    report("rx", [says(second, RX)]);
+    expect(states(g.id, second)[RX]).toBe("met");
+    expect(view(g.id).proofs).toHaveLength(2);
+  });
+
   it("keeps one task's words on each platform apart", () => {
     const g = goal([RX, M4], ["Works"]);
     const id = g.doneWhen[0]!.id;
@@ -287,32 +292,4 @@ describe("independent checks", () => {
     expect(met(g.id)).toEqual([false]);
     expect(states(g.id, id)[RX]).toBe("not met");
   });
-});
-
-it("keeps verdicts and proof of a board from before platforms, then opens what gets them", () => {
-  const g = goal(null, ["Works", "Fast"]);
-  start(g.id, "old");
-  report(
-    "old",
-    g.doneWhen.map((c) => says(c.id, undefined)),
-  );
-  store.close();
-  const path = join(dir, "goals.sqlite");
-  const db = new DatabaseSync(path);
-  db.exec("ALTER TABLE goal_proofs DROP COLUMN platform");
-  db.close();
-  store = new GoalStore(path);
-  expect(met(g.id)).toEqual([true, true]);
-  expect(view(g.id).proofs.map((p) => p.platform)).toEqual([null, null]);
-
-  const before = view(g.id);
-  const first = before.doneWhen[0]!.id;
-  store.updateGoal(g.id, { doneWhen: setPlatforms(before.doneWhen, [RX, M4], [first]) });
-  expect(met(g.id)).toEqual([false, true]);
-  expect(view(g.id).proofs).toEqual(before.proofs);
-  expect(states(g.id, first)).toEqual({ [RX]: "open", [M4]: "open" });
-  // The finished session can still say where its proof was from.
-  report("old", [says(first, RX)]);
-  expect(states(g.id, first)[RX]).toBe("met");
-  expect(met(g.id)).toEqual([false, true]);
 });
