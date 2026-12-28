@@ -503,6 +503,22 @@ describe("found by the reviewer", () => {
   });
 });
 
+it("keeps a timing courtesy on a switch instruction and excludes actual questions", () => {
+  const order = "when convenient, switch all dev work to opus 5.6";
+  says("fix our workflow\n" + order);
+  expect(quotedFrom(said, order)).toMatchObject([{ words: order }]);
+  for (const question of [
+    "when should we switch dev work to Opus",
+    "when convenient, should we switch models",
+    "when convenient, switch providers?",
+    "when convenient, can I change the model",
+    "when the owner approves, switch providers",
+  ]) {
+    says(question);
+    expect(quotedFrom(said, question)).toEqual([]);
+  }
+});
+
 it("finds whole sentences of the owner, never a part that turns them around", () => {
   says("don't change film 18. film 19 can go");
   expect(quotedFrom(said, `"change film 18"`)).toMatchObject([{ words: "don't change film 18." }]);

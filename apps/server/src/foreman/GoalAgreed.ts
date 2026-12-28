@@ -29,7 +29,7 @@ export const sentences = (value: string) =>
 
 /** "What are they working on?" decides nothing, also without its question mark. "Can you…" asks for it. */
 export const ASKS =
-  /^(?!\W*(can|could|would|will) you\b)(.*\?["”’)]*$|(what|how|why|who|which|when|where|is|are|was|were|does|did|has|(do|have|can|could|will|would|should) (i|we|you|they))\b)/i;
+  /^(?!\W*(can|could|would|will) you\b)(.*\?["”’)]*$|(what|how|why|who|which|when(?!\s+(?:convenient|possible),\s+(?:please\s+)?(?:switch|use|change|move|update|fix)\b[^?]*$)|where|is|are|was|were|does|did|has|(do|have|can|could|will|would|should) (i|we|you|they))\b)/i;
 /** "Use your full judgment" is about how to work, not about what was agreed. */
 const TRUSTS =
   /\b(judge?ments?|ownership|permission|autonom\w*|up to you|your call|(you|u) (think|decide)|until (all|every)\w*)\b/i;
