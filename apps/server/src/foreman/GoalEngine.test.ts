@@ -3050,6 +3050,32 @@ describe("facts and waits", () => {
     ]);
   });
 
+  it("keeps a stable delivery key after a lost acknowledgement and duplicate registration", async () => {
+    store.addJobWait("c", ["one"]);
+    const keys = new Set<string>();
+    const replay = () => makeGoalEngine(store, {...runtime, send: (input) => {
+      if (keys.has(input.key)) return Effect.succeed("accepted");
+      keys.add(input.key);
+      return Effect.fail(new Error("lost acknowledgement"));
+    }});
+    await Effect.runPromise(replay().tick);
+    expect(store.jobWaitsOf("c")).toEqual(["one"]);
+    store.addJobWait("c", ["one"]);
+    await Effect.runPromise(replay().tick);
+    expect(keys.size).toBe(1);
+    expect(store.jobWaitsOf("c")).toEqual([]);
+  });
+
+  it("does not deliver a wait cleared while the session was being checked", async () => {
+    store.addJobWait("c", ["one"]);
+    const changed = makeGoalEngine(store, {
+      ...runtime,
+      session: (id) => Effect.tap(runtime.session(id), () => Effect.sync(() => store.dropJobWaits(id))),
+    });
+    await Effect.runPromise(changed.tick);
+    expect(sent).toEqual([]);
+  });
+
   it("keeps a wait for a job that was added while the message went out", async () => {
     store.addJobWait("c", ["one"]);
     const send = runtime.send;

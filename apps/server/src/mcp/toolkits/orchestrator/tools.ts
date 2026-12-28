@@ -152,7 +152,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep thread Working for background shells/Monitors (not subagents, dev servers). For `gpu submit` jobs give the job IDs and end your turn: you're messaged when all end, even after an app restart. `waiting=false` clears.",
+    "For gpu submit, pass job IDs and end the turn. One wake when all end, including failures, survives restart. No polling schedules. Native shells/Monitors only on supporting providers. waiting=false clears.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),

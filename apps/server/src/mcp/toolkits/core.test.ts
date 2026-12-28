@@ -908,14 +908,11 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const callWait = (taskIds: ReadonlyArray<string>) =>
-        server.callTool({ name: "t3_background_wait", arguments: { taskIds } }).pipe(
+      const callWait = (taskIds: ReadonlyArray<string>, native = true, waiting = true) =>
+        server.callTool({ name: "t3_background_wait", arguments: { taskIds, waiting } }).pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, {
             ...scope,
-            capabilities: new Set<McpInvocationContext.McpCapability>([
-              "orchestration",
-              "background-wait",
-            ]),
+            capabilities: native ? new Set<McpInvocationContext.McpCapability>(["orchestration", "background-wait"]) : scope.capabilities,
           }),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
@@ -927,6 +924,18 @@ it.effect(
       // Submitted jobs belong to no provider, so the goal board keeps the wait.
       const store = new GoalStore(":memory:");
       board.store = store;
+      const visible = (caller: typeof scope) => Effect.sync(McpInvocationContext.hiddenWithoutBackgroundWait).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, caller));
+      expect(yield* visible(scope)).toBe(true);
+      expect(yield* visible({...scope,thread:undefined})).toBe(false);
+      expect(yield* visible({...scope,capabilities:new Set()})).toBe(false);
+      expect(declaredFailure(yield* callWait([JOB,"checks"],false))).toMatchObject({code:"invalid_request"});
+      expect(declaredFailure(yield* callWait([JOB,"missing"]))).toMatchObject({code:"task_not_found"});
+      expect(store.listJobWaits()).toEqual([]);
+      expect((yield* callWait([JOB],false)).structuredContent).toEqual({matched:[JOB],unmatched:[]});
+      expect(store.jobWaitsOf(threadId)).toEqual([JOB]);
+      yield* callWait([JOB],false,false);
+      expect(store.listJobWaits()).toEqual([]);
       const both = yield* callWait([JOB, "checks"]);
       expect(both.structuredContent).toEqual({ matched: [JOB, "checks"], unmatched: [] });
       expect(store.jobWaitsOf(scope.thread!.threadId)).toEqual([JOB]);

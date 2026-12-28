@@ -998,10 +998,20 @@ export class GoalStore {
   /** One wait per session: a new one adds its jobs to those it already waits for. */
   addJobWait(threadId: string, jobs: readonly string[]): void {
     const before = this.jobWaitsOf(threadId);
-    this.dropJobWaits(threadId);
-    this.db
-      .prepare("INSERT INTO goal_job_waits (thread_id, jobs_json, created_at) VALUES (?, ?, ?)")
-      .run(threadId, JSON.stringify([...new Set([...before, ...jobs])]), Date.now());
+    const merged = [...new Set([...before, ...jobs])];
+    // Replaying the same registration must retain the wake's command ID.
+    if (merged.length === before.length) return;
+    this.db.exec("SAVEPOINT register_jobs");
+    try {
+      this.dropJobWaits(threadId);
+      this.db
+        .prepare("INSERT INTO goal_job_waits (thread_id, jobs_json, created_at) VALUES (?, ?, ?)")
+        .run(threadId, JSON.stringify(merged), Date.now());
+      this.db.exec("RELEASE register_jobs");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO register_jobs; RELEASE register_jobs");
+      throw error;
+    }
   }
 
   listJobWaits(): readonly GoalJobWait[] {
