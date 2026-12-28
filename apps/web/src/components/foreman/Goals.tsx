@@ -3,7 +3,7 @@ import { ThreadId, type ChatImageAttachment } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { readLocalStorageValue, useLocalStorage } from "~/hooks/useLocalStorage";
 import { useNavigate } from "@tanstack/react-router";
-import { useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import {
   ArrowUpIcon,
   CheckIcon,
@@ -14,6 +14,7 @@ import {
   TriangleAlertIcon,
   ChevronRightIcon,
   CircleDashedIcon,
+  CpuIcon,
   CircleIcon,
   ExternalLinkIcon,
   ImagePlusIcon,
@@ -72,6 +73,7 @@ import {
 import {
   canPause,
   checkType,
+  goalDevices,
   goalNow,
   goalProgress,
   goalsBefore,
@@ -228,6 +230,34 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
       {children}
     </div>
+  );
+}
+
+function DetailSection({
+  label,
+  count,
+  children,
+}: {
+  label: string;
+  count?: string | number;
+  children: ReactNode;
+}) {
+  return (
+    <details className="group/detail border-t border-border/60 pt-2">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm py-0.5 text-xs font-medium hover:text-primary">
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/detail:rotate-90"
+        />
+        <span>{label}</span>
+        {count != null ? (
+          <span className="ml-auto text-2xs font-normal text-muted-foreground tabular-nums">
+            {count}
+          </span>
+        ) : null}
+      </summary>
+      <div className="mt-2 [overflow-wrap:anywhere]">{children}</div>
+    </details>
   );
 }
 
@@ -1511,6 +1541,7 @@ export function GoalForm({
 }
 
 function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
+  const gt = useGT();
   const titleOf = (id: string) =>
     goals.flatMap((g) => g.tasks).find((t) => t.id === id)?.title ?? "a later task";
   const { busy, error, act } = useAction();
@@ -1566,7 +1597,10 @@ function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
       ))}
       <Failure text={error} />
       {loose.length + settled.length > 0 ? (
-        <Field label="Loose ends">
+        <DetailSection
+          label={gt`Loose ends`}
+          count={`${loose.length} open · ${settled.length} resolved`}
+        >
           <ul className="list-disc space-y-0.5 pl-4 text-xs">
             {[...loose, ...settled].map((item) => (
               <li key={item.id}>
@@ -1581,16 +1615,16 @@ function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
               </li>
             ))}
           </ul>
-        </Field>
+        </DetailSection>
       ) : null}
       {extras.length > 0 ? (
-        <Field label="Also improved">
+        <DetailSection label={gt`Also improved`} count={extras.length}>
           <ul className="list-disc space-y-0.5 pl-4 text-xs">
             {extras.map((item) => (
               <li key={item.id}>{plain(item.text)}</li>
             ))}
           </ul>
-        </Field>
+        </DetailSection>
       ) : null}
     </>
   );
@@ -1598,6 +1632,7 @@ function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
 
 /** Goals that have to finish first. Waits set on a single task are changed with that task. */
 function Before({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
+  const gt = useGT();
   const { busy, error, act } = useAction();
   const { tree } = useGoals();
   const before = goalsBefore(goal, goals);
@@ -1606,7 +1641,7 @@ function Before({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
     (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => [w.goal.id, w.text]),
   );
   return (
-    <Field label="Starts after">
+    <DetailSection label={gt`Starts after`} count={before.length}>
       <ul className="space-y-1">
         {before.map((g) => (
           <li key={g.id} className="flex items-center gap-2 text-sm">
@@ -1636,7 +1671,7 @@ function Before({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
         ))}
       </ul>
       <Failure text={error} />
-    </Field>
+    </DetailSection>
   );
 }
 
@@ -1650,6 +1685,7 @@ export function GoalDetails({
   /** Opens with a new task for this session. */
   addFor?: string;
 }) {
+  const gt = useGT();
   const { busy, error, act } = useAction();
   const [mode, setMode] = useState<"view" | "edit" | "task" | "remove" | "reopen">(
     addFor ? "task" : "view",
@@ -1677,28 +1713,34 @@ export function GoalDetails({
         <p className="text-sm whitespace-pre-wrap">{goal.result}</p>
       </Field>
       {goal.doneWhen.length > 0 ? (
-        <Field label="Done when">
+        <DetailSection
+          label={gt`Done when`}
+          count={`${goal.doneWhen.filter((line) => line.met).length} of ${goal.doneWhen.length} met`}
+        >
           <DoneWhen goal={goal} />
-        </Field>
+        </DetailSection>
       ) : null}
       {goal.boundaries ? (
-        <Field label="Boundaries">
+        <DetailSection label={gt`Boundaries`}>
           <p className="text-sm whitespace-pre-wrap">{goal.boundaries}</p>
-        </Field>
+        </DetailSection>
       ) : null}
       {goal.approach ? (
-        <Field label="Suggested">
+        <DetailSection label={gt`Suggested`}>
           <p className="text-sm whitespace-pre-wrap">{goal.approach}</p>
-        </Field>
+        </DetailSection>
       ) : null}
       {tasks.length > 0 ? (
-        <Field label={["Tasks and sessions", pausedTasks(goal)].filter(Boolean).join(" · ")}>
+        <DetailSection
+          label={gt`Tasks and sessions`}
+          count={[tasks.length, pausedTasks(goal)].filter(Boolean).join(" · ")}
+        >
           <ul className="space-y-2">
             {tasks.map((task) => (
               <TaskRow key={task.id} goal={goal} task={task} />
             ))}
           </ul>
-        </Field>
+        </DetailSection>
       ) : null}
       <Before goal={goal} goals={goals} />
       {mode === "task" && !addFor ? (
@@ -1823,11 +1865,14 @@ function GoalCard({
   goal,
   goals,
   flat = false,
+  first,
 }: {
   goal: Goal;
   goals: readonly Goal[];
   flat?: boolean;
+  first?: GoalTask | undefined;
 }) {
+  const gt = useGT();
   const { tone, label } = goalStatus(goal);
   const { picked, tree } = useGoals();
   const open = picked === goal.id;
@@ -1837,7 +1882,9 @@ function GoalCard({
     if (open) card.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
   const { done, total } = goalProgress(goal);
-  const now = plain(goalNow(goal));
+  const now = plain(goalNow(goal, first));
+  const devices = goalDevices(goal, first);
+  const paused = pausedTasks(goal);
   const waits = (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
   return (
     <article
@@ -1858,20 +1905,25 @@ function GoalCard({
         />
         <span className="min-w-0 flex-1 space-y-1">
           <span className="flex items-start justify-between gap-2">
-            <span className="text-sm leading-tight font-medium">{goal.title}</span>
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-sm leading-tight font-medium [overflow-wrap:anywhere]">
+                {goal.title}
+              </span>
+              {devices.map((label) => (
+                <DeviceBadge key={label} label={label} />
+              ))}
+            </span>
             <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", TONES[tone].text)}>
               <span className={cn("size-2 rounded-full", TONES[tone].dot)} />
               {label}
             </span>
           </span>
           {open ? null : <span className="line-clamp-2 text-xs text-muted-foreground">{now}</span>}
-          {open
-            ? null
-            : waits.map((text) => (
-                <span key={text} className="block text-xs text-muted-foreground">
-                  {text}
-                </span>
-              ))}
+          {!open && waits.length > 0 ? (
+            <span className="block truncate text-xs text-muted-foreground">
+              {waits.length === 1 ? waits[0] : gt`Waiting on ${waits.length} other goals`}
+            </span>
+          ) : null}
           {total > 0 && goal.status !== "done" ? (
             <span className="flex items-center gap-2">
               <span className="flex h-1 flex-1 gap-0.5" aria-hidden>
@@ -1884,7 +1936,7 @@ function GoalCard({
               </span>
               <span className="text-[11px] text-muted-foreground tabular-nums">
                 {done} of {total} done
-                {pausedTasks(goal) ? ` · ${pausedTasks(goal)}` : ""}
+                {paused && label !== paused ? ` · ${paused}` : ""}
               </span>
             </span>
           ) : null}
@@ -1919,7 +1971,7 @@ function Folder({ folder, goals }: { folder: GoalFolder; goals: readonly Goal[] 
         />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold">{folder.name}</span>
         {folder.needs > 0 ? (
-          <span className="rounded-full bg-muted px-1.5 text-[11px] font-medium text-foreground">
+          <span className="rounded-full bg-muted px-1.5 text-2xs font-medium text-foreground">
             {folder.needs} to check
           </span>
         ) : null}
@@ -2015,51 +2067,96 @@ export function useTaskLayout() {
   return useLocalStorage("t3:tasks-layout", previous ? "queue" : "folders", TaskLayout);
 }
 
-function MainGoals({ board }: { board: GoalBoard }) {
-  const { active, queued } = taskQueue(board);
-  // Each goal takes its first position in the queue, even when multiple tasks belong to it.
-  const ordered = new Set<Goal>();
-  const paused: Goal[] = [];
-  for (const row of [...active, ...queued]) ordered.add(row.goal);
-  for (const goal of board.goals) {
-    if (goal.status === "done" || ordered.has(goal)) continue;
-    if (goal.status === "paused" || goalStatus(goal).tone === "paused") paused.push(goal);
-    else ordered.add(goal);
-  }
-
+function DeviceBadge({ label }: { label: string }) {
   return (
-    <section aria-label="Main goals" className="space-y-2">
-      {[...ordered, ...paused].map((goal) => (
-        <GoalCard key={goal.id} goal={goal} goals={board.goals} flat />
-      ))}
+    <span className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 text-2xs leading-tight text-muted-foreground">
+      <CpuIcon aria-hidden className="size-3 shrink-0" />
+      {label}
+    </span>
+  );
+}
+
+function StatusHeading({ label, tone, count }: { label: string; tone: GoalTone; count: number }) {
+  return (
+    <h3 className="flex items-center gap-2 px-1 text-xs font-semibold">
+      <span className={cn("size-2 rounded-full", TONES[tone].dot)} aria-hidden />
+      {label}
+      <span className="rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground tabular-nums">
+        {count}
+      </span>
+      <span aria-hidden className="h-px flex-1 bg-border" />
+    </h3>
+  );
+}
+
+function MainGoals({ board }: { board: GoalBoard }) {
+  const gt = useGT();
+  const goalGroups = [
+    ["working", gt`Working`],
+    ["waiting", gt`Waiting`],
+    ["attention", gt`Needs attention`],
+    ["draft", gt`Drafts`],
+    ["paused", gt`Paused`],
+  ] as const;
+
+  const { active, queued } = taskQueue(board);
+  // Retain the first scheduled task for both the card order and its hardware hint.
+  const first = new Map<Goal, GoalTask>();
+  for (const row of [...active, ...queued]) {
+    if (!first.has(row.goal)) first.set(row.goal, row.task);
+  }
+  const groups = new Map<GoalTone, Goal[]>();
+  for (const goal of new Set([...first.keys(), ...board.goals])) {
+    if (goal.status === "done") continue;
+    const tone = goal.status === "paused" ? "paused" : goalStatus(goal).tone;
+    const key = tone === "problem" ? "attention" : tone;
+    const group = groups.get(key) ?? [];
+    group.push(goal);
+    groups.set(key, group);
+  }
+  return (
+    <section aria-label={gt`Main goals`} className="space-y-5">
+      {goalGroups.map(([tone, label]) => {
+        const goals = groups.get(tone);
+        return goals ? (
+          <section key={tone} aria-label={label} className="space-y-2">
+            <StatusHeading label={label} tone={tone} count={goals.length} />
+            {goals.map((goal) => (
+              <GoalCard
+                key={goal.id}
+                goal={goal}
+                goals={board.goals}
+                first={first.get(goal)}
+                flat
+              />
+            ))}
+          </section>
+        ) : null;
+      })}
     </section>
   );
 }
 
 function QueueList({
   label,
+  tone,
   entries,
   openGoal,
   numbered = false,
 }: {
   label: string;
+  tone: GoalTone;
   entries: QueueEntry[];
   openGoal: (id: string) => void;
   numbered?: boolean;
 }) {
   if (!entries.length) return null;
   return (
-    <section className="space-y-1" aria-label={label}>
-      <h3 className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
-        {label}
-        <span className="rounded-full bg-muted px-1.5 text-[11px] tabular-nums">
-          {entries.length}
-        </span>
-      </h3>
+    <section className="space-y-2" aria-label={label}>
+      <StatusHeading label={label} count={entries.length} tone={tone} />
       <ol className="divide-y divide-border/60 rounded-lg border border-border/70">
         {entries.map(({ goal, task, tone }, index) => {
           const why = pauseText(task) || task.held || (task.wait === "Working" ? null : task.wait);
-          const hardware = taskHardware(task);
           const device = taskDevice(task);
           return (
             <li key={task.id} className="flex items-start gap-2 px-2.5 py-2">
@@ -2084,18 +2181,11 @@ function QueueList({
                       className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform group-open/entry:rotate-90"
                     />
                   </span>
-                  <span className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
                     <span className="truncate" title={goal.title}>
                       {goal.title}
                     </span>
-                    {device && !why?.startsWith("Waiting for the") ? (
-                      <span
-                        title={hardware ?? device}
-                        className="ml-auto max-w-[55%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-[11px]"
-                      >
-                        {device}
-                      </span>
-                    ) : null}
+                    {device && goal.status !== "paused" ? <DeviceBadge label={device} /> : null}
                   </span>
                   {why ? (
                     <span
@@ -2133,15 +2223,32 @@ function QueueList({
 }
 
 function TaskQueue({ board, openGoal }: { board: GoalBoard; openGoal: (id: string) => void }) {
+  const gt = useGT();
   const rows = taskQueue(board);
   const [showDone, setShowDone] = useState(false);
   return (
     <div className="space-y-4" data-task-queue>
-      <QueueList label="Active" entries={rows.active} openGoal={openGoal} />
-      <QueueList label="Queued" entries={rows.queued} numbered openGoal={openGoal} />
-      <QueueList label="Waiting" entries={rows.waiting} openGoal={openGoal} />
-      <QueueList label="Needs attention" entries={rows.attention} openGoal={openGoal} />
-      <QueueList label="Paused or on hold" entries={rows.paused} openGoal={openGoal} />
+      <QueueList label={gt`Active`} tone="working" entries={rows.active} openGoal={openGoal} />
+      <QueueList
+        label={gt`Queued`}
+        tone="waiting"
+        entries={rows.queued}
+        numbered
+        openGoal={openGoal}
+      />
+      <QueueList label={gt`Waiting`} tone="waiting" entries={rows.waiting} openGoal={openGoal} />
+      <QueueList
+        label={gt`Needs attention`}
+        tone="attention"
+        entries={rows.attention}
+        openGoal={openGoal}
+      />
+      <QueueList
+        label={gt`Paused or on hold`}
+        tone="paused"
+        entries={rows.paused}
+        openGoal={openGoal}
+      />
       {rows.unplanned.map((goal) => (
         <GoalCard key={goal.id} goal={goal} goals={board.goals} />
       ))}
@@ -2152,7 +2259,7 @@ function TaskQueue({ board, openGoal }: { board: GoalBoard; openGoal: (id: strin
           </summary>
           {showDone ? (
             <div className="pt-2">
-              <QueueList label="Done" entries={rows.done} openGoal={openGoal} />
+              <QueueList label={gt`Done`} tone="done" entries={rows.done} openGoal={openGoal} />
             </div>
           ) : null}
         </details>

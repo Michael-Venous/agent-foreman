@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   goalNow,
+  goalDevices,
   canPause,
   checkType,
   heldSteps,
@@ -275,18 +276,33 @@ describe("a paused task", () => {
 });
 
 describe("hardware", () => {
+  it("summarizes current reservations and keeps future device choices distinct", () => {
+    const next = task({ id: "future", status: "waiting", devices: ["colab", "laptop"] });
+    const live = task({ has: ["3090", "4060"], devices: ["3090", "4060"], allDevices: true });
+    const tasks = [
+      next,
+      live,
+      task({ id: "other", devices: ["mac"], shared: true }),
+      task({ id: "past", status: "done", has: ["3080"] }),
+    ];
+    expect(goalDevices(goal({ tasks }))).toEqual(["Assigned 3090 Ti + 4060 Ti", "Shared Apple M4"]);
+    expect(goalDevices(goal({ tasks, status: "paused" }))).toEqual([]);
+    expect(goalDevices(goal({ tasks: [task(), next] }))).toEqual([]);
+    expect(goalDevices(goal({ tasks: [next] }))).toEqual(["Needs Colab slot or Intel Arc 140V"]);
+  });
+
   it("says what a task needs, then what it was given", () => {
     const plan = { devices: ["3090", "mac"], heavy: true };
     const waiting = { ...plan, heavy: false, status: "waiting" } as const;
     expect(taskHardware(task({ ...plan, status: "waiting" }))).toBe(
-      "Needs the 3090 or Mac, much memory",
+      "Needs 3090 Ti or Apple M4, much memory",
     );
     expect(taskHardware(task({ ...waiting, allDevices: true, has: ["mac"] }))).toBe(
-      "Needs the 3090 and Mac",
+      "Needs 3090 Ti + Apple M4",
     );
-    expect(taskHardware(task({ ...waiting, has: ["mac"] }))).toBe("Next on the Mac");
-    expect(taskHardware(task({ ...plan, has: ["mac"], heavy: false }))).toBe("Has the Mac");
-    expect(taskHardware(task({ devices: ["mac"], shared: true }))).toBe("Shares the Mac");
+    expect(taskHardware(task({ ...waiting, has: ["mac"] }))).toBe("Next on Apple M4");
+    expect(taskHardware(task({ ...plan, has: ["mac"], heavy: false }))).toBe("Assigned Apple M4");
+    expect(taskHardware(task({ devices: ["mac"], shared: true }))).toBe("Shared Apple M4");
     expect(taskHardware(task({ ...plan, status: "stuck", shared: true }))).toBeNull();
     expect(taskHardware(task({ ...plan, status: "done" }))).toBeNull();
     expect(taskHardware(task({ devices: [] }))).toBeNull();

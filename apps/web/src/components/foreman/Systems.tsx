@@ -5,7 +5,7 @@ import { cn } from "~/lib/utils";
 import { useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
-import { deviceNames } from "./HardwarePolicy";
+import { gpuName } from "./deviceNames";
 import { pollJson, requestJson } from "./nodeGraphApi";
 import { isSystemsPopoutWindow, openSystemsPopout } from "./nodesPopoutBridge";
 import { useResources, type Device } from "./SessionOverview";
@@ -69,14 +69,7 @@ function DeviceRow({
   const linked =
     active.find((t) => t.id === holder?.contact) ?? active.find((t) => t.id === holder?.root);
   const mine = !!device.personal;
-  const name =
-    device.id === "colab"
-      ? "Notebook GPU slot"
-      : device.id === "mac"
-        ? "Apple M4"
-        : device.id === "laptop"
-          ? "Intel Arc 140V"
-          : (deviceNames[device.id] ?? device.id);
+  const name = device.id === "colab" ? "Notebook GPU slot" : gpuName(device.id);
   const busy = device.busy || (metric?.utilization ?? 0) > 5;
   const isAutoHold = holder?.autoHold === true;
   const state = mine

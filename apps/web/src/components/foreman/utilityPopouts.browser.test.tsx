@@ -124,7 +124,8 @@ it("loads open goals and their folders on the Tasks page after the opener closes
     items: [],
     after: [],
     proofs: [],
-    doneWhen: [],
+    doneWhen: [{ id: "r-one", text: "Pass the ridge check", met: false }],
+    boundaries: "Keep the original terrain",
     tasks: [
       {
         id: "t-one",
@@ -202,7 +203,19 @@ it("loads open goals and their folders on the Tasks page after the opener closes
     .element(main.getByRole("button", { name: "Pause “Edit terrain heights”" }))
     .not.toBeInTheDocument();
   await main.getByText("Alpine", { exact: true }).click();
-  await expect.element(main.getByText("Edit terrain heights", { exact: true })).toBeVisible();
+  const task = main.getByText("Edit terrain heights", { exact: true });
+  const requirement = main.getByText("Pass the ridge check");
+  await expect.element(task).not.toBeVisible();
+  await expect.element(requirement).not.toBeVisible();
+  await expect.element(main.getByText("Keep the original terrain")).not.toBeVisible();
+  await main.getByText("Done when", { exact: true }).click();
+  await expect.element(requirement).toBeVisible();
+  await expect.element(task).not.toBeVisible();
+  await main.getByText("Tasks and sessions", { exact: true }).click();
+  await expect.element(task).toBeVisible();
+  await main.getByText("Done when", { exact: true }).click();
+  await expect.element(requirement).not.toBeVisible();
+  await expect.element(task).toBeVisible();
   await main.getByText("Alpine", { exact: true }).click();
   await page.getByRole("button", { name: "Folders", exact: true }).click();
   await expect.element(page.getByRole("button", { name: /Blender, 1 goal/ })).toBeVisible();

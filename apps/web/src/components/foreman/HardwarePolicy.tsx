@@ -1,15 +1,8 @@
-import { reservationDevices, type ReservationDevice } from "@t3tools/shared/reservationDevices";
+import { reservationDevices } from "@t3tools/shared/reservationDevices";
 import { useState } from "react";
 
-export const deviceNames: Record<string, string> = {
-  "4060": "4060 Ti",
-  "3090": "3090 Ti",
-  "3080": "3080 Ti",
-  "7600": "RX 7600",
-  mac: "Mac mini",
-  laptop: "Laptop",
-  colab: "Google Colab",
-} satisfies Record<ReservationDevice, string>;
+import { deviceNames } from "./deviceNames";
+
 const devices: string[] = [...reservationDevices];
 export type HardwarePolicy = {
   allowed?: string[];

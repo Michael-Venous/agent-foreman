@@ -740,6 +740,7 @@ it("shows the same flat queue in the drawer, persists it and keeps scheduled tas
         expect.stringContaining("Next job"),
         expect.stringContaining("Late job"),
       ]);
+      await expect.element(page.getByText("Assigned 4060 Ti")).toBeVisible();
       await page.getByText("First render", { exact: true }).click();
       await expect.element(page.getByText("Inspect the light")).toBeVisible();
       await expect
@@ -790,7 +791,12 @@ it("shows each goal card once with active goals first, queued goals in order and
           title: "Terrain",
           status: "active",
           tasks: [
-            makeTask("a", "Generate", { status: "working" }),
+            makeTask("a", "Generate", {
+              status: "working",
+              has: ["3090", "4060"],
+              devices: ["3090", "4060"],
+              allDevices: true,
+            }),
             makeTask("b", "Compare", { status: "preparing" }),
             makeTask("q2", "Check", { status: "waiting" }),
             makeTask("c", "Hidden", { status: "cancelled" }),
@@ -800,8 +806,8 @@ it("shows each goal card once with active goals first, queued goals in order and
           title: "Water",
           status: "active",
           tasks: [
-            makeTask("q3", "Simulate", { status: "waiting" }),
-            makeTask("q4", "Export", { status: "waiting" }),
+            makeTask("q4", "Export", { status: "waiting", devices: ["mac"] }),
+            makeTask("q3", "Simulate", { status: "waiting", devices: ["3080"] }),
           ],
         }),
         makeGoal("task-paused", {
@@ -816,7 +822,6 @@ it("shows each goal card once with active goals first, queued goals in order and
                 by: "owner",
                 at: 1,
                 thread: null,
-                link: null,
               },
             }),
           ],
@@ -844,6 +849,22 @@ it("shows each goal card once with active goals first, queued goals in order and
         expect.stringMatching(/^Film/),
         expect.stringMatching(/^Stars/),
       ]);
+      const groups = document.querySelectorAll('[aria-label="Main goals"] > section');
+      expect(
+        Array.from(groups, (g) => [
+          g.getAttribute("aria-label"),
+          g.querySelectorAll("article").length,
+        ]),
+      ).toEqual([
+        ["Working", 1],
+        ["Waiting", 2],
+        ["Needs attention", 1],
+        ["Paused", 2],
+      ]);
+      expect(rows[0]?.textContent).toContain("Assigned 3090 Ti + 4060 Ti");
+      expect(rows[1]?.textContent).toContain("Needs 3080 Ti");
+      expect(rows[1]?.textContent).toContain("Simulate");
+      expect(rows[1]?.textContent).not.toContain("Apple M4");
       expect(rows[0]?.textContent).toContain("Working");
       expect(rows[0]?.textContent).toContain("Generate");
       expect(rows[0]?.textContent).toContain("0 of 3 done");

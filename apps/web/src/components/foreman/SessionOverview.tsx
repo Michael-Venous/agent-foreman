@@ -11,7 +11,8 @@ import {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useDelegatedUnderParent, useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
-import { SessionHardware, deviceNames as names, type HardwarePolicy } from "./HardwarePolicy";
+import { deviceNames as names } from "./deviceNames";
+import { SessionHardware, type HardwarePolicy } from "./HardwarePolicy";
 import { pollJson, requestJson } from "./nodeGraphApi";
 import { activity, groups, listedSessions, type Group } from "./sessionActivity";
 

@@ -1,4 +1,5 @@
 import { isResultWithChanges } from "./checkFormat";
+import { gpuName } from "./deviceNames";
 import type { Goal, GoalItem, GoalProof, GoalTask } from "./goalsStore";
 
 export type GoalTone =
@@ -36,21 +37,36 @@ export function taskTone(goal: Goal, task: GoalTask): GoalTone {
   return asked.length > 0 || (task.wait && HELD.test(task.wait)) ? "waiting" : "working";
 }
 
-const deviceName = (id: string) => (id === "mac" ? "Mac" : id);
-
-/** The hardware a task has or needs, or null when there is nothing to say. */
+/** Assignment and eligibility are different, especially for multi-device jobs. */
 export function taskDevice(task: GoalTask): string | null {
-  if (task.status === "done" || task.status === "cancelled" || task.status === "stuck") return null;
-  const names = (devices: readonly string[], word: string) =>
-    devices.map(deviceName).join(` ${word} `);
+  if (
+    task.status === "done" ||
+    task.status === "cancelled" ||
+    task.status === "stuck" ||
+    task.pause ||
+    task.held
+  )
+    return null;
   const { devices, has = [] } = task;
-  return !devices?.length
-    ? null
-    : task.shared
-      ? `Shares the ${names(devices, "and")}`
-      : has.length > 0 && (running(task) || !task.allDevices)
-        ? `${running(task) ? "Has" : "Next on"} the ${names(has, "and")}`
-        : `Needs the ${names(devices, task.allDevices ? "and" : "or")}`;
+  if (has.length && (running(task) || !task.allDevices || has.length === devices?.length)) {
+    return `${running(task) ? "Assigned" : "Next on"} ${has.map(gpuName).join(" + ")}`;
+  }
+  if (!devices?.length) return null;
+  if (task.shared && running(task)) return `Shared ${devices.map(gpuName).join(" + ")}`;
+  return `Needs ${devices.map(gpuName).join(task.allDevices ? " + " : " or ")}`;
+}
+
+/** Show every current assignment, but never advertise the whole backlog as active hardware. */
+export function goalDevices(goal: Goal, first?: GoalTask): string[] {
+  if (goal.status !== "active") return [];
+  const tasks = liveTasks(goal).filter(
+    (t) => t.status !== "done" && t.status !== "stuck" && !t.pause && !t.held,
+  );
+  const assigned = tasks.filter((t) => t.has?.length || (running(t) && t.shared));
+  if (assigned.length) return [...new Set(assigned.map(taskDevice).filter((d) => d !== null))];
+  const next = first ?? tasks.find(running) ?? tasks.find((t) => t.status === "waiting");
+  const label = next && taskDevice(next);
+  return label ? [label] : [];
 }
 
 export function taskHardware(task: GoalTask): string | null {
@@ -281,7 +297,7 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
 }
 
 /** One line on what is happening now, for a closed card. */
-export function goalNow(goal: Goal): string {
+export function goalNow(goal: Goal, first?: GoalTask): string {
   if (goal.status === "draft") return goal.result;
   if (goal.status === "done" || goal.status === "review") return goal.summary ?? goal.result;
   const need = ownerNeeds(goal).find(blocks);
@@ -289,6 +305,7 @@ export function goalNow(goal: Goal): string {
   const tasks = liveTasks(goal);
   const current =
     tasks.find((t) => t.status === "stuck" && !t.pause) ??
+    first ??
     tasks.find((t) => running(t) && !t.pause) ??
     tasks.find((t) => t.pause) ??
     tasks.find((t) => t.status === "waiting");
