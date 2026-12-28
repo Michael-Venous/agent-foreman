@@ -679,10 +679,16 @@ const GoalReportTool = Tool.make("goal_report", {
       description: "On `done`: the version of the agreed result you compared yours with.",
     }),
     deviations: Schema.optional(
-      Schema.Array(Schema.Struct({ part: Schema.String, text: Schema.String })),
+      Schema.Array(
+        Schema.Struct({
+          part: Schema.String,
+          text: Schema.String,
+          kind: Schema.optional(Schema.Literals(["unmet", "proposed"])),
+        }),
+      ),
     ).annotate({
       description:
-        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none. Start with Unmet: when the work is only missing, failed or blocked and nothing replaces it; the manager gets that.",
+        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none. kind: unmet when it is missing, failed or blocked; proposed when you made it, or want it, another way. The manager gets both, and only the owner can allow either.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])).annotate({
       description:

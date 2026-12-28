@@ -8,7 +8,8 @@ export interface BatchPolicy {
   readonly devices: readonly GoalDevice[];
   readonly minutes: number;
   readonly scope: string;
-  readonly validMinutes: number;
+  /** Ignored. A grant used to end by the clock; saved ones and older callers still name it. */
+  readonly validMinutes?: number | undefined;
   readonly portable?:
     | {
         readonly runner: string;
@@ -19,7 +20,8 @@ export interface BatchPolicy {
 }
 
 export interface BatchGrant extends BatchPolicy {
-  readonly until: number;
+  /** Only on grants saved before they lasted as long as the task. Those keep the end they had. */
+  readonly until?: number;
   readonly unavailable?: string;
   readonly request?: {
     readonly minutes: number;
@@ -30,20 +32,36 @@ export interface BatchGrant extends BatchPolicy {
   } | null;
 }
 
-export function grantFor(policy: BatchPolicy, now: number): BatchGrant {
+const lapsed = (grant: BatchGrant, now: number) => grant.until !== undefined && now >= grant.until;
+
+/** A grant that no longer lets its session ask for a device. */
+export const batchLapsed = (task: GoalTask, now: number) =>
+  !!task.progress.batch && lapsed(task.progress.batch, now);
+
+/** When it ends, in words. */
+export const batchEnd = (grant: BatchGrant) =>
+  grant.until === undefined
+    ? "until this task ends, pauses or the manager revokes it"
+    : `until ${DateTime.formatIso(DateTime.makeUnsafe(grant.until))}`;
+
+/** The changes that end a grant with its task's work. A device it asked for goes back too. */
+export const withoutBatch = (task: GoalTask) =>
+  task.progress.batch
+    ? {
+        ...(task.progress.batch.request ? { devices: [], has: [] } : {}),
+        progress: { ...task.progress, batch: null },
+      }
+    : {};
+
+export function grantFor(policy: BatchPolicy): BatchGrant {
   if (
     !policy.scope.trim() ||
     !policy.devices.length ||
     !Number.isInteger(policy.minutes) ||
     policy.minutes < 1 ||
-    policy.minutes > 60 ||
-    !Number.isInteger(policy.validMinutes) ||
-    policy.validMinutes < policy.minutes ||
-    policy.validMinutes > 1440
+    policy.minutes > 60
   )
-    throw new Error(
-      "Give a batch scope, allowed devices, a 1–60 minute limit and validity up to 1440 minutes.",
-    );
+    throw new Error("Give a batch scope, allowed devices and a 1–60 minute limit per batch.");
   if (
     policy.devices.includes("colab") !== !!policy.portable ||
     (policy.portable &&
@@ -54,11 +72,8 @@ export function grantFor(policy: BatchPolicy, now: number): BatchGrant {
     throw new Error(
       "Colab requires an explicit portable runner, permitted inputs and output location.",
     );
-  return {
-    ...policy,
-    devices: [...new Set(policy.devices)],
-    until: now + policy.validMinutes * 60000,
-  };
+  const { validMinutes: _, ...lasting } = policy;
+  return { ...lasting, devices: [...new Set(policy.devices)] };
 }
 
 export function batchInstructions(task: GoalTask) {
@@ -66,14 +81,14 @@ export function batchInstructions(task: GoalTask) {
   if (!grant) return "";
   const pack = grant.portable;
   return [
-    `Renewable device window through ${DateTime.formatIso(DateTime.makeUnsafe(grant.until))} for ${grant.scope} only. Prepare offline, then goal_report state ready, minutes up to ${grant.minutes}, devices from ${grant.devices.join(", ")}, text naming the prepared batch. Wait for assignment and use t3_resources. Drop immediately after verifying results. No new permissions or additional work.`,
+    `Repeat device batches are approved ${batchEnd(grant)}, for ${grant.scope} only. Prepare offline, then goal_report state ready, minutes up to ${grant.minutes}, devices from ${grant.devices.join(", ")}, text naming the prepared batch. Wait for assignment and use t3_resources. Drop immediately after verifying results. No new permissions or additional work.`,
     ...(pack
       ? [
           `Portable runner ${pack.runner}. Only ${pack.inputs}. Results ${pack.output}. Verify paid account and CUDA, check inputs and preserve originals. If Colab fails, confirm remote teardown or no allocation, drop colab, then report state unavailable with the reason to request an approved local alternative. No top-ups.`,
         ]
       : []),
     ...(task.wait?.startsWith("Batch expired") ? [task.wait] : []),
-    ...(grant.unavailable ? [`Colab blocked for this window: ${grant.unavailable}`] : []),
+    ...(grant.unavailable ? [`Colab blocked for this grant: ${grant.unavailable}`] : []),
   ].join("\n");
 }
 
@@ -91,7 +106,7 @@ export function requestBatch(
   const grant = task.progress.batch;
   if (
     !grant ||
-    now >= grant.until ||
+    lapsed(grant, now) ||
     task.status !== "working" ||
     task.kind !== "work" ||
     task.shared ||
@@ -154,7 +169,7 @@ export function expireBatches(
     if (!batch || !request || task.pause || task.status !== "working" || !task.devices?.length)
       continue;
     const expires = Math.min(
-      batch.until,
+      batch.until ?? Infinity,
       request.grantedAt === undefined ? Infinity : request.grantedAt + request.minutes * 60000,
     );
     if (now < expires) continue;

@@ -387,7 +387,7 @@ describe("goal actions", () => {
       { action: "save_goal", title: "Film", result: "Cut" },
       { action: "save_task", goalId: "#1", title: "Bake", devices: ["3090", "3080"], heavy: true },
       { action: "save_task", goalId: "#1", title: "Edit", after: ["#2"], devices: [] },
-      { action: "hold", taskId: "#3", text: "until the bake is reviewed" },
+      { action: "hold", taskId: "#3", text: "until the bake is reviewed", until: "#2" },
     ]);
     expect(kicks).toBe(1);
     const film = store.listGoals().find((g) => g.title === "Film")!;
@@ -416,10 +416,15 @@ describe("goal actions", () => {
     const taskId = only().tasks[0]!.id;
     await expect(act({ action: "hold", taskId })).rejects.toThrow("reason");
     await expect(act({ action: "hold", taskId, text: "x" }, worker)).rejects.toThrow("manager");
-    await act({ action: "hold", taskId, text: "disk is full" }, manager);
-    expect(describeGoals(store.listGoals())).toContain("On hold: disk is full");
+    const hold = { action: "hold", taskId, text: "disk is full" } as const;
+    await expect(act(hold, manager)).rejects.toThrow("Say in until what ends it");
+    await expect(act({ ...hold, until: "when it fits" }, manager)).rejects.toThrow("can't see");
+    await expect(act({ ...hold, until: taskId }, manager)).rejects.toThrow("never end");
+    await act({ ...hold, until: "owner" }, manager);
+    expect(describeGoals(store.listGoals())).toContain("On hold until owner: disk is full");
     await act({ action: "release", taskId }, manager);
     expect(store.getTask(taskId)!.held).toBeNull();
+    expect(store.getTask(taskId)!.progress.hold).toBeNull();
   });
 
   it("accepts a Colab alternative but prevents shared notebook reservations", async () => {

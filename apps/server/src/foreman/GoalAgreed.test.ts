@@ -260,9 +260,16 @@ describe("the agreed result", () => {
     const deviations = [{ part: "Film 18", text: "the helper made a tree crash instead" }];
     expect(report({ ...done, version: 2, deviations })).toContain("Not done yet");
     expect(films().status).toBe("working");
-    expect(open()[0]).toMatchObject({ parts: ["Film 18"], files: ["/x/18.mp4"] });
+    expect(open()[0]).toMatchObject({ forManager: true, parts: null, files: ["/x/18.mp4"] });
+    const text = "Film 18 crashes into a tree. Keep that?";
+    await act({ action: "answer", itemId: open()[0]!.id, askOwner: true, text });
+    expect(open()[0]).toMatchObject({ text, parts: ["Film 18"], files: ["/x/18.mp4"] });
     await act({ action: "answer", itemId: open()[0]!.id, text: "no, make the original" }, "owner");
-    expect(report({ ...done, version: 3, deviations })).toContain("Not done yet");
+    expect(report({ ...done, version: 3, deviations })).toMatch(
+      /The owner answered this.*no, make the original/,
+    );
+    expect(open()).toEqual([]);
+    report({ state: "question", text: "The tree again?", parts: ["Film 18"] });
     await act({ action: "answer", itemId: open()[0]!.id, text: "fine, leave the tree" }, "owner");
     expect(report({ ...done, version: 4, deviations })).toContain("Recorded");
     expect(films()).toMatchObject({ status: "done" });
@@ -310,7 +317,7 @@ describe("the agreed result", () => {
     expect(report({ ...done, deviations: [{ part: "Film 25", text: "a day chase" }] })).toContain(
       "Not done yet",
     );
-    expect(open()).toMatchObject([{ parts: ["Film 25"] }]);
+    expect(open()).toMatchObject([{ about: "Film 25", forManager: true }]);
   });
 });
 
@@ -808,7 +815,7 @@ describe("Terraris revamp, i-21c279f9 and i-532f8afa", () => {
       deviations: [{ part, text: words }],
     });
     expect(result).toContain("Not done yet");
-    expect(open()[0]?.parts).toEqual([part]);
+    expect(open()[0]).toMatchObject({ about: part, forManager: true });
     expect(version()).toBe(before);
     expect(allowed(store, goalId, part)).toBeNull();
   });
@@ -1104,30 +1111,118 @@ describe("work reported done that is only unmet", () => {
     expect(open()[0]).toMatchObject({ forManager: false, parts: grid.map((d) => d.part) });
   });
 
-  it("leaves a changed guard, substitutes and unclear or owner decisions with the owner", () => {
-    expect(done(stream)).toContain("The owner decides this first");
-    expect(open()).toMatchObject([{ forManager: false, parts: stream.map((d) => d.part) }]);
-    expect(isUnmet(stream.slice(0, 2).map((d) => ({ ...d, part: "Solver" })))).toBe(true);
-    for (const text of [
-      "The helper made a tree crash instead.",
-      "Unmet: used 16 samples.",
-      "Not run on M4, ran on M3.",
-      "Not met. The threshold was lowered to 7.",
-      "Failed, so the safety stop is off.",
-      "Blocked: awaiting approval.",
-      "Blocked until the owner picks a cut.",
-      "Not started: needs $40 of rental.",
-      "Not done: the upload to Gumroad.",
-      "Unmet: the public release.",
-      "Unmet. Ship it anyway?",
-      "Four of five views passed.",
-      "7.05",
-      "",
-    ]) {
-      expect(isUnmet([{ part: "Film 18", text }]), text).toBe(false);
-      expect(isUnmet([...grid, { part: "Film 18", text }]), text).toBe(false);
-    }
-    expect(isUnmet([{ part: "Safety stop", text: "Not met." }])).toBe(false);
-    expect(isUnmet([])).toBe(false);
+  it("asks the manager first about a changed guard, substitutes and unclear differences", () => {
+    expect(done(stream)).toContain("The manager has this as");
+    const [asked] = open() as [GoalItem];
+    expect(open()).toHaveLength(1);
+    expect(asked).toMatchObject({ forManager: true, parts: null });
+    expect(asked.text).toMatch(/^Not as agreed/);
+    expect(wakes()).toContain("askOwner: true");
+    expect(films().status).toBe("working");
+    for (const { part } of stream) expect(allowed(store, goalId, part)).toBeNull();
   });
+
+  it("goes by the kind the session gives, whatever words it uses", () => {
+    const text = "The memory guard we built stopped it; the owner's preview was used instead.";
+    expect(isUnmet([{ part: "Cirque", text }])).toBe(false);
+    expect(isUnmet([{ part: "Cirque", text, kind: "unmet" }])).toBe(true);
+    expect(isUnmet([{ part: "Cirque", text: "Unmet: used 16 samples." }])).toBe(true);
+    expect(isUnmet([{ part: "Cirque", text: "Not met, so I changed it.", kind: "proposed" }])).toBe(
+      false,
+    );
+    expect(isUnmet([])).toBe(false);
+    const mixed = [
+      { part: "Film 18", text: "No render yet.", kind: "unmet" as const },
+      { part: "Film 19", text: "A day chase.", kind: "proposed" as const },
+    ];
+    expect(done(mixed)).toContain("The manager has this as");
+    expect(open()[0]!.text).toContain("Film 18 (unmet): No render yet.; Film 19 (proposed): A day");
+  });
+
+  it("puts the manager's plain question to the owner, whose words alone allow it", async () => {
+    const parts = ["Film 18", "Film 19"];
+    const changed = parts.map((part) => ({
+      ...{ part, text: "a day chase", kind: "proposed" as const },
+    }));
+    done(changed);
+    const [asked] = open() as [GoalItem];
+    const ask = (text: string) =>
+      act({ action: "answer", itemId: asked.id, askOwner: true, text } as never);
+    await expect(ask(" ")).rejects.toThrow(/plain question/);
+    const before = version();
+    await ask("Films 18 and 19 play by day. Keep them so?");
+    expect(open()).toMatchObject([
+      { text: "Films 18 and 19 play by day. Keep them so?", parts, forManager: false },
+    ]);
+    const [hold] = open() as [GoalItem];
+    expect(version()).toBe(before);
+    expect(allowed(store, goalId, "Film 18")).toBeNull();
+    // Neither the session nor the manager gets around it, and nobody is asked twice.
+    const wakesBefore = store.listWakes().length;
+    expect(done(changed)).toContain(`already decides this as ${hold.id}`);
+    expect(store.listWakes()).toHaveLength(wakesBefore);
+    await expect(
+      act({ action: "answer", itemId: hold.id, text: "Yes, keep both" }),
+    ).rejects.toThrow(/Only the owner decides/);
+    await act(
+      { action: "answer", itemId: hold.id, text: "yes, keep both", allParts: true },
+      "owner",
+    );
+    expect(films().status).toBe("working");
+    expect(done(changed)).toContain("Recorded");
+    expect(films().status).toBe("done");
+  });
+
+  it("keeps the verdicts of a report that isn't done", () => {
+    const [line] = store.getGoal(goalId)!.doneWhen;
+    const unmet = { item: line!.id, text: "Three of ten are finished", met: false };
+    const send = () =>
+      report({
+        ...{ state: "done", text: "Handoff", version: version(), deviations: grid },
+        evidence: [unmet, { item: line!.id, text: "Film 18 is", proof: "/x/18.mp4", met: true }],
+      });
+    send();
+    send();
+    expect(store.listProofs(goalId)).toMatchObject([{ criterionId: line!.id, text: unmet.text }]);
+    expect(store.getGoal(goalId)!.doneWhen.every((c) => !c.met)).toBe(true);
+  });
+});
+
+describe("the shapes of ten cards the owner got in December", () => {
+  // Reworded from the board. Each was sent to the owner although it only reports what is missing
+  // or was a choice for the manager to weigh first.
+  const cards: ReadonlyArray<ReadonlyArray<readonly [string, string]>> = [
+    [
+      ["Demos", "Unmet: the build finishes none of the six demos on this laptop."],
+      ["Motion renders", "Unmet: not run at 8192, and 4096 was stopped by the memory guard."],
+      ["Earlier control", "Unmet: no original package existed, so a reconstruction was used."],
+    ],
+    [["Speed", "Unmet: the option was built, but costs 12% more time."]],
+    [["Release suite", "Unmet: 3 tests failed after the binaries were replaced."]],
+    [
+      ["Same coverage", "The 5% test fails: water covers 2 to 14% more area."],
+      ["Joining", "Smooth joins is a display step and off on large surfaces."],
+    ],
+    [["Picture match", "Tone is closer, but pixel difference did not improve."]],
+    [["Smoke blur", "Stays on as a deliberate choice."]],
+    [["Track edges", "Checked eight frames plus a 48-frame clip."]],
+    [["Detail pairs", "Four of five passed. Paint fell short."]],
+    [["Laptop run", "Blocked: waiting for free memory."]],
+    [["Reference", "The owner's preview was used instead of the plate."]],
+  ];
+  it.each(cards.map((c) => [c.map(([part]) => part).join(", "), c] as const))(
+    "%s reaches the manager, not the owner, and approves nothing",
+    (_, card) => {
+      const before = [version(), store.getGoal(goalId)!.doneWhen];
+      const deviations = card.map(([part, text]) => ({ part, text }));
+      const reply = report({
+        ...{ state: "done", text: "Ready", version: version(), deviations },
+      });
+      expect(reply).toContain("Not done yet. The manager has this");
+      expect(open()).toMatchObject([{ forManager: true, parts: null }]);
+      expect([version(), store.getGoal(goalId)!.doneWhen]).toEqual(before);
+      expect(films().status).toBe("working");
+      for (const { part } of deviations) expect(allowed(store, goalId, part)).toBeNull();
+    },
+  );
 });

@@ -28,24 +28,19 @@ export function isTaskTimer(task: GoalTask, report: GoalReport): boolean {
 
 const UNMET =
   /^(?:unmet|incomplete|unfinished|blocked|fail(?:s|ed)|not (?:yet )?(?:met|achieved|reached|started|run|done|finished|completed?|tested|verified))\b/i;
-/** Something was done in another way, or somebody has to choose. */
-const DEPARTS =
-  /\b(?:instead|in place|rather|ran|built|approv\w*|replac\w*|substitut\w*|swap\w*|switch\w*|chang\w*|alter\w*|differ\w*|alternativ\w*|fall ?back|workaround|except\w*|us(?:e|ed|ing)|made|kept|deliver\w*|accept\w*|allow\w*|permi\w*|waive\w*|skip\w*|drop(?:s|ped)?|remov\w*|disabl\w*|relax\w*|loosen\w*|lower(?:ed)?|rais(?:e|ed)|reduc\w*|decid\w*|decision|choos\w*|choice|options?|prefer\w*|owner\w*|safety|guards?|boundar\w*|bounds|privacy|security|deadline|costs?|credits?)\b|[?$€£]/i;
-/** Only work that isn't there yet. Anything mixed or unclear stays with the owner. The answer to
- * this is more work, so routing it to the manager approves nothing. */
-export const isUnmet = (
-  deviations: ReadonlyArray<{ readonly part: string; readonly text: string }>,
-) =>
-  deviations.length > 0 &&
-  deviations.every(({ part, text }) => {
-    // "No setting change", "no motion approval" and "the release suite" describe missing work.
-    const said = `${part} ${text}`
-      .replace(/\bno (?:[\w-]+ ){0,5}(?:changes?|approvals?)\b/gi, "")
-      .replace(/\brelease (?:suite|tests?|checks?)\b/gi, "");
-    return (
-      UNMET.test(text.trim()) &&
-      !DEPARTS.test(said) &&
-      !PUBLISHES.test(said) &&
-      !NEEDS_MORE.test(said)
-    );
-  });
+
+/** How finished work differs from what was agreed, in its session's own words. */
+export interface Deviation {
+  readonly part: string;
+  readonly text: string;
+  /** unmet: missing, failed or blocked. proposed: made, or wanted, in another way. */
+  readonly kind?: "unmet" | "proposed" | undefined;
+}
+
+/** What the session called it. Older reports only say it in their first words; null is unclear.
+ * This only words the manager's question. No kind reaches the owner by itself or lifts anything. */
+export const deviationKind = ({ kind, text }: Omit<Deviation, "part">) =>
+  kind ?? (UNMET.test(text.trim()) ? "unmet" : null);
+
+export const isUnmet = (deviations: readonly Deviation[]) =>
+  deviations.length > 0 && deviations.every((d) => deviationKind(d) === "unmet");

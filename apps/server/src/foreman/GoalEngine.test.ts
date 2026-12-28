@@ -3398,7 +3398,6 @@ describe("approved follow-up batches", () => {
   const policy = {
     devices: ["4060", "colab"],
     minutes: 5,
-    validMinutes: 60,
     scope: "RainFlow optics",
     portable: { runner: "optics.ipynb", inputs: "stripped mesh", output: "proof/" },
   };
@@ -3414,11 +3413,15 @@ describe("approved follow-up batches", () => {
     await act({ action: "save_task", taskId: t.id, batchGrant: policy }, "manager");
     expect(list()).toEqual([]);
     const batch = store.getTask(t.id)!.progress.batch!;
-    now = batch.until;
+    expect(batch.until).toBeUndefined();
+    now += 100 * 60 * MINUTE;
+    expect(list()).toEqual([]);
+    // A grant saved before they lasted as long as the task keeps the end it had.
+    store.setProgress(t.id, { batch: { ...batch, until: now } });
     expect(list()).toHaveLength(1);
     expect(list()[0]!.key).not.toBe(first);
     expect(store.getTask(t.id)!.has).toEqual([]);
-    store.setProgress(t.id, { batch: { ...batch, unavailable: "sign in" } });
+    store.setProgress(t.id, { batch: { ...batch, until: now, unavailable: "sign in" } });
     expect(list()).toEqual([]);
   });
   async function configure() {
@@ -3468,8 +3471,52 @@ describe("approved follow-up batches", () => {
     await tick();
     expect(store.getTask(id)!.has).toEqual([]);
     expect(store.getTask(id)!.devices).toEqual([]);
-    now += 61 * MINUTE;
+    // The next day it still counts, unless it was saved with an end.
+    now += 26 * 60 * MINUTE;
+    const { batch } = store.getTask(id)!.progress;
+    store.setProgress(id, { batch: { ...batch!, until: now, validMinutes: 60 } });
     expect(() => ready()).toThrow();
+    store.setProgress(id, { batch: batch! });
+    expect(ready()).toContain("Queued");
+    await tick();
+    expect(store.getTask(id)!.has).toEqual(["4060"]);
+  });
+  it("ends with the task, a pause or a new round, and gives back what it asked for", async () => {
+    const id = await configure();
+    const grant = () => store.getTask(id)!.progress.batch;
+    const renew = () => act({ action: "save_task", taskId: id, batchGrant: policy }, "manager");
+    ready();
+    await act({ action: "pause", taskId: id });
+    expect(store.getTask(id)).toMatchObject({ devices: [], has: [] });
+    expect(grant()).toBeNull();
+    await act({ action: "resume", taskId: id });
+    end("a");
+    await tick();
+    expect(() => ready()).toThrow(/grant/);
+    await renew();
+    await act({ action: "pause", goalId: store.getTask(id)!.goalId });
+    expect(grant()).toBeNull();
+    await act({ action: "resume", goalId: store.getTask(id)!.goalId });
+    end("a");
+    await tick();
+    await renew();
+    ready();
+    applyReport(store, "a", { state: "done", text: "made" });
+    expect(() => ready()).toThrow();
+    await act({ action: "redo", taskId: id, text: "again" });
+    expect(store.getTask(id)).toMatchObject({ devices: [], has: [] });
+    expect(grant()).toBeNull();
+  });
+  it("isn't blocked by an open question of another goal", async () => {
+    const id = await configure();
+    const other = task(goal("Other"), "film", { threadId: "b", devices: [] });
+    await tick();
+    report(store, "b", { state: "question", text: "Day or night?", parts: ["Film"] }, now);
+    report(store, "b", { state: "question", text: "Which cut?", ask: "manager" }, now);
+    expect(store.listItems(other.goalId).filter((i) => i.status === "open")).toHaveLength(2);
+    expect(ready()).toContain("Queued");
+    await tick();
+    expect(store.getTask(id)!.has).toEqual(["colab"]);
   });
   it("does not infer upload authority, accept holds or reuse revoked grants", async () => {
     const id = await configure();
@@ -3628,5 +3675,153 @@ describe("owner outcomes", () => {
     expect(store.getGoal(g.id)?.doneWhen[0]?.met).toBe(false);
     await minutes(2);
     expect(told("manager")).toHaveLength(0);
+  });
+});
+
+describe("work that nothing will move", () => {
+  const wakes = () => store.listWakes().map((w) => w.text);
+  const hold = (taskId: string, until: string) =>
+    act({ action: "hold", taskId, text: "needs the cut", until }, "manager");
+  /** Holds as they were saved before they named their end. */
+  const oldHold = (id: string, held: string) => store.updateTask(id, { held });
+
+  it("wakes the manager once when what a hold names has happened", async () => {
+    const g = goal();
+    const cut = task(g, "cut", { threadId: "b" });
+    const film = task(g, "film", { threadId: "a" });
+    await hold(film.id, cut.id);
+    await tick();
+    expect(wakes()).toEqual([]);
+    applyReport(store, "b", { state: "done", text: "cut" });
+    for (let i = 0; i < 3; i++) await tick();
+    expect(wakes().filter((w) => w.includes("has ended"))).toHaveLength(1);
+    expect(wakes().join()).toContain(`“cut” (${cut.id}) is done`);
+    // Only the manager releases it, and a restart doesn't repeat it.
+    engine = makeGoalEngine(store, runtime);
+    await minutes(10);
+    expect(told("manager")).toHaveLength(1);
+    expect(status(film.id)).toBe("waiting");
+  });
+
+  it("hears items, goals, submitted jobs and the owner's next word", async () => {
+    const g = goal();
+    const other = goal("Other");
+    task(other, "busy", { threadId: "c" });
+    const run = task(g, "run", { threadId: "b" });
+    await tick();
+    report(store, "b", { state: "question", text: "Which cut?", ask: "manager" }, now);
+    const [question] = store.listItems(g.id);
+    const job = "0123456789abcdef";
+    liveJobs.add(job);
+    const ends = [question!.id, other.id, `job:${job}`, "owner"];
+    const held = ends.map((_, i) => task(g, `held ${i}`));
+    for (const [i, end] of ends.entries()) await hold(held[i]!.id, end);
+    await tick();
+    const ended = () =>
+      held.filter((t) => wakes().some((w) => w.includes(`${t.id}) has ended`))).length;
+    expect(ended()).toBe(0);
+    store.closeItem(question!.id, "The second");
+    await tick();
+    expect(ended()).toBe(1);
+    store.updateGoal(other.id, { status: "done" });
+    await tick();
+    expect(ended()).toBe(2);
+    liveJobs.clear();
+    await tick();
+    expect(ended()).toBe(3);
+    now += MINUTE;
+    report(store, "b", { state: "question", text: "Day or night?" }, now);
+    const asked = store.listItems(g.id).find((i) => i.text === "Day or night?")!;
+    await act({ action: "answer", itemId: asked.id, text: "Night" });
+    await tick();
+    expect(ended()).toBe(4);
+    expect(status(run.id)).toBe("working");
+  });
+
+  it("refuses an end that code can't see, that is over, or that waits for the task", async () => {
+    const g = goal();
+    const first = task(g, "first", { threadId: "b" });
+    const film = task(g, "film");
+    const later = task(g, "later", { after: [film.id] });
+    const next = store.createGoal({ title: "Next", result: "x", after: [g.id] } as never);
+    for (const end of [film.id, g.id, later.id, next.id])
+      await expect(hold(film.id, end)).rejects.toThrow("never end");
+    await expect(hold(film.id, "a good preview")).rejects.toThrow("can't see");
+    store.updateTask(first.id, { status: "done" });
+    await expect(hold(film.id, first.id)).rejects.toThrow("already ended");
+    expect(store.getTask(film.id)!.held).toBeNull();
+  });
+
+  it("finds the film that was held until its own preview was approved", async () => {
+    // Cars: the hold waited for a prepared cut that only this task would make.
+    const g = goal("Cars");
+    const plan = task(g, "plan", { threadId: "c" });
+    store.updateTask(plan.id, { status: "done" });
+    task(g, "other film", { threadId: "b" });
+    const film = task(g, "film", { threadId: "a", after: [plan.id], devices: ["3080"] });
+    oldHold(film.id, "Wait for a verified, preview-approved cut. No blanket booking.");
+    for (let i = 0; i < 3; i++) await tick();
+    const found = () => wakes().filter((w) => w.includes(film.id));
+    expect(found()).toHaveLength(1);
+    expect(found()[0]).toContain("it waits for its own work");
+    expect(found()[0]).toContain(plan.id);
+    await minutes(60);
+    expect(told("manager").filter((t) => t.includes(film.id))).toHaveLength(1);
+    // Solved, then held in a circle that only closed afterwards.
+    await act({ action: "release", taskId: film.id }, "manager");
+    const cut = task(g, "cut", { after: [task(g, "slow", { threadId: "b" }).id] });
+    store.updateTask(film.id, { status: "waiting" });
+    await hold(film.id, cut.id);
+    await tick();
+    expect(found()).toEqual([]);
+    store.updateTask(cut.id, { after: [film.id] });
+    await tick();
+    expect(found().join()).toContain("waits for this task itself");
+  });
+
+  it("leaves an old hold alone while the work before it goes on", async () => {
+    const g = goal();
+    const first = task(g, "first", { threadId: "b" });
+    const film = task(g, "film", { after: [first.id] });
+    oldHold(film.id, "after the review");
+    await tick();
+    expect(wakes()).toEqual([]);
+  });
+
+  it("wakes the manager once for an active goal that can't go on, and drops it when solved", async () => {
+    const g = goal();
+    const gone = task(g, "gone");
+    const film = task(g, "film", { threadId: "a", after: [gone.id] });
+    store.updateTask(gone.id, { status: "cancelled" });
+    for (let i = 0; i < 3; i++) await tick();
+    expect(wakes()).toHaveLength(1);
+    expect(wakes()[0]).toContain(`${film.id} waits for ${gone.id}`);
+    // Freed before the wake was delivered.
+    store.updateTask(film.id, { after: [] });
+    await minutes(5);
+    expect(told("manager")).toEqual([]);
+    expect(status(film.id)).toBe("working");
+    // The same trouble later is news again.
+    store.updateTask(film.id, { status: "cancelled" });
+    await minutes(3);
+    expect(told("manager")).toHaveLength(1);
+    expect(told("manager")[0]).toContain("no unfinished task");
+  });
+
+  it("says nothing about a goal that waits for a device, the owner or other work", async () => {
+    devices.get("3090")!.held = true;
+    task(goal("Device"), "bake", { threadId: "a", devices: ["3090"] });
+    const paused = task(goal("Paused"), "film", { threadId: "b" });
+    await act({ action: "pause", taskId: paused.id });
+    const gate = task(goal("Gate"), "stills", { threadId: "c" });
+    store.updateTask(gate.id, { status: "gate" });
+    const other = goal("Later");
+    task(other, "next", { after: [gate.id] });
+    const asked = goal("Asked");
+    const ask = task(asked, "choose");
+    store.updateTask(ask.id, { status: "cancelled" });
+    store.addItem({ goalId: asked.id, taskId: null, kind: "question", text: "Which?" });
+    for (let i = 0; i < 3; i++) await tick();
+    expect(wakes()).toEqual([]);
   });
 });

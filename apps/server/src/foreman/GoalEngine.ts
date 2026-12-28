@@ -4,7 +4,21 @@ import type { ChatAttachment } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { batchInstructions, requestBatch, expireBatches } from "./GoalBatch.ts";
+import {
+  batchInstructions,
+  batchLapsed,
+  expireBatches,
+  requestBatch,
+  withoutBatch,
+} from "./GoalBatch.ts";
+import {
+  checkedEnd,
+  endedHolds,
+  ownerSpoke,
+  stillNews,
+  STUCK_WORK,
+  unendedWork,
+} from "./GoalHolds.ts";
 import { goalRules } from "./GoalLive.ts";
 import {
   IDLE_MS,
@@ -46,6 +60,7 @@ import {
 import type { Reason, Review, ReviewRow, Said } from "./GoalReview.ts";
 
 import type { Quoted } from "./GoalOwner.ts";
+import type { Deviation } from "./GoalRouting.ts";
 
 import {
   ANSWER_MS,
@@ -231,7 +246,7 @@ export function dispatchNotices(
         (t.status === "waiting" || t.status === "working") &&
         !t.devices?.includes("colab") &&
         (t.progress.batch?.portable
-          ? t.progress.batch.until <= now && !t.progress.batch.unavailable
+          ? batchLapsed(t, now) && !t.progress.batch.unavailable
           : !t.dropped?.includes("colab")) &&
         /\b(?:prefer|prioriti[sz]e|request|use) (?:the )?(?:paid )?(?:Google )?(?:Colab|L4)\b/i.test(
           t.brief,
@@ -540,7 +555,7 @@ export interface GoalReport {
   readonly ask?: "owner" | "manager" | undefined;
   readonly parts?: readonly string[] | undefined;
   readonly version?: number | undefined;
-  readonly deviations?: ReadonlyArray<{ readonly part: string; readonly text: string }> | undefined;
+  readonly deviations?: readonly Deviation[] | undefined;
 }
 
 /** Whether the owner's OK on this task is the last one its goal needs. */
@@ -560,7 +575,10 @@ export const lastWorkTask = (store: GoalStore, goalId: string) =>
 /** Sends a finished or stuck task back to its session with what should change. */
 export function reopenTask(store: GoalStore, task: GoalTask, note: string): void {
   reopenPlatforms(store, task);
+  // The work a batch grant was for has ended, so doing it again needs a new one.
+  const ended = FINISHED.has(task.status) || task.status === "gate" ? withoutBatch(task) : {};
   store.updateTask(task.id, {
+    ...ended,
     status: "waiting",
     note,
     wait: null,
@@ -808,39 +826,71 @@ function hold(
 }
 
 const UNMET = "Unmet, so this isn't done:";
+const DIFFERS = "Not as agreed, so this isn't done:";
+const reportsDeviation = (item: GoalItem) =>
+  item.forManager && (item.text.startsWith(UNMET) || item.text.startsWith(DIFFERS));
 const NOT_WAIVED =
   "This waives nothing. Every requirement stays as agreed, and unmet ones stay open.";
+/** The parts a question to the manager is about, for when it goes to the owner. */
+const partsKey = (itemId: string) => `deviates:${itemId}`;
+const ASKED_OWNER = "Asked the owner as ";
 
-/** Tells the manager once about work that isn't there yet. Its answer can't make that acceptable. */
-function reportUnmet(
+/** Tells the manager once that finished work isn't as agreed. Its answer can't make that acceptable. */
+function reportDeviations(
   store: GoalStore,
   goal: Goal,
   task: GoalTask,
-  open: ReadonlyArray<{ readonly part: string; readonly text: string }>,
+  open: readonly Deviation[],
   files: readonly string[] = [],
 ): string {
-  const text = `${UNMET} ${open.map((d) => `${d.part}: ${d.text}`).join("; ")}`;
+  const unmet = goalRules.isUnmet(open);
+  const label = (d: Deviation) => {
+    const kind = unmet ? null : goalRules.deviationKind(d);
+    return kind ? ` (${kind})` : "";
+  };
+  const text = `${unmet ? UNMET : DIFFERS} ${open.map((d) => `${d.part}${label(d)}: ${d.text}`).join("; ")}`;
   const about = open.map((d) => d.part).join(", ");
   const same = (i: GoalItem) => goalRules.plain(i.text) === goalRules.plain(text);
-  const asked = store
-    .listItems(goal.id)
-    .filter((i) => i.taskId === task.id && i.forManager && i.text.startsWith(UNMET));
+  const asked = store.listItems(goal.id).filter((i) => i.taskId === task.id && reportsDeviation(i));
   const waiting = asked.find((i) => i.status === "open" && (same(i) || i.about === about));
   if (waiting)
     return `Not done yet. The manager already has this as ${waiting.id}, and the answer arrives as a message. ${NOT_WAIVED} If the facts changed, use "question" with ask: "manager" and ${waiting.id} in about.`;
   const last = asked.at(-1);
-  if (last && same(last))
-    return `Not done yet. The manager answered this as ${last.id}: “${last.answer ?? ""}” ${NOT_WAIVED} Do that, and report "done" once the result changed. If you can't, say why with "question" and ask: "manager".`;
+  if (last && same(last)) {
+    const passed = last.answer?.startsWith(ASKED_OWNER)
+      ? store.getItem(last.answer.slice(ASKED_OWNER.length))
+      : null;
+    return `Not done yet. The ${passed ? "owner" : "manager"} answered this as ${(passed ?? last).id}: “${(passed ?? last).answer ?? ""}” ${NOT_WAIVED} Do that, and report "done" once the result changed. If you can't, say why with "question" and ask: "manager".`;
+  }
   const { id } = store.addItem({
     ...{ goalId: goal.id, taskId: task.id, kind: "question", text, files, about, forManager: true },
   });
+  store.setMeta(partsKey(id), JSON.stringify(open.map((d) => d.part)));
   wakeManager(
     store,
     goal,
-    `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}.`,
+    `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}.${
+      unmet
+        ? ""
+        : " If only the owner can choose, answer it with askOwner: true and one plain question in text. Your own answer approves nothing."
+    }`,
     [id],
   );
-  return `Not done yet. The manager has this as ${id}, and the answer arrives as a message. ${NOT_WAIVED} Do what doesn't depend on it, then end your turn.`;
+  return `Not done yet. The manager has this as ${id}, and the answer arrives as a message. ${NOT_WAIVED} Build no replacement for it, and keep the files you have. Do what doesn't depend on it, then end your turn.`;
+}
+
+/** Puts a session's deviation to the owner in the manager's plain words. Only the owner settles it. */
+export function askOwner(store: GoalStore, item: GoalItem, text: string): string {
+  const task = item.taskId ? store.getTask(item.taskId) : null;
+  if (!task || !reportsDeviation(item))
+    throw new Error("askOwner is for a session's report that its work isn't as agreed.");
+  if (item.status === "closed") throw new Error("That item is already closed.");
+  if (!text) throw new Error("Put one plain question to the owner in text.");
+  const parts = JSON.parse(store.getMeta(partsKey(item.id)) ?? "null") as string[] | null;
+  hold(store, task, text, parts ?? (item.about ? [item.about] : []), item.files);
+  const asked = goalRules.openHolds(store, task.goalId, task.id).findLast((i) => i.text === text)!;
+  store.closeItem(item.id, `${ASKED_OWNER}${asked.id}`);
+  return `The owner has it as ${asked.id}. Only their words settle it.`;
 }
 
 const NOT_FOUND = `Nothing was saved, and it stays open: code finds no message of the owner`;
@@ -861,24 +911,30 @@ function notAsAgreed(
       );
   }
   const deviations = (report.deviations ?? []).filter((d) => d.part.trim());
-  const open = deviations.flatMap(({ part, text }) =>
+  const open = deviations.flatMap(({ part, ...how }) =>
     goalRules.splitParts([part]).flatMap((one) => {
+      const { text } = how;
       if (goalRules.allowed(store, task.goalId, one) !== null) return [];
       const words = goalRules.decisionOn(said, text, one, task.startedAt ?? 0);
-      if (words === null) return [{ part: one, text }];
+      if (words === null) return [{ part: one, ...how }];
       goalRules.agree(store, { goalId: task.goalId, words, parts: [one] });
-      return goalRules.allowed(store, task.goalId, one) === null ? [{ part: one, text }] : [];
+      return goalRules.allowed(store, task.goalId, one) === null ? [{ part: one, ...how }] : [];
     }),
   );
   if (open.length > 0) {
     const question = `Made differently from what you agreed: ${open.map((d) => `${d.part}: ${d.text}`).join("; ")}. Is that what you want?`;
     const goal = store.getGoal(task.goalId)!;
-    if (report.state === "done" && managerOf(store, goal) && goalRules.isUnmet(open)) {
+    // The manager first: it sends the work back, or puts one plain question to the owner.
+    if (managerOf(store, goal)) {
+      const holds = goalRules.openHolds(store, goal.id, task.id);
       // The owner was asked to approve exactly this before it went to the manager.
-      for (const old of goalRules.openHolds(store, goal.id, task.id))
+      for (const old of holds)
         if (old.text === question)
           store.closeItem(old.id, "The manager has this now. No exception granted.");
-      return reportUnmet(store, goal, task, open, report.files);
+      const asked = holds.filter((i) => i.text !== question);
+      if (open.every((d) => asked.some((i) => i.parts!.includes(d.part))))
+        return `Not done yet. The owner already decides this as ${asked.map((i) => i.id).join(", ")}. End your turn; the answer arrives as a message.`;
+      return reportDeviations(store, goal, task, open, report.files);
     }
     return `Not done yet. ${hold(
       store,
@@ -897,7 +953,7 @@ function notAsAgreed(
   if (!now || report.state !== "done") return null;
   if (report.version !== now.version || !report.deviations)
     throw new Error(
-      `Nothing was saved. Compare your result with the agreed one, then add version: ${now.version} and deviations: each part made differently and how, or [] for none.\n\n${goalRules.agreedText(store, task.goalId).join("\n\n")}`,
+      `Nothing was saved. Compare your result with the agreed one, then add version: ${now.version} and deviations: each part that isn't as agreed, with kind "unmet" when it is missing or failed or "proposed" when it is made another way, and how; [] for none.\n\n${goalRules.agreedText(store, task.goalId).join("\n\n")}`,
     );
   const edited = goalRules.editedFiles(store, task.goalId);
   if (edited.length > 0)
@@ -927,6 +983,7 @@ export function applyReport(
   const goal = task && store.getGoal(task.goalId);
   if (!task || !goal) throw new Error("This session has no goal task.");
   const reply = record(store, threadId, task, goal, report, now, said);
+  if (report.state === "answered") ownerSpoke(store, goal.id, now);
   if (["done", "pass", "fail"].includes(report.state)) return reply;
   if (goal.status !== "paused" && task.pause === null) {
     if (["question", "answered", "withdraw", "changed"].includes(report.state)) return reply;
@@ -1027,7 +1084,17 @@ function record(
   }
   if (report.state === "done" || report.state === "pass") {
     const stop = notAsAgreed(store, task, report, said);
-    if (stop !== null) return stop;
+    if (stop !== null) {
+      // The work isn't done, but what it lacks is a finding that shouldn't wait for that.
+      const lacks = unsaved(
+        store,
+        goal,
+        task,
+        report.evidence?.filter((e) => e.met === false),
+      );
+      if (lacks.length > 0) recordEvidence(store, goal, task, report.state, lacks, now);
+      return stop;
+    }
   }
   if (report.state === "done" || report.state === "pass")
     for (const text of report.leftovers ?? [])
@@ -2182,6 +2249,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
     if (item.parts !== null && !reply)
       return yield* Effect.fail(new Error("Say in text what the owner decided."));
+    if (by === "owner" || item.parts !== null) ownerSpoke(store, item.goalId, runtime.now());
     const parts =
       item.parts === null ? null : (decided ?? goalRules.partsAnswered(item.parts, reply));
     if (item.parts !== null && parts === null)
@@ -2253,7 +2321,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             } your ${item.kind}`
       } “${item.text.slice(0, 160)}”: ${[
         words,
-        ...(item.forManager && item.text.startsWith(UNMET) ? [NOT_WAIVED] : []),
+        ...(reportsDeviation(item) ? [NOT_WAIVED] : []),
         ...(goal && by === "manager" ? marked(goal, reply) : []),
       ].join(
         "\n\n",
@@ -2361,6 +2429,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         const goal = store.getGoal(id.slice("outcome:".length));
         return !goal || !store.view(goal).managerReview;
       }
+      if (id.startsWith(STUCK_WORK)) return !stillNews(store, id, runtime.now());
       return id.startsWith("t-")
         ? store.getTask(id)?.status !== "stuck"
         : store.getItem(id)?.status !== "open";
@@ -3421,6 +3490,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     by: string | null,
   ) {
     store.updateGoal(goal.id, { status: "paused" });
+    // Finished work keeps what it ran on: the check of the goal uses the same.
+    for (const task of store.listTasks(goal.id))
+      if (!FINISHED.has(task.status)) store.updateTask(task.id, withoutBatch(task));
     const running: string[] = [];
     for (const task of store.listTasks(goal.id)) {
       const { id, threadId, status } = task;
@@ -3563,6 +3635,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   ) {
     const goal = store.getGoal(task.goalId)!;
     store.addVerdict({ kind: "task", subject: task.id, accepted: true, by, text: words });
+    if (by === "owner") ownerSpoke(store, goal.id, runtime.now());
     if (by === "owner")
       yield* Effect.try({
         try: () => goalRules.keepAccepted(store, task, words || "Accepted on the board"),
@@ -3594,6 +3667,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const { id, threadId, status } = task;
     if (status === "working" || status === "stuck") rest(task);
     store.updateTask(id, {
+      ...withoutBatch(task),
       ...{ pause: word, has: [], told: [], wait: PAUSED },
       ...(status === "preparing"
         ? { status: "waiting" as const, round: task.round + 1, prepRunId: null }
@@ -3704,6 +3778,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     });
     const heard = goalRules.hear(text, goalRules.isNamed(titles));
     if (heard.length === 0) return;
+    const spokenOf = taskInChat(threadId);
+    if (spokenOf) ownerSpoke(store, spokenOf.goalId, at);
     const word = (kind: OwnerWord["kind"], words: string): OwnerWord => ({
       ...{ kind, words: words.slice(0, 300), at, by: "owner" },
       ...{ thread: message.thread ?? threadId, link: message.link ?? null },
@@ -3871,6 +3947,25 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   };
 
+  /** Wakes the manager once for each hold whose end has come, and for work that nothing will move. */
+  const findStuckWork = () => {
+    const views = store.listGoals({ finished: 0 }).filter((v) => v.status === "active");
+    for (const { task, text, about } of endedHolds(store, views, runtime.jobsEnded)) {
+      const goal = store.getGoal(task.goalId)!;
+      if (!managerOf(store, goal)) continue;
+      store.setProgress(task.id, { hold: { ...task.progress.hold!, told: true } });
+      wakeManager(store, goal, text, [about]);
+    }
+    const before = store.getMeta("stuck-work") ?? "[]";
+    const known = new Set(JSON.parse(before) as string[]);
+    const found = unendedWork(store, views, runtime.now()).filter((f) => managerOf(store, f.goal));
+    for (const { key, goal, text } of found)
+      if (!known.has(key)) wakeManager(store, goal, text, [key]);
+    // What was solved is forgotten, so the same trouble later is news again.
+    const after = JSON.stringify(found.map((f) => f.key));
+    if (after !== before) store.setMeta("stuck-work", after);
+  };
+
   const tick = Effect.gen(function* () {
     paused.clear();
     inWork.clear();
@@ -3958,11 +4053,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     for (const view of views) advance(view);
 
     yield* schedule;
+    findStuckWork();
     yield* deliverWakes;
   });
 
   return {
     tick,
+    ownerSpoke: (goal: Goal) => ownerSpoke(store, goal.id, runtime.now()),
+    /** What a new hold names as its end, or an error when code can't see it end. */
+    holdEnd: (task: GoalTask, until: string) => ({
+      until: checkedEnd(store, task, until, runtime.jobsEnded),
+      at: runtime.now(),
+    }),
     queueOrder: () => queueOrder,
     withdraw,
     answer,

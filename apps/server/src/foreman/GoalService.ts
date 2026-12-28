@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { grantFor } from "./GoalBatch.ts";
+import { batchEnd, grantFor } from "./GoalBatch.ts";
 import { join } from "node:path";
 import {
   ChatAttachment,
@@ -28,6 +28,7 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   FINISHED,
+  askOwner,
   keptFrom,
   STARTED,
   approveGoal,
@@ -462,7 +463,7 @@ export const goalActionFields = {
       Schema.Struct({
         devices: Schema.Array(Schema.Literals(goalDevices)),
         minutes: Schema.Finite,
-        validMinutes: Schema.Finite,
+        validMinutes: Schema.optional(Schema.Finite),
         scope: Schema.String,
         portable: Schema.optional(
           Schema.Struct({ runner: Schema.String, inputs: Schema.String, output: Schema.String }),
@@ -471,7 +472,7 @@ export const goalActionFields = {
     ),
   ).annotate({
     description:
-      "Manager-approved repeat batches. Give allowed devices, minutes per batch, validMinutes and scope. Include portable runner, permitted inputs and output for colab. Null revokes future requests. Start with devices [] for off-device preparation.",
+      "Manager-approved repeat batches. Give allowed devices, minutes per batch and scope. It lasts until the task ends or pauses. validMinutes is ignored. Include portable runner, permitted inputs and output for colab. Null revokes future requests. Start with devices [] for off-device preparation.",
   }),
   resetScore: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -510,6 +511,14 @@ export const goalActionFields = {
     description: "For a new temporary session. Change an existing session’s model in its chat.",
   }),
   text,
+  until: text.annotate({
+    description:
+      "On hold, required: what ends it. A task, goal or item id, job:<id> of a gpu submit job, or owner for their next word on this goal. You are woken once when it happens; the hold stays until release.",
+  }),
+  askOwner: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "On answer to a session's work that isn't as agreed: put your one plain question in text to the owner. Only their words can allow it.",
+  }),
   letFinish: Schema.optional(Schema.Boolean).annotate({
     description: "On `pause`: let turns under way end by themselves instead of stopping them.",
   }),
@@ -949,11 +958,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         return yield* refuse("Drop the current batch before replacing its grant.");
       if (input.batchGrant && (plan.shared || plan.allDevices || task?.kind === "check"))
         return yield* refuse("Repeat batches are for exclusive single-device work only.");
-      const grant = input.batchGrant
-        ? yield* attempt(() =>
-            grantFor(input.batchGrant!, DateTime.toEpochMillis(DateTime.nowUnsafe())),
-          )
-        : null;
+      const grant = input.batchGrant ? yield* attempt(() => grantFor(input.batchGrant!)) : null;
+      if (input.batchGrant?.validMinutes !== undefined)
+        note =
+          "validMinutes is ignored: this grant lasts until the task ends or pauses, or you send batchGrant: null.";
       if ((plan.allDevices || plan.shared) && !plan.devices?.length)
         return yield* refuse("Name the devices too.");
       if (plan.shared && plan.devices?.includes("colab"))
@@ -1179,7 +1187,15 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       if (task.status !== "waiting") return yield* refuse("It already started.");
       const reason = input.text?.trim();
       if (input.action === "hold" && !reason) return yield* refuse("Give the reason in text.");
-      store.updateTask(task.id, { held: input.action === "hold" ? reason! : null, wait: null });
+      const until = input.until?.trim() || (owner ? "owner" : "");
+      if (input.action === "hold" && !until)
+        return yield* refuse(
+          "Say in until what ends it: a task, goal or item id, job:<id> of a gpu submit job, or owner. You are woken once when that happens.",
+        );
+      const hold =
+        input.action === "hold" ? yield* attempt(() => engine.holdEnd(task, until)) : null;
+      store.updateTask(task.id, { held: hold ? reason! : null, wait: null });
+      store.setProgress(task.id, { hold });
       break;
     }
     // Lets a finished task that waits for the owner's look continue.
@@ -1282,6 +1298,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         break;
       }
       const reply = input.text?.trim() ?? "";
+      if (input.askOwner) {
+        note = yield* attempt(() => askOwner(store, item, reply));
+        break;
+      }
       if (touched?.status === "paused")
         note = "Its goal is paused, so its session gets this when it goes on.";
       if (item.parts !== null && !owner) {
@@ -1383,6 +1403,9 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       break;
     }
   }
+  // Any choice the owner makes on the board can be the word a hold waits for.
+  if (owner && touched && ["approve", "resume", "accept", "redo", "answer"].includes(input.action))
+    engine.ownerSpoke(touched);
   yield* kick;
   return { goalId: touched?.id ?? null, taskId, note };
 });
@@ -1418,6 +1441,7 @@ export const goalBatch = Effect.fn("foreman.goalBatch")(function* (
           ...change,
           ...(change.goalId === undefined ? {} : { goalId: real(change.goalId, true) }),
           ...(change.taskId === undefined ? {} : { taskId: real(change.taskId, false) }),
+          ...(change.until === undefined ? {} : { until: real(change.until, false) }),
           ...(Array.isArray(change.after)
             ? { after: change.after.map((ref) => real(ref, false)) }
             : {}),
@@ -1463,9 +1487,9 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
     ...hardware,
     ...(task.progress.projectCleanup ? ["project cleanup"] : []),
     ...(task.progress.minFreeGiB ? [`start at ${task.progress.minFreeGiB} GiB free RAM`] : []),
-    ...(task.progress.batch
+    ...(task.progress.batch && !FINISHED.has(task.status)
       ? [
-          `batch grant ${task.progress.batch.devices.join("/")} up to ${task.progress.batch.minutes}m until ${DateTime.formatIso(DateTime.makeUnsafe(task.progress.batch.until))}${task.progress.batch.unavailable ? " · Colab unavailable" : ""}`,
+          `batch grant ${task.progress.batch.devices.join("/")} up to ${task.progress.batch.minutes}m ${batchEnd(task.progress.batch)}${task.progress.batch.unavailable ? " · Colab unavailable" : ""}`,
         ]
       : []),
     ...(task.ownerGate ? ["owner gate"] : []),
@@ -1477,7 +1501,7 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
   const wait = task.pause
     ? `Paused: ${goalRules.wordText(task.pause)}`
     : task.held !== null && !STARTED.has(task.status)
-      ? `On hold: ${task.held}`
+      ? `On hold${task.progress.hold ? ` until ${task.progress.hold.until}` : ""}: ${task.held}`
       : task.wait;
   return `${task.id} [${task.status}] ${task.title} @ ${session}${facts.map((f) => ` · ${f}`).join("")}${
     wait ? ` — ${wait}` : ""

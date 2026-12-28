@@ -8,7 +8,6 @@ This custom T3 Code branch is referred to by the owner as **Manager**. Legacy `a
 
 - **Read aloud** — Tap the speaker below a finished reply to play or stop it. Settings → Voice selects the voice. With speech off, a tap uses the local voice once.
 
-
 - **Always-visible Node Graph (`Nodes`)**: Visual multi-workspace canvas with parent→child oversight edges, junctions, color-coded frames/notes, Freeze toggles, marquee multi-select, undo/redo, and auto-layout.
 - **Native Provider Integrations**: Direct Claude Agent SDK, Codex App Server, Antigravity ACP (sharing `~/.gemini/antigravity-cli` history & native keyring auth), and OpenCode support with accurate context windows, live subagent tracking, usage limits, branching/forking, edit-from-here, streaming `/btw` side chats, and mid-thread provider switching.
 - **Native Multi-Agent Coordination**: Built-in MCP tools (`t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_thread_wait`, `foreman_node_graph`) with strict Freeze enforcement, `@` thread reference chips, per-thread Scratchlist notes, and Scheduled Sends.
@@ -84,11 +83,13 @@ A task over an hour also says how it is judged. Its session reports each measure
 
 One independent reviewer, a fresh Opus 5.6 that can read but change nothing, looks at a task that is planned for 2 hours or more, holds a long render or publishes something, before it starts (`foreman/GoalReview.ts`). A task without a time limit is looked at too, because nobody said how long it takes. The review runs while the task still waits for something else. If it isn't back 15 minutes after the task is ready, the task starts anyway; only publishing always waits for a "go" on exactly that build and brief, or for the manager's answer. That answer reaches the session: in its start message, or as a message of its own if it already works. When it can't, the tool says so. The reviewer also looks at work after two rounds without a new best, or at half its working time. "Go" is only logged. "Change" and "ask owner" go to the manager before a start, and "change" on stalled work goes to its session. It never stops, fixes or messages anything itself. Each review adds a line to `~/Assistant/research/reviews/log.csv`.
 
+Finished work that isn't as agreed goes to the manager first, whatever its session calls it: `unmet` for what is missing or failed, `proposed` for what was made another way. The manager sends it back, or puts one plain question to the owner with `answer` and `askOwner`. Only the owner's own words can lift an agreed requirement.
+
 A look can hold the next task until the owner answers, for 4 hours at most.
 
 A session that waits for submitted jobs gives their IDs to `t3_background_wait`. The board stores that wait, so it carries on after a restart.
 
-The manager gives each task the `devices` that would do, best first, or none, and marks it `heavy` when it needs much of its host PC's memory (main PC or render PC). `foreman/GoalHardware.ts` gives each device to one task until that task finishes, fails, waits for the owner or is paused, and starts the rest in goal rank order. A task with `allDevices` gets all of its devices at once. The `gpu` queue reads this from the board and refuses every other session's jobs. A task blocked on other work lends its devices to that work. The manager can `hold` and `release` a waiting task, let a task share a device, and is woken once when a device has had no job for 30 minutes while a waiting task could use it, or when a computer runs low on memory, under swap pressure, or low on disk. When a job is far past its estimate and its card has stood idle for ten minutes while other work wants that card, its session gets one message (`foreman/HungJobs.ts`). The manager hears of it if that session can't be woken, or hasn't settled it ten minutes later. The job itself is never stopped, and `hung-jobs` in `goal_meta` keeps what came of each case.
+The manager gives each task the `devices` that would do, best first, or none, and marks it `heavy` when it needs much of its host PC's memory (main PC or render PC). `foreman/GoalHardware.ts` gives each device to one task until that task finishes, fails, waits for the owner or is paused, and starts the rest in goal rank order. A task with `allDevices` gets all of its devices at once. The `gpu` queue reads this from the board and refuses every other session's jobs. A task blocked on other work lends its devices to that work. The manager can `hold` and `release` a waiting task. Every hold names what ends it in `until`: a task, goal or item, `job:<id>` of a submitted job, or `owner` for their next word on the goal. The manager is woken once when that has happened, when a hold can never end because it waits for its own task, and when an active goal has nothing running and nothing that can start (`foreman/GoalHolds.ts`). The manager can also let a task share a device, and is woken once when a device has had no job for 30 minutes while a waiting task could use it, or when a computer runs low on memory, under swap pressure, or low on disk. When a job is far past its estimate and its card has stood idle for ten minutes while other work wants that card, its session gets one message (`foreman/HungJobs.ts`). The manager hears of it if that session can't be woken, or hasn't settled it ten minutes later. The job itself is never stopped, and `hung-jobs` in `goal_meta` keeps what came of each case.
 
 The owner's frames in Nodes are the folders for goals, nested as deep as the frames are, in the board and on the graph (`goalFolders.ts`). There is no second structure: rename, nest or move a frame, or move a session, and both change. A goal is in the frame that holds most of its work, finished work included; the first task breaks a tie. A goal whose sessions are in no frame stands on its own.
 
@@ -104,12 +105,23 @@ The main PC's `gpu` command owns the queue and per-device locks. A device serves
 
 **Memory-sensitive jobs.** Set `minFreeGiB` on a waiting task with one host device. A low, stale or missing reading leaves the slot available. Recheck local RAM, power, and workload guards under the lock.
 
+**Disk space.** `node scripts/disk-room.ts OUTPUT_DIR --plan files.json` says whether a job may write what it has left and still leave 200 GiB free (`foreman/GoalDisk.ts`). The plan lists each file with its finished size, and what is on disk already is subtracted, so check again before each phase instead of reserving a fixed budget. `--remaining BYTES` takes the number directly.
+
 **Blender handoff.** Set `projectCleanup: true` on the production task that delivers a Blender project, including a film or folder. An unmarked final work task that returns a `.blend` in `files` gets the same check. Use `false` for a task that only inspects an existing scene. Production follows the Blender cleanup checklist before `done` and sends a `cleanup` object. Its `removed` field records what was cleared and how much space was saved, `kept` explains what stayed, and `verified` records checks and rebake needs. Zero bytes reclaimed is valid. Keep uncertain inputs and anything needed for review. The server validates the report before advancing and passes it to the read-only reviewer. It never deletes files. A redo requires new evidence.
 
-**Repeat work.** On `save_task`, prepare off-device with `devices: []` and optionally attach `batchGrant`. This authorizes only one exclusive device per request in the existing task, up to 60 minutes per batch and 24 hours of validity. It does not approve new work, purchases, host changes or public actions. Example for already authorized private inputs:
+**Repeat work.** On `save_task`, prepare off-device with `devices: []` and optionally attach `batchGrant`. This authorizes only one exclusive device per request in the existing task, up to 60 minutes per batch. It lasts until the task ends or pauses, or the manager sends `batchGrant: null`; grants saved earlier with an end time keep it. It does not approve new work, purchases, host changes or public actions. Example for already authorized private inputs:
 
 ```json
-{"devices":["colab","4060"],"minutes":10,"validMinutes":120,"scope":"Matched lighting crops","portable":{"runner":"optics.ipynb","inputs":"approved stripped geometry","output":"proof/"}}
+{
+  "devices": ["colab", "4060"],
+  "minutes": 10,
+  "scope": "Matched lighting crops",
+  "portable": {
+    "runner": "optics.ipynb",
+    "inputs": "approved stripped geometry",
+    "output": "proof/"
+  }
+}
 ```
 
 The worker reports `ready` with the prepared scope in `text`, an integer `minutes` and optional subset of devices. Wait for the normal scheduler grant. Use the assigned lock with a bounded ETA, verify and drop. A fresh request re-enters the queue at normal priority. Unused requests expire. Active jobs are never killed. A Colab controller must check the account, GPU and rate, then confirm no remote job survives before dropping and reporting `unavailable`. Only an approved local route can take over. A new grant is needed to retry Colab after failure. Systems distinguishes controller time, notebook reports and a board grant with no job. Recent coverage comes from `gpu usage 6h --json`.

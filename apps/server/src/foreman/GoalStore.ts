@@ -132,6 +132,12 @@ export interface GoalProgress {
   readonly projectCleanup?: boolean;
   readonly minFreeGiB?: number | null;
   readonly batch?: import("./GoalBatch.ts").BatchGrant | null;
+  /** What ends the manager's hold, see `GoalHolds.ts`. Its reason is in `held`. */
+  readonly hold?: {
+    readonly until: string;
+    readonly at: number;
+    readonly told?: boolean;
+  } | null;
   readonly reviewAt?: number;
   readonly scoreFrom?: number;
   readonly rounds: readonly GoalRound[];
