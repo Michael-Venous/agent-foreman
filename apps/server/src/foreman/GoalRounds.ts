@@ -121,29 +121,25 @@ const limitOf = ({ judge }: Judged) => (judge?.hours ?? DEFAULT_HOURS) * HOUR_MS
 export const halfway = (task: Judged) => task.progress.worked >= limitOf(task) / 2;
 
 /** What code should do about a task's progress now. */
-export function nextStep(task: GoalTask, now?: number): "read" | "ask" | "over" | null {
+export function nextStep(task: GoalTask, _now?: number): "read" | "ask" | "over" | null {
   const { judge, progress } = task;
   if (task.kind === "check") return null;
   if (judge?.hours && progress.worked >= limitOf(task) && !progress.over) return "over";
   const best = bestOf(task);
-  // An unchanged plateau already reviewed does not need another reader on every pair of updates.
-  // A different result, a changed build, the halfway check and the deadline still take precedence.
-  if (
-    progress.reviewAt &&
-    !progress.due &&
-    progress.read > 0 &&
-    best &&
-    best.rounds > progress.read
-  ) {
-    const rounds = measured(progress);
-    const seen = rounds[progress.read - 1];
-    if (
-      seen &&
-      (now ?? rounds.at(-1)!.at) - progress.reviewAt < 15 * 60_000 &&
-      rounds.slice(progress.read).every((r) => r.value === seen.value && r.build === seen.build) &&
-      (!halfway(task) || progress.half)
-    )
-      return null;
+  // Elapsed time and reworded notes are not new evidence. New measurements,
+  // builds and proof files can reopen a review. The hard deadline always wins.
+  if (progress.reviewAt) {
+    const scored = measured(progress);
+    const read = scored.slice(0, progress.read);
+    const previous = read.at(-1);
+    const at = progress.reviewAt;
+    const rounds = progress.rounds.slice(progress.scoreFrom ?? 0).filter((r) => !r.plan);
+    const files = new Set(rounds.filter((r) => r.at <= at).flatMap((r) => r.files));
+    const newProof = rounds.some((r) => r.at > at && r.files.some((file) => !files.has(file)));
+    const changed = scored
+      .slice(progress.read)
+      .some((r) => r.value !== previous?.value || r.build !== previous?.build);
+    if (!newProof && !changed) return null;
   }
   // One flat stretch is read once, and again only after two more rounds without a gain.
   if (

@@ -110,7 +110,23 @@ it("avoids repeat reviews of an unchanged plateau while keeping the initial revi
   });
   expect(nextStep(later(100, 7))).toBe("read");
   expect(nextStep(later(100, 8, "another"))).toBe("read");
-  expect(nextStep(later(16 * 60000, 8))).toBe("read");
+  expect(nextStep(later(16 * 60000, 8))).toBeNull();
+  const unchanged = later(60 * 60000, 8);
+  const progress = { ...unchanged.progress, worked: 3 * 3_600_000 };
+  expect(nextStep({ ...unchanged, progress })).toBeNull();
+  const sample = { at: 3, value: 8, text: "rewritten update", files: ["new.csv"] };
+  const withProof = { ...progress, rounds: [...progress.rounds, sample] };
+  expect(nextStep({ ...unchanged, progress: withProof })).toBe("read");
+  const reread = {
+    ...withProof,
+    read: withProof.rounds.length,
+    reviewAt: 65 * 60000,
+    rounds: [...withProof.rounds, { ...sample, at: 66 * 60000 }, { ...sample, at: 67 * 60000 }],
+  };
+  expect(nextStep({ ...unchanged, progress: reread })).toBeNull();
+  expect(nextStep({ ...unchanged, judge: { measure: "score", hours: 2 }, progress: reread })).toBe(
+    "over",
+  );
 });
 
 it("does not use an image resolution or release number as a metric threshold", () => {
