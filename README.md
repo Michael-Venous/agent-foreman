@@ -96,6 +96,8 @@ Open **Session brief → Hardware** from the session's sidebar menu. Choose **On
 
 The main PC's `gpu` command owns the queue and per-device locks. A device serves one session at a time: its own jobs queue, and any other session is refused at once. Manager stores policy in `foreman_meta` keyed by session and provides scoped command prefixes through `t3_resources`. Use `gpu submit` for detached work, `gpu wait ID` for its exit status. See the [owner's hardware guide](/home/mrbcftw/Assistant/GPU.md) for remote commands and queue rules.
 
+**Memory-sensitive jobs.** Set `minFreeGiB` on a waiting task with one host device. A low, stale or missing reading leaves the slot available. Recheck local RAM, power, and workload guards under the lock.
+
 **Repeat work.** On `save_task`, prepare off-device with `devices: []` and optionally attach `batchGrant`. This authorizes only one exclusive device per request in the existing task, up to 60 minutes per batch and 24 hours of validity. It does not approve new work, purchases, host changes or public actions. Example for already authorized private inputs:
 
 ```json

@@ -432,6 +432,10 @@ export const goalActionFields = {
     description:
       "Any one will do, best first. [] for no device jobs. Colab prefers L4. Include colab only for portable non-profiling batches with permission to use existing units.",
   }),
+  minFreeGiB: Schema.optional(Schema.NullOr(Schema.Finite)).annotate({
+    description:
+      "Minimum free host RAM to start a single-host task. Unknown or stale memory waits without a reservation. Recheck under the lock.",
+  }),
   batchGrant: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -850,6 +854,23 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         allDevices: input.allDevices ?? task?.allDevices ?? false,
         shared: input.shared ?? task?.shared ?? false,
       };
+      const memory =
+        input.minFreeGiB === undefined
+          ? task?.status === "waiting"
+            ? task.progress.minFreeGiB
+            : null
+          : input.minFreeGiB;
+      if (
+        memory != null &&
+        (memory <= 0 ||
+          !Number.isFinite(memory) ||
+          plan.devices?.length !== 1 ||
+          plan.devices[0] === "colab" ||
+          plan.shared)
+      )
+        return yield* refuse(
+          "A memory floor needs a positive GiB value and one exclusive host device.",
+        );
       if (input.resetScore && !input.judge)
         return yield* refuse("A new score series needs a judge.");
       if (input.batchGrant && task?.progress.batch?.request && task.devices?.length)
@@ -948,12 +969,14 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           input.judge &&
           (task.judge.measure !== input.judge.measure || task.judge.lower !== input.judge.lower));
       if (
+        input.minFreeGiB !== undefined ||
         input.batchGrant !== undefined ||
         reset ||
         (task?.progress.batch &&
           (input.devices || input.sessionId || input.shared || input.allDevices))
       ) {
         store.setProgress(taskId, {
+          ...(input.minFreeGiB !== undefined ? { minFreeGiB: input.minFreeGiB } : {}),
           ...(reset
             ? { scoreFrom: updated.progress.rounds.length, read: 0, final: null, reviewAt: 0 }
             : {}),
@@ -1362,6 +1385,7 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
         ];
   const facts = [
     ...hardware,
+    ...(task.progress.minFreeGiB ? [`start at ${task.progress.minFreeGiB} GiB free RAM`] : []),
     ...(task.progress.batch
       ? [
           `batch grant ${task.progress.batch.devices.join("/")} up to ${task.progress.batch.minutes}m until ${DateTime.formatIso(DateTime.makeUnsafe(task.progress.batch.until))}${task.progress.batch.unavailable ? " · Colab unavailable" : ""}`,

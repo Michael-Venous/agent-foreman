@@ -16,6 +16,7 @@ import {
   keep,
   loadsHosts,
   makeComputerWatch,
+  memoryWait,
   makeIdleWatch,
   pick,
   satisfied,
@@ -2503,9 +2504,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             : builtOn(store, task))
         )
           yield* beforeStart(view, task.id, null);
+        const lowRam = memoryWait(task, hardware, runtime.now());
         if (task.held !== null) setWait(task, `On hold: ${task.held}`);
         else if (dependency !== null) setWait(task, `Waiting for ${dependency}`);
         else if (edited) setWait(task, "The agreed plan was changed without the owner");
+        else if (lowRam) setWait(task, lowRam);
         else if (task.threadId === null) ready.push({ view, task, session: null });
         else if (taken) setWait(task, "Next for its session");
         else {

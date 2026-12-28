@@ -124,6 +124,7 @@ export interface GoalRound {
 
 /** What code keeps about a task's measured rounds. `GoalRounds.ts` reads and changes it. */
 export interface GoalProgress {
+  readonly minFreeGiB?: number | null;
   readonly batch?: import("./GoalBatch.ts").BatchGrant | null;
   readonly reviewAt?: number;
   readonly scoreFrom?: number;

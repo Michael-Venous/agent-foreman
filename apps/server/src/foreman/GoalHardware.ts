@@ -33,6 +33,7 @@ export interface HardwareState {
     {
       readonly at: number;
       readonly memory: number | null;
+      readonly freeGiB?: number;
       readonly disk: number | null;
       readonly swapUsedGb?: number | null;
       readonly swapTotalGb?: number | null;
@@ -139,6 +140,21 @@ export const heavyBlocker = (
 
 export const heavyBlocks = (plan: Plan, task: GoalTask, has: readonly GoalDevice[]) =>
   heavyBlocker(plan, task, has) !== null;
+
+/** An admission gate only. The job itself must recheck immediately before starting. */
+export function memoryWait(task: GoalTask, hardware: HardwareState, now: number): string | null {
+  const minimum = task.progress.minFreeGiB;
+  if (!minimum) return null;
+  const device = task.devices?.[0];
+  if (!device || task.devices?.length !== 1 || device === "colab")
+    return "Waiting for a memory-qualified device";
+  const host = ON_MAIN.has(device) ? "main" : ON_RENDER.has(device) ? "render" : device;
+  const sample = hardware.computers.get(host);
+  const free =
+    sample && now >= sample.at && now - sample.at < 6 * 60_000 ? sample.freeGiB : undefined;
+  if (free !== undefined && free >= minimum) return null;
+  return `Waiting for ${minimum} GiB free on the ${COMPUTERS[host] ?? host} (${free === undefined ? "awaiting a fresh reading" : free.toFixed(2) + " GiB free"})`;
+}
 
 /** The devices a task would get now, or null when it has to wait. */
 export function pick(

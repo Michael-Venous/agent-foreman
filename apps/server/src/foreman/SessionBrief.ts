@@ -551,6 +551,8 @@ export function monitorSystems() {
 }
 
 type Readable = {
+  capacity?: number | null;
+  ram?: number | null;
   memory_free?: number | null;
   disk_free?: number | null;
   swap_used_gb?: number | null;
@@ -564,6 +566,12 @@ const finiteNumber = (value: number | null | undefined) =>
 export function parseComputerReading(reading: Readable, at: number) {
   return {
     at,
+    ...(typeof reading.capacity === "number" &&
+    typeof reading.ram === "number" &&
+    reading.capacity >= reading.ram &&
+    reading.ram >= 0
+      ? { freeGiB: (reading.capacity - reading.ram) / 1024 }
+      : {}),
     memory: share(reading.memory_free),
     disk: share(reading.disk_free),
     swapUsedGb: finiteNumber(reading.swap_used_gb),

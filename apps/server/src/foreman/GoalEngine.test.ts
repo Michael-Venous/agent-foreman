@@ -50,6 +50,7 @@ let computers: Map<
   {
     at: number;
     memory: number | null;
+    freeGiB?: number;
     disk: number | null;
     swapUsedGb?: number | null;
     swapTotalGb?: number | null;
@@ -3306,6 +3307,22 @@ describe("jobs that hang", () => {
 });
 
 describe("dispatch contradictions", () => {
+  it("does not reserve the laptop or wake its task until the RAM floor is met", async () => {
+    const g = goal();
+    const t = task(g, "Arc verification", { threadId: "a", devices: ["laptop"] });
+    await act({ action: "save_task", taskId: t.id, minFreeGiB: 9.2 }, "manager");
+    await tick();
+    expect(store.getTask(t.id)!.wait).toContain("fresh reading");
+    computers.set("laptop", { at: now - 10 * MINUTE, memory: 0.8, freeGiB: 12, disk: 0.4 });
+    await tick();
+    expect(store.getTask(t.id)!.has).toEqual([]);
+    computers.set("laptop", { at: now, memory: 0.51, freeGiB: 8.13, disk: 0.4 });
+    await tick();
+    expect(told("a")).toHaveLength(0);
+    computers.set("laptop", { at: now, memory: 0.65, freeGiB: 9.21, disk: 0.4 });
+    await tick();
+    expect(store.getTask(t.id)!.has).toEqual(["laptop"]);
+  });
   it("identifies portable work and stale task status without taking a lock", () => {
     const g = goal();
     const t = task(g, "preview", {
