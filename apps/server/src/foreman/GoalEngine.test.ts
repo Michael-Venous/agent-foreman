@@ -3508,3 +3508,79 @@ describe("approved follow-up batches", () => {
     expect(store.getTask(t.id)!.progress.rounds.length).toBe(3);
   });
 });
+
+describe("Blender project handoff", () => {
+  const cleanup = {
+    removed: "No safe deletions, 0 bytes",
+    kept: "Packed scene, earlier owner versions, sources, credits and review set",
+    verified: "Reopened final.blend and checked dependencies. No bake required.",
+  };
+  it("requires a fresh receipt before review and keeps review read-only", async () => {
+    const g = goal("Car", true);
+    const w = task(g, "finish the car", { threadId: "a" });
+    await act({ action: "save_task", taskId: w.id, projectCleanup: true }, "manager");
+    await tick();
+    expect(sent.at(-1)!.text).toContain("blender-projects/cleanup.md");
+    const report = {
+      state: "done" as const,
+      text: "delivered",
+      files: ["/project/"],
+      leftovers: ["follow-up"],
+    };
+    expect(() => applyReport(store, "a", report)).toThrow(/cleanup/);
+    expect(() =>
+      applyReport(store, "a", { ...report, cleanup: { ...cleanup, verified: " " } }),
+    ).toThrow(/cleanup/);
+    expect(status(w.id)).toBe("working");
+    expect(store.listItems(g.id).filter((i) => i.kind === "leftover")).toHaveLength(0);
+    applyReport(store, "a", { ...report, cleanup, leftovers: [] });
+    expect(applyReport(store, "a", report)).toContain("Already recorded");
+    end("a");
+    await tick();
+    const review = sent.at(-1)!;
+    expect(review.text).toContain(cleanup.verified);
+    expect(review.text).toContain("Verify retained files");
+    await expect(
+      act(
+        {
+          action: "save_task",
+          taskId: store.taskForThread(review.threadId)!.id,
+          projectCleanup: true,
+        },
+        "manager",
+      ),
+    ).rejects.toThrow(/read-only/);
+    expect(() =>
+      applyReport(store, review.threadId, { state: "pass", text: "ok", leftovers: [], cleanup }),
+    ).toThrow(/Only production/);
+    expect(review.text).toContain("Change nothing");
+    applyReport(store, review.threadId, { state: "fail", text: "broken link" });
+    end(review.threadId);
+    await tick();
+    expect(() => applyReport(store, "a", report)).toThrow(/cleanup/);
+  });
+  it("catches a final .blend without tagging, leaving intermediate files and unrelated work alone", async () => {
+    const g = goal();
+    const w = task(g, "draft", { threadId: "a" });
+    task(g, "final", { threadId: "b", after: [w.id] });
+    await tick();
+    done("a", "draft", ["/test.blend"]);
+    await tick();
+    expect(() => done("b", "final", ["/project/final.BLEND"])).toThrow(/cleanup/);
+    applyReport(store, "b", {
+      state: "done",
+      text: "final",
+      files: ["/project/final.BLEND"],
+      cleanup,
+    });
+    expect(store.listTasks(g.id).at(-1)!.summary).toContain(cleanup.removed);
+  });
+  it("respects an explicit non-delivery assignment", async () => {
+    const g = goal();
+    const w = task(g, "Inspect only", { threadId: "a" });
+    await act({ action: "save_task", taskId: w.id, projectCleanup: false }, "manager");
+    await tick();
+    done("a", "read only", ["/source.blend"]);
+    expect(status(w.id)).toBe("done");
+  });
+});

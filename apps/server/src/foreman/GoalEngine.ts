@@ -376,9 +376,13 @@ const judged = (task: GoalTask, judge: GoalJudge) => {
   return `Judged on: ${goalRules.judgeLine(judge)}.${checkpoint}${stands ? ` So far: ${stands}.` : ""} Score only comparable rounds in the same units and workload. Mark rejected trials, failed quality gates and isolated timings diagnostic:true. Use files without a number for unrelated milestones. Report the final matching measure with "done".`;
 };
 
+const CLEANUP =
+  "Before reporting done, follow the blender-projects/cleanup.md checklist. Preserve owner versions, source files, dependencies, evidence and active caches. Verify the retained files after organizing. Provide cleanup {removed, kept, verified} with space reclaimed (zero is fine), reasons for retention, dependency checks and rebake needs. Never delete uncertain files. Report blockers before finishing.";
+
 const changedPart = (store: GoalStore, task: GoalTask) =>
   [
     ...(task.brief ? [`Your part: ${task.brief}`] : []),
+    ...(task.progress.projectCleanup ? [CLEANUP] : []),
     ...(task.progress.batch ? [batchInstructions(task)] : []),
     ...goalRules.wordsLines(task),
     ...(goalRules.leftTo(store, task.id).length > 0
@@ -433,6 +437,11 @@ export function taskPrompt(
             `Loose ends already recorded, so don't repeat them:\n${list(
               looseEnds(store.view(goal)).map((i) => i.text),
             )}`,
+          ]
+        : []),
+      ...(work.some((t) => t.progress.projectCleanup)
+        ? [
+            "Include the production cleanup reports in this checklist. Verify retained files and dependencies. Fail on missing evidence or broken references. Never move or delete files.",
           ]
         : []),
       `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem. Give your verdict on each requirement in \`evidence\`, with its id as item: met: true with the build, test or clip you saw it in as \`proof\`, or met: false and why. In a pass, met: false is only for what nobody can show yet; the owner sees it as open. A pass needs \`leftovers\`: whatever the reports or your check show still has to be done outside the list above, such as a submission or a follow-up someone promised, or [] for nothing. The goal stays open until each has an owner or a reason to drop it.`,
@@ -494,6 +503,9 @@ export interface GoalReport {
       )
     | ("failing" | "pass" | "fail");
   readonly devices?: readonly GoalDevice[] | undefined;
+  readonly cleanup?:
+    | { readonly removed: string; readonly kept: string; readonly verified: string }
+    | undefined;
   readonly diagnostic?: boolean | undefined;
   readonly value?: number | undefined;
   readonly measure?: string | undefined;
@@ -895,6 +907,24 @@ function record(
     recordEvidence(store, goal, task, "done", more, now);
     return "Already recorded. The new proof is added.";
   }
+  // Require the receipt before recording any evidence, releasing devices or starting a check.
+  // For older plans without an explicit flag, catch a final scene handed over as a file.
+  const delivery =
+    report.state === "done" &&
+    (progress.projectCleanup ??
+      (files.some((path) => /\.blend$/i.test(path.trim())) &&
+        store
+          .listTasks(goal.id)
+          .every((t) => t.id === task.id || t.kind === "check" || FINISHED.has(t.status))));
+  const receipt = report.cleanup;
+  if (receipt && report.state !== "done")
+    throw new Error("Only production reports cleanup with done.");
+  if (
+    (delivery || receipt) &&
+    (!receipt?.removed?.trim() || !receipt.kept?.trim() || !receipt.verified?.trim())
+  )
+    throw new Error(CLEANUP);
+
   // Asked for outright, so that forgetting to look can't pass for finding nothing.
   if (report.state === "pass" && report.leftovers === undefined)
     throw new Error(
@@ -1221,10 +1251,22 @@ function record(
           .every((t) => t.id === task.id || t.kind === "check" || FINISHED.has(t.status));
       const gate = task.ownerGate && !checked;
       store.setMeta(gateKey(task.id), task.ownerGate && checked ? "yes" : "");
-      if (report.value !== undefined) store.setProgress(task.id, { final: report.value });
+      if (report.value !== undefined || receipt)
+        store.setProgress(task.id, {
+          ...(report.value !== undefined ? { final: report.value } : {}),
+          ...(receipt ? { projectCleanup: true } : {}),
+        });
+      const summary = [report.text, ...differences];
+      if (receipt)
+        summary.push(
+          "Project cleanup",
+          "Removed · " + receipt.removed.trim(),
+          "Kept · " + receipt.kept.trim(),
+          "Verified · " + receipt.verified.trim(),
+        );
       store.updateTask(task.id, {
         status: gate ? "gate" : "done",
-        summary: [report.text, ...differences].join("\n"),
+        summary: summary.join("\n"),
         files,
         build: report.build ?? task.build,
         note: null,
@@ -1233,7 +1275,7 @@ function record(
       store.setMeta(`saved:${threadId}`, String(now));
       for (const extra of report.extras ?? [])
         store.addItem({ goalId: goal.id, taskId: task.id, kind: "extra", text: extra });
-      store.updateGoal(goal.id, { summary: [report.text, ...differences].join("\n") });
+      store.updateGoal(goal.id, { summary: summary.join("\n") });
       return [
         gate
           ? "Recorded. The owner reviews it next."

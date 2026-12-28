@@ -432,6 +432,10 @@ export const goalActionFields = {
     description:
       "Any one will do, best first. [] for no device jobs. Colab prefers L4. Include colab only for portable non-profiling batches with permission to use existing units.",
   }),
+  projectCleanup: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Set true on the task delivering a Blender project, including folders and films. False exempts a non-delivery task such as a read-only audit. Final .blend files default to true.",
+  }),
   minFreeGiB: Schema.optional(Schema.NullOr(Schema.Finite)).annotate({
     description:
       "Minimum free host RAM to start a single-host task. Unknown or stale memory waits without a reservation. Recheck under the lock.",
@@ -583,6 +587,7 @@ const RUNNING_FIELDS = new Set([
   "judge",
   "batchGrant",
   "resetScore",
+  "projectCleanup",
 ]);
 
 /** Another task's devices that a running task would have to wait for while it keeps its own. */
@@ -871,6 +876,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         return yield* refuse(
           "A memory floor needs a positive GiB value and one exclusive host device.",
         );
+      if (input.projectCleanup !== undefined && task && task.kind !== "work")
+        return yield* refuse(
+          "Assign project cleanup to production. The independent check is read-only.",
+        );
       if (input.resetScore && !input.judge)
         return yield* refuse("A new score series needs a judge.");
       if (input.batchGrant && task?.progress.batch?.request && task.devices?.length)
@@ -969,6 +978,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           input.judge &&
           (task.judge.measure !== input.judge.measure || task.judge.lower !== input.judge.lower));
       if (
+        input.projectCleanup !== undefined ||
         input.minFreeGiB !== undefined ||
         input.batchGrant !== undefined ||
         reset ||
@@ -976,6 +986,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           (input.devices || input.sessionId || input.shared || input.allDevices))
       ) {
         store.setProgress(taskId, {
+          ...(input.projectCleanup !== undefined ? { projectCleanup: input.projectCleanup } : {}),
           ...(input.minFreeGiB !== undefined ? { minFreeGiB: input.minFreeGiB } : {}),
           ...(reset
             ? { scoreFrom: updated.progress.rounds.length, read: 0, final: null, reviewAt: 0 }
@@ -990,6 +1001,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       if (
         task &&
         (input.batchGrant !== undefined ||
+          (input.projectCleanup !== undefined &&
+            input.projectCleanup !== task.progress.projectCleanup) ||
           input.resetScore ||
           (input.brief !== undefined && input.brief !== task.brief) ||
           (input.judge && JSON.stringify(input.judge) !== JSON.stringify(task.judge)))
@@ -1385,6 +1398,7 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
         ];
   const facts = [
     ...hardware,
+    ...(task.progress.projectCleanup ? ["project cleanup"] : []),
     ...(task.progress.minFreeGiB ? [`start at ${task.progress.minFreeGiB} GiB free RAM`] : []),
     ...(task.progress.batch
       ? [

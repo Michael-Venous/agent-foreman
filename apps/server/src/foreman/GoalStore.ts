@@ -124,6 +124,8 @@ export interface GoalRound {
 
 /** What code keeps about a task's measured rounds. `GoalRounds.ts` reads and changes it. */
 export interface GoalProgress {
+  /** Set on production handoffs. Undefined uses final Blender file detection. */
+  readonly projectCleanup?: boolean;
   readonly minFreeGiB?: number | null;
   readonly batch?: import("./GoalBatch.ts").BatchGrant | null;
   readonly reviewAt?: number;

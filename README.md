@@ -102,6 +102,8 @@ The main PC's `gpu` command owns the queue and per-device locks. A device serves
 
 **Memory-sensitive jobs.** Set `minFreeGiB` on a waiting task with one host device. A low, stale or missing reading leaves the slot available. Recheck local RAM, power, and workload guards under the lock.
 
+**Blender handoff.** Set `projectCleanup: true` on the production task that delivers a Blender project, including a film or folder. An unmarked final work task that returns a `.blend` in `files` gets the same check. Use `false` for a task that only inspects an existing scene. Production follows the Blender cleanup checklist before `done` and sends a `cleanup` object. Its `removed` field records what was cleared and how much space was saved, `kept` explains what stayed, and `verified` records checks and rebake needs. Zero bytes reclaimed is valid. Keep uncertain inputs and anything needed for review. The server validates the report before advancing and passes it to the read-only reviewer. It never deletes files. A redo requires new evidence.
+
 **Repeat work.** On `save_task`, prepare off-device with `devices: []` and optionally attach `batchGrant`. This authorizes only one exclusive device per request in the existing task, up to 60 minutes per batch and 24 hours of validity. It does not approve new work, purchases, host changes or public actions. Example for already authorized private inputs:
 
 ```json

@@ -598,6 +598,16 @@ const GoalReportTool = Tool.make("goal_report", {
     "With a manager batch grant, use ready after preparation with minutes and eligible devices to queue one approved phase. Report unavailable only after confirming Colab is closed and releasing its lock. Use diagnostic:true for rejected or incomparable measurements. Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `withdraw`: retire your superseded proposal by its id in about and explain what replaces it in text. This grants no exception. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences.",
   parameters: Schema.Struct({
     devices: Schema.optional(Schema.Array(Schema.Literals(reservationDevices))),
+    cleanup: Schema.optional(
+      Schema.Struct({
+        removed: TrimmedNonEmptyString,
+        kept: TrimmedNonEmptyString,
+        verified: TrimmedNonEmptyString,
+      }),
+    ).annotate({
+      description:
+        "Blender production handoff with done. Include saved space, retained files and reasons, dependency checks and rebake needs.",
+    }),
     diagnostic: Schema.optional(Schema.Boolean),
     state: Schema.Literals([
       "ready",
