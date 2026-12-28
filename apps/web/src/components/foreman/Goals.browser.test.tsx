@@ -74,6 +74,7 @@ vi.mock("./goalsStore", () => ({
 import "~/index.css";
 import { render } from "../../../test/render";
 import { GoalsDrawer } from "./Goals";
+import { GoalPanel } from "./GoalMap";
 
 const makeTask = (id: string, title: string, patch: Partial<GoalTask> = {}): GoalTask => ({
   id,
@@ -892,4 +893,52 @@ it("shows each goal card once with active goals first, queued goals in order and
       else localStorage.setItem(name, value);
     }
   }
+});
+
+it("folds a graph goal independently and preserves its per-section choices", async () => {
+  const goal = makeGoal("g-panel", {
+    title: "Clouds",
+    status: "paused",
+    result: "A film",
+    boundaries: "Keep sources",
+    tasks: [makeTask("a", "Bake")],
+    doneWhen: [{ id: "r-one", text: "A matched shot", met: false, metBy: null }],
+    items: [makeItem("l", { kind: "leftover", text: "Later" })],
+  });
+  const close = vi.fn();
+  mocks.goalAction.mockClear();
+  await using screen = await render(
+    <GoalPanel
+      panel={{ goalId: goal.id }}
+      goal={goal}
+      goals={[goal]}
+      label="Paused"
+      tone="paused"
+      at={{ x: 50, y: 60 }}
+      canvas={{ width: 950, height: 680 }}
+      onClose={close}
+    />,
+  );
+  const panel = screen.getByRole("dialog", { name: "Goal: Clouds" });
+  for (const label of ["Done when", "Boundaries", "Tasks and sessions", "Loose ends"]) {
+    const row = panel.getByText(label, { exact: true });
+    await expect.element(row).toBeVisible();
+    expect(row.element().closest("details")?.open).toBe(false);
+  }
+  await panel.getByText("Boundaries", { exact: true }).click();
+  await expect.element(panel.getByText("Keep sources")).toBeVisible();
+  const toggle = panel.getByRole("button", { name: "Collapse goal" });
+  await toggle.click();
+  await expect.element(panel.getByText("A film")).not.toBeVisible();
+  await expect.element(panel.getByText("Paused", { exact: true })).toBeVisible();
+  await expect.element(panel.getByText("1 of 1 done")).toBeVisible();
+  await expect
+    .element(panel.getByRole("button", { name: "Expand goal" }))
+    .toHaveAttribute("aria-expanded", "false");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(panel.getByText("Keep sources")).toBeVisible();
+  expect(mocks.goalAction).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  await panel.getByRole("button", { name: "Close goal" }).click();
+  expect(close).toHaveBeenCalledOnce();
 });

@@ -1,10 +1,10 @@
-import { XIcon } from "lucide-react";
-import { memo, useEffect, useRef, type CSSProperties } from "react";
+import { ChevronRightIcon, XIcon } from "lucide-react";
+import { memo, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 import { cn } from "~/lib/utils";
 
 import { Button } from "../ui/button";
-import { GoalDetails, GoalForm, TONES } from "./Goals";
+import { GoalDetails, GoalForm, GoalProgressBar, TONES } from "./Goals";
 import { folderText, waitsElsewhere, type GoalTree } from "./goalFolders";
 import { GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
 import { goalAction, toggleFolder, type Goal } from "./goalsStore";
@@ -261,6 +261,11 @@ export function GoalPanel(props: {
   readonly onClose: () => void;
 }) {
   const { panel, goal, at, canvas, onClose } = props;
+  const [collapsed, setCollapsed] = useState(false);
+  const bodyId = useId();
+  // Adding a session must always reveal its form, even after folding a goal.
+  const canFold = goal !== null && !panel.session;
+  const folded = canFold && collapsed;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus({ preventScroll: true }), []);
 
@@ -289,15 +294,40 @@ export function GoalPanel(props: {
       className="absolute z-40 flex flex-col rounded-xl border bg-popover text-popover-foreground shadow-2xl outline-none"
     >
       <header className="flex items-start gap-2 px-3 pt-2.5 pb-2">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-sm leading-tight font-semibold">{goal?.title ?? "New goal"}</h2>
-          {goal ? (
-            <span className={cn("mt-1 flex items-center gap-1.5 text-xs", TONES[props.tone].text)}>
-              <span className={cn("size-2 rounded-full", TONES[props.tone].dot)} />
-              {props.label}
-            </span>
-          ) : null}
-        </div>
+        {canFold ? (
+          <h2 className="min-w-0 flex-1">
+            <button
+              type="button"
+              aria-expanded={!folded}
+              aria-controls={bodyId}
+              aria-label={folded ? "Expand goal" : "Collapse goal"}
+              onClick={() => setCollapsed((value) => !value)}
+              className="flex w-full items-start gap-1.5 rounded-sm text-left hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ChevronRightIcon
+                aria-hidden
+                className={cn(
+                  "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform",
+                  !folded && "rotate-90",
+                )}
+              />
+              <span className="min-w-0 flex-1 space-y-1">
+                <span className="block text-sm leading-tight font-semibold [overflow-wrap:anywhere]">
+                  {goal.title}
+                </span>
+                <span className={cn("flex items-center gap-1.5 text-xs", TONES[props.tone].text)}>
+                  <span className={cn("size-2 rounded-full", TONES[props.tone].dot)} />
+                  {props.label}
+                </span>
+                <GoalProgressBar goal={goal} label={props.label} />
+              </span>
+            </button>
+          </h2>
+        ) : (
+          <h2 className="min-w-0 flex-1 text-sm leading-tight font-semibold [overflow-wrap:anywhere]">
+            {goal?.title ?? "New goal"}
+          </h2>
+        )}
         {goal?.place ? (
           <Button
             size="xs"
@@ -314,7 +344,11 @@ export function GoalPanel(props: {
           <XIcon />
         </Button>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3">
+      <div
+        id={bodyId}
+        hidden={folded}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3"
+      >
         {goal ? (
           <GoalDetails
             key={`${goal.id}:${panel.session ?? ""}`}

@@ -1861,6 +1861,28 @@ export function GoalDetails({
   );
 }
 
+export function GoalProgressBar({ goal, label }: { goal: Goal; label: string }) {
+  const { done, total } = goalProgress(goal);
+  const paused = pausedTasks(goal);
+  if (!total || goal.status === "done") return null;
+  return (
+    <span className="flex items-center gap-2">
+      <span className="flex h-1 flex-1 gap-0.5" aria-hidden>
+        {Array.from({ length: total }, (_, i) => (
+          <span
+            key={i}
+            className={cn("flex-1 rounded-full", i < done ? "bg-emerald-500" : "bg-muted")}
+          />
+        ))}
+      </span>
+      <span className="text-[11px] text-muted-foreground tabular-nums">
+        {done} of {total} done
+        {paused && label !== paused ? ` · ${paused}` : ""}
+      </span>
+    </span>
+  );
+}
+
 function GoalCard({
   goal,
   goals,
@@ -1881,10 +1903,8 @@ function GoalCard({
   useEffect(() => {
     if (open) card.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
-  const { done, total } = goalProgress(goal);
   const now = plain(goalNow(goal, first));
   const devices = goalDevices(goal, first);
-  const paused = pausedTasks(goal);
   const waits = (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
   return (
     <article
@@ -1924,22 +1944,7 @@ function GoalCard({
               {waits.length === 1 ? waits[0] : gt`Waiting on ${waits.length} other goals`}
             </span>
           ) : null}
-          {total > 0 && goal.status !== "done" ? (
-            <span className="flex items-center gap-2">
-              <span className="flex h-1 flex-1 gap-0.5" aria-hidden>
-                {Array.from({ length: total }, (_, i) => (
-                  <span
-                    key={i}
-                    className={cn("flex-1 rounded-full", i < done ? "bg-emerald-500" : "bg-muted")}
-                  />
-                ))}
-              </span>
-              <span className="text-[11px] text-muted-foreground tabular-nums">
-                {done} of {total} done
-                {paused && label !== paused ? ` · ${paused}` : ""}
-              </span>
-            </span>
-          ) : null}
+          <GoalProgressBar goal={goal} label={label} />
         </span>
       </button>
       {open ? (
