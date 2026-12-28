@@ -794,6 +794,42 @@ function hold(
   }: build no replacement, and keep the files you have. Carry on with the rest, then end your turn; the answer arrives as a message.`;
 }
 
+const UNMET = "Unmet, so this isn't done:";
+const NOT_WAIVED =
+  "This waives nothing. Every requirement stays as agreed, and unmet ones stay open.";
+
+/** Tells the manager once about work that isn't there yet. Its answer can't make that acceptable. */
+function reportUnmet(
+  store: GoalStore,
+  goal: Goal,
+  task: GoalTask,
+  open: ReadonlyArray<{ readonly part: string; readonly text: string }>,
+  files: readonly string[] = [],
+): string {
+  const text = `${UNMET} ${open.map((d) => `${d.part}: ${d.text}`).join("; ")}`;
+  const about = open.map((d) => d.part).join(", ");
+  const same = (i: GoalItem) => goalRules.plain(i.text) === goalRules.plain(text);
+  const asked = store
+    .listItems(goal.id)
+    .filter((i) => i.taskId === task.id && i.forManager && i.text.startsWith(UNMET));
+  const waiting = asked.find((i) => i.status === "open" && (same(i) || i.about === about));
+  if (waiting)
+    return `Not done yet. The manager already has this as ${waiting.id}, and the answer arrives as a message. ${NOT_WAIVED} If the facts changed, use "question" with ask: "manager" and ${waiting.id} in about.`;
+  const last = asked.at(-1);
+  if (last && same(last))
+    return `Not done yet. The manager answered this as ${last.id}: “${last.answer ?? ""}” ${NOT_WAIVED} Do that, and report "done" once the result changed. If you can't, say why with "question" and ask: "manager".`;
+  const { id } = store.addItem({
+    ...{ goalId: goal.id, taskId: task.id, kind: "question", text, files, about, forManager: true },
+  });
+  wakeManager(
+    store,
+    goal,
+    `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}.`,
+    [id],
+  );
+  return `Not done yet. The manager has this as ${id}, and the answer arrives as a message. ${NOT_WAIVED} Do what doesn't depend on it, then end your turn.`;
+}
+
 const NOT_FOUND = `Nothing was saved, and it stays open: code finds no message of the owner`;
 
 /** Why a finished part isn't what was agreed, or null when it is as far as code can tell. */
@@ -821,14 +857,24 @@ function notAsAgreed(
       return goalRules.allowed(store, task.goalId, one) === null ? [{ part: one, text }] : [];
     }),
   );
-  if (open.length > 0)
+  if (open.length > 0) {
+    const question = `Made differently from what you agreed: ${open.map((d) => `${d.part}: ${d.text}`).join("; ")}. Is that what you want?`;
+    const goal = store.getGoal(task.goalId)!;
+    if (report.state === "done" && managerOf(store, goal) && goalRules.isUnmet(open)) {
+      // The owner was asked to approve exactly this before it went to the manager.
+      for (const old of goalRules.openHolds(store, goal.id, task.id))
+        if (old.text === question)
+          store.closeItem(old.id, "The manager has this now. No exception granted.");
+      return reportUnmet(store, goal, task, open, report.files);
+    }
     return `Not done yet. ${hold(
       store,
       task,
-      `Made differently from what you agreed: ${open.map((d) => `${d.part}: ${d.text}`).join("; ")}. Is that what you want?`,
+      question,
       open.map((d) => d.part),
       report.files,
     )} Then report "done" again.`;
+  }
   const holds = goalRules.openHolds(store, task.goalId, task.id);
   if (holds.length > 0)
     throw new Error(
@@ -2181,6 +2227,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             } your ${item.kind}`
       } “${item.text.slice(0, 160)}”: ${[
         words,
+        ...(item.forManager && item.text.startsWith(UNMET) ? [NOT_WAIVED] : []),
         ...(goal && by === "manager" ? marked(goal, reply) : []),
       ].join(
         "\n\n",

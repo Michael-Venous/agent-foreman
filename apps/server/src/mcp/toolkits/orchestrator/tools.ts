@@ -681,7 +681,7 @@ const GoalReportTool = Tool.make("goal_report", {
       Schema.Array(Schema.Struct({ part: Schema.String, text: Schema.String })),
     ).annotate({
       description:
-        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none.",
+        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none. Start with Unmet: when the work is only missing, failed or blocked and nothing replaces it; the manager gets that.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])).annotate({
       description:

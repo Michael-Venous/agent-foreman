@@ -19,6 +19,7 @@ import {
   type GoalRuntime,
   type SessionState,
 } from "./GoalEngine.ts";
+import { isUnmet } from "./GoalRouting.ts";
 import { unknownHardware } from "./GoalHardware.ts";
 import type { Said } from "./GoalReview.ts";
 import { goalAction, type GoalActionInput } from "./GoalService.ts";
@@ -967,5 +968,166 @@ describe("manager chat decisions, #46", () => {
     expect(version()).toBe(before);
     expect(open()).toMatchObject([{ id }]);
     expect(allowed(store, goalId, "r-b23e5b")).toBeNull();
+  });
+});
+
+describe("work reported done that is only unmet", () => {
+  // i-8197d093, as its session reported it.
+  const grid = [
+    [
+      "r-f852e3",
+      "Unmet: faint upright features remain, with no clean control and no motion approval.",
+    ],
+    [
+      "r-0e380e",
+      "Unmet: speed parity is inconclusive at Edges .6, and repeatability, preview/bake agreement and the release suite were not run. The fault test needs the private bakes.",
+    ],
+    ["r-16e4dd", "Unmet: no verified build or setting change was handed to Clouds or Nebula."],
+  ].map(([part, text]) => ({ part: part!, text: text! }));
+  // i-f55ba2c2. Its last part changes a guard, so it was never only unmet.
+  const stream = [
+    [
+      "Repair continuous inflow and fixed-step cost",
+      "Not achieved. The compatibility control only reproduces 0.9.1 in four small static scenes. V2 still loses 1,380 of 6,155 stationary-stream particles and is 1.9 to 2.7 times slower per step.",
+    ],
+    [
+      "Qualify a pinned solver and customer packages across supported devices",
+      "Not started, because there is no viable build to pin. M4, RX 7600, Windows Arc and 4060 Ti retests stay held, as the brief requires.",
+    ],
+    [
+      "Moving-source and tapered-source comparison",
+      "Moving ran only for the 7-frame safe prefix. For the tapered source, native shipping itself hit the bounds stop at frame 2, so the other builds were not run.",
+    ],
+    [
+      "Original guards",
+      "One change, for the compatibility build only: excess mesh volume stops a run only if that frame's particles also differ from native, because its mesher is newer. Count, missing-particle, escape and safety stops are unchanged.",
+    ],
+  ].map(([part, text]) => ({ part: part!, text: text! }));
+  const done = (deviations: typeof grid) =>
+    report({
+      state: "done",
+      text: "Handoff",
+      files: ["/x/HANDOFF.md"],
+      version: version(),
+      deviations,
+    });
+  const wakesOn = (id: string) => store.listWakes().filter((w) => w.about.includes(id));
+
+  it("goes to the manager once, with every word and every gate kept", () => {
+    const before = [version(), store.getGoal(goalId)!.doneWhen];
+    expect(done(grid)).toContain("The manager has this as");
+    const [asked] = open() as [GoalItem];
+    expect(asked).toMatchObject({ forManager: true, parts: null, files: ["/x/HANDOFF.md"] });
+    for (const { part, text } of grid) {
+      expect(asked.text).toContain(`${part}: ${text}`);
+      expect(wakes()).toContain(text);
+    }
+    expect(asked.text).not.toContain("Is that what you want?");
+    expect(done(grid)).toContain(`already has this as ${asked.id}`);
+    expect(open()).toHaveLength(1);
+    expect(wakesOn(asked.id)).toHaveLength(1);
+    expect(films().status).toBe("working");
+    expect([version(), store.getGoal(goalId)!.doneWhen]).toEqual(before);
+  });
+
+  it("recovers through the manager's next step, which can't waive anything", async () => {
+    done(grid);
+    const [asked] = open() as [GoalItem];
+    await act({ action: "answer", itemId: asked.id, text: "Fine, accept it as it is." });
+    expect(sent.at(-1)!.text).toContain("This waives nothing");
+    const [agreed, total] = [version(), store.listWakes().length];
+    // The same failure again wakes nobody and still isn't done, however often it comes.
+    for (let i = 0; i < 3; i++) expect(done(grid)).toContain(`answered this as ${asked.id}`);
+    expect(open()).toEqual([]);
+    expect(store.listWakes()).toHaveLength(total);
+    expect(films().status).toBe("working");
+    expect(version()).toBe(agreed);
+    for (const { part } of grid) expect(allowed(store, goalId, part)).toBeNull();
+    // A different failure is news. Finished work closes it.
+    expect(done(grid.slice(0, 1))).toContain("The manager has this as");
+    const [next] = open() as [GoalItem];
+    expect(wakesOn(next.id)).toHaveLength(1);
+    expect(done([])).toContain("Recorded");
+    expect(open()).toEqual([]);
+    expect(films().status).toBe("done");
+    expect(store.getGoal(goalId)!.doneWhen.every((c) => !c.met)).toBe(true);
+  });
+
+  it("wakes the manager once more at most when the session stops at the same failure", async () => {
+    done(grid);
+    const [asked] = open() as [GoalItem];
+    await act({ action: "answer", itemId: asked.id, text: "Run the release suite." });
+    sent = [];
+    for (let i = 0; i < 60; i++) {
+      now += 5 * MINUTE;
+      done(grid);
+      await tick();
+    }
+    const told = sent.filter((m) => m.threadId === "manager");
+    expect(told.length).toBeLessThanOrEqual(1);
+    expect(told.map((m) => m.text).join()).not.toContain("can't finish");
+    expect(films().status).toBe("stuck");
+  });
+
+  it("goes on when a task of the manager has done the missing work", async () => {
+    done(grid);
+    const [asked] = open() as [GoalItem];
+    const fix = { action: "save_task", goalId, title: "Run the suite", itemId: asked.id } as const;
+    const { taskId } = (await act({ ...fix, sessionId: "suite" }))!;
+    store.updateTask(taskId!, { status: "done", summary: "The suite passed." });
+    await tick();
+    const passed = sent.find((m) => m.threadId === "cars" && m.text.includes("The suite passed."));
+    expect(passed!.text).toContain("This waives nothing");
+    expect(open()).toEqual([]);
+  });
+
+  it("takes the same question back from the owner, and no other", () => {
+    const text = `Made differently from what you agreed: ${grid.map((d) => `${d.part}: ${d.text}`).join("; ")}. Is that what you want?`;
+    const asks = (words: string, parts: string[]) =>
+      store.addItem({ goalId, taskId: films().id, kind: "question", text: words, parts });
+    const old = asks(
+      text,
+      grid.map((d) => d.part),
+    );
+    const other = asks("Film 18 as a day chase?", ["Film 18"]);
+    done(grid);
+    expect(store.getItem(old.id)).toMatchObject({ status: "closed" });
+    expect(store.getItem(old.id)!.answer).toContain("No exception granted");
+    expect(store.getItem(other.id)!.status).toBe("open");
+    expect(() => done([])).toThrow(/while the owner decides/);
+  });
+
+  it("asks the owner when there is no manager", () => {
+    store.setMeta("manager", "");
+    store.updateGoal(goalId, { managerId: null } as never);
+    done(grid);
+    expect(open()[0]).toMatchObject({ forManager: false, parts: grid.map((d) => d.part) });
+  });
+
+  it("leaves a changed guard, substitutes and unclear or owner decisions with the owner", () => {
+    expect(done(stream)).toContain("The owner decides this first");
+    expect(open()).toMatchObject([{ forManager: false, parts: stream.map((d) => d.part) }]);
+    expect(isUnmet(stream.slice(0, 2).map((d) => ({ ...d, part: "Solver" })))).toBe(true);
+    for (const text of [
+      "The helper made a tree crash instead.",
+      "Unmet: used 16 samples.",
+      "Not run on M4, ran on M3.",
+      "Not met. The threshold was lowered to 7.",
+      "Failed, so the safety stop is off.",
+      "Blocked: awaiting approval.",
+      "Blocked until the owner picks a cut.",
+      "Not started: needs $40 of rental.",
+      "Not done: the upload to Gumroad.",
+      "Unmet: the public release.",
+      "Unmet. Ship it anyway?",
+      "Four of five views passed.",
+      "7.05",
+      "",
+    ]) {
+      expect(isUnmet([{ part: "Film 18", text }]), text).toBe(false);
+      expect(isUnmet([...grid, { part: "Film 18", text }]), text).toBe(false);
+    }
+    expect(isUnmet([{ part: "Safety stop", text: "Not met." }])).toBe(false);
+    expect(isUnmet([])).toBe(false);
   });
 });
