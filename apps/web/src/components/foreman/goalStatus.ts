@@ -143,6 +143,8 @@ export interface OwnerNeed {
 export type CheckType = "ready" | "partial" | "blocked" | "decision" | "preview";
 
 export function checkType({ kind, task, text, goal }: OwnerNeed): CheckType {
+  // A closed handoff can have open follow-ups. Acknowledgement is not a decision.
+  if (kind === "result" && goal.status === "done") return "ready";
   if (kind === "look") return "preview";
   if (kind === "session") return text === "Stopped in its chat" ? "blocked" : "decision";
   if (kind === "question") {

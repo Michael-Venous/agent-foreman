@@ -173,6 +173,8 @@ it("fits real session names on a map card in full", async () => {
     <>
       {[
         "Clouds",
+        "RainFlow • review, rebuild and optimize the simulation and Blender workflow",
+        "Clouds • prepare the Fumaris scene, photographic references and shot plan",
         "Breakwater • large-scale Aquaris storm wave",
         "Terraris • NVIDIA node qualification and Alpine repeatability",
         "Unreal Windows • isolate D3D12 crashes and fix default-order validation",

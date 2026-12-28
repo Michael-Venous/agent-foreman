@@ -87,9 +87,15 @@ const RECOMMENDS =
 /** What came out of a goal, in the words of its report. The request itself is never an outcome. */
 export function outcomeOf(goal: Goal): string | null {
   const reported =
-    goal.summary?.trim() ||
+    (goal.summary?.trim() !== goal.result.trim() ? goal.summary?.trim() : null) ||
     liveTasks(goal)
-      .findLast((t) => t.kind === "work" && t.status === "done" && t.summary?.trim())
+      .findLast(
+        (t) =>
+          t.kind === "work" &&
+          t.status === "done" &&
+          t.summary?.trim() &&
+          t.summary.trim() !== goal.result.trim(),
+      )
       ?.summary?.trim();
   return reported ? plain(reported) : null;
 }
@@ -265,6 +271,7 @@ export const firstWords = (text: string, words = 24) => shorten(sentences(text)[
 
 /** The one line under a goal's name: what the owner is asked, or what happens next. */
 export function nextStep(goal: Goal, first?: GoalTask): string {
+  if (goal.managerReview) return "Preparing the handoff";
   const need = goal.status === "active" ? ownerNeeds(goal).find(blocks) : undefined;
   if (need) {
     const { question, said } = checkSummary(need);

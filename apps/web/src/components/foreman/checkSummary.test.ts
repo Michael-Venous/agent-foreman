@@ -137,6 +137,7 @@ describe("a finished goal", () => {
     const line = { id: "r", text: "Fix the issues", met: false, metBy: null };
     for (const patch of [{}, { items: [leftover({ fixId: "x" })] }, { doneWhen: [line] }]) {
       const shown = card({ summary: AUDIT, ...patch });
+      expect(shown.label).toBe("Done");
       expect(shown.said).toBe(AUDIT);
       expect(shown.question).toBeNull();
       expect(shown.accepting).toBe("Accept clears this card. It doesn’t approve a release.");
@@ -159,6 +160,8 @@ describe("a finished goal", () => {
 
   it("never passes the request off as the outcome", () => {
     expect(outcomeOf(goal())).toBeNull();
+    expect(outcomeOf(goal({ summary: goal().result }))).toBeNull();
+    expect(nextStep(goal({ status: "review", managerReview: true }))).toBe("Preparing the handoff");
     expect(
       outcomeOf(
         goal({
