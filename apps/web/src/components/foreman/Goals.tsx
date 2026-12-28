@@ -8,10 +8,8 @@ import {
   ArrowUpIcon,
   CheckIcon,
   CircleCheckIcon,
-  EyeIcon,
   MessageCircleIcon,
   OctagonAlertIcon,
-  TriangleAlertIcon,
   ChevronRightIcon,
   CircleDashedIcon,
   CpuIcon,
@@ -49,12 +47,8 @@ import {
   uploadCheckImage,
   type PendingCheckImage,
 } from "./checkAttachments";
-import {
-  COMPACT_DEVIATION_COUNT,
-  isLongCheckText,
-  isLongDeviationList,
-  parseDeviationMessage,
-} from "./checkFormat";
+import { parseDeviationMessage } from "./checkFormat";
+import { checkSummary, firstWords, nextStep, plain, type CheckLabel } from "./checkSummary";
 import { folderText, waitsElsewhere, type GoalFolder } from "./goalFolders";
 import {
   goalAction,
@@ -74,7 +68,6 @@ import {
   canPause,
   checkType,
   goalDevices,
-  goalNow,
   goalProgress,
   goalsBefore,
   goalStatus,
@@ -112,9 +105,6 @@ export const TONES: Record<GoalTone, { readonly text: string; readonly dot: stri
   draft: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
   done: { text: "text-emerald-500", dot: "bg-emerald-500" },
 };
-
-/** Reports are written for chat, where backticks mark code. */
-const plain = (text: string) => text.replaceAll("`", "");
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -461,39 +451,26 @@ function Reply(props: {
   );
 }
 
-const CHECK_STYLES = {
-  ready: {
-    label: "Ready for review",
+const CHECK_STYLES: Record<
+  CheckLabel,
+  { readonly icon: typeof CheckIcon; readonly card: string; readonly badge: string }
+> = {
+  Done: {
     icon: CircleCheckIcon,
     card: "border-emerald-500/40 bg-emerald-500/5",
     badge: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300",
   },
-  partial: {
-    label: "Partial result",
-    icon: TriangleAlertIcon,
-    card: "border-amber-500/40 bg-amber-500/5",
-    badge: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
-  },
-  blocked: {
-    label: "Blocked",
+  Blocked: {
     icon: OctagonAlertIcon,
     card: "border-red-500/40 bg-red-500/5",
     badge: "bg-red-500/15 text-red-800 dark:text-red-300",
   },
-  decision: {
-    label: "Decision needed",
+  Decide: {
     icon: MessageCircleIcon,
     card: "border-violet-500/40 bg-violet-500/5",
     badge: "bg-violet-500/15 text-violet-800 dark:text-violet-300",
   },
-  preview: {
-    label: "Preview",
-    icon: EyeIcon,
-    card: "border-sky-500/40 bg-sky-500/5",
-    badge: "bg-sky-500/15 text-sky-800 dark:text-sky-300",
-  },
 };
-const MAX_COMPACT_JUDGED = 3;
 const clock = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -536,9 +513,7 @@ function Proof({ goal, proof, note }: { goal: Goal; proof: GoalProof; note?: str
   const from = [task?.title, note, path ? null : proof.proof && `Proof: ${plain(proof.proof)}`];
   return (
     <div className="text-xs text-muted-foreground">
-      <p className="line-clamp-2" title={proof.text}>
-        {plain(proof.text)}
-      </p>
+      <p>{plain(proof.text)}</p>
       {from.some(Boolean) ? (
         <p className="text-[11px] opacity-80">{from.filter(Boolean).join(" · ")}</p>
       ) : null}
@@ -575,26 +550,23 @@ function Gallery({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+const checkFiles = (need: OwnerNeed) =>
+  [...new Set(need.files)].filter((file) => file !== need.reference);
+
+/** The one picture or clip a card shows. */
+const leadMedia = (need: OwnerNeed) => checkFiles(need).find((file) => MEDIA.test(file)) ?? null;
+
+/** Everything else that came with a check, inside its details. */
 function CheckFiles({ need, threadId }: { need: OwnerNeed; threadId: string | null }) {
   const { reference, previews } = need;
-  const files = [...new Set(need.files)].filter((file) => file !== reference);
-  const lead = files.find((file) => MEDIA.test(file)) ?? files[0];
-  const rest = files.filter((file) => file !== lead);
-  const compare = reference && lead && MEDIA.test(lead) && MEDIA.test(reference);
-  if (reference && !compare) rest.push(reference);
+  const lead = leadMedia(need);
+  const rest = checkFiles(need).filter((file) => file !== lead);
   return (
     <>
-      {compare ? (
-        <div className="grid grid-cols-2 gap-2">
-          <Field label="This one">
-            <Files files={[lead]} threadId={threadId} />
-          </Field>
-          <Field label="Reference">
-            <Files files={[reference]} threadId={threadId} />
-          </Field>
-        </div>
-      ) : lead ? (
-        <Files files={[lead]} threadId={threadId} />
+      {reference ? (
+        <Field label="Reference">
+          <Files files={[reference]} threadId={threadId} />
+        </Field>
       ) : null}
       {rest.length > 0 ? (
         <Gallery label={`More files (${rest.length})`}>
@@ -687,7 +659,6 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const { busy, error, run, act } = useAction();
   const environmentId = usePrimaryEnvironmentId();
   const [expanded, setExpanded] = useState(true);
-  const [showFullText, setShowFullText] = useState(false);
   const [replying, setReplying] = useState(false);
   const [sentNotice, setSentNotice] = useState<string | null>(null);
   const { goal, item, kind } = need;
@@ -714,38 +685,24 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const progress = goalLevel ? goalProgress(goal) : null;
   const totalCriteria = goalLevel ? goal.doneWhen.length : 0;
   const metCriteria = goalLevel ? goal.doneWhen.filter((line) => line.met).length : 0;
-  const openCriteria = totalCriteria - metCriteria;
-  const leadText = goalLevel ? plain(goal.result || need.text) : plain(need.text);
+  const fullText = goalLevel ? plain(goal.result || need.text) : plain(need.text);
   const parsedDeviations =
-    kind === "question" ? parseDeviationMessage(leadText, item?.parts) : null;
+    kind === "question" ? parseDeviationMessage(fullText, item?.parts) : null;
   const targets = goal.doneWhen.filter((line) => item?.parts?.includes(line.id));
-  const canToggleText = parsedDeviations
-    ? isLongDeviationList(parsedDeviations)
-    : isLongCheckText(leadText);
   const latestNote =
     goalLevel && goal.summary && goal.summary.trim() !== goal.result.trim()
       ? plain(goal.summary)
       : null;
-  const visibleJudged = goalLevel ? judged.slice(0, MAX_COMPACT_JUDGED) : [];
-  const hiddenJudged = goalLevel ? judged.length - visibleJudged.length : 0;
-  const singleReached =
-    !parsedDeviations && !goalLevel && judged.length === 1 ? (judged[0]?.standing ?? null) : null;
   const detailParts = [
     judged.length > 0 ? `${judged.length} ${judged.length === 1 ? "check" : "checks"}` : null,
     totalCriteria > 0 ? `${totalCriteria} ${totalCriteria === 1 ? "criterion" : "criteria"}` : null,
   ].filter(Boolean);
-  const hasDetails = judged.length > 0 || totalCriteria > 0 || !!latestNote || targets.length > 0;
-  const detailsLabel = detailParts.length > 0 ? `Details · ${detailParts.join(" · ")}` : "Details";
+  const detailsLabel = ["Details", ...detailParts].join(" · ");
   const type = checkType(need);
-  const { label, icon: TypeIcon, card, badge } = CHECK_STYLES[type];
-  const kindLabel =
-    type === "ready" && kind === "result"
-      ? "Completed"
-      : type === "ready" && kind === "gate"
-        ? "Step ready"
-        : label;
+  const { label, said, question, moreQuestions, recommended, recommendation } = checkSummary(need);
+  const { icon: LabelIcon, card, badge } = CHECK_STYLES[label];
+  const lead = leadMedia(need);
   const heading = need.task ? need.task.title : named ? goal.title : null;
-  const showGoalContext = named && !!need.task && heading !== goal.title;
   const accept = item
     ? { action: "answer", itemId: item.id, accepted: true }
     : kind === "gate"
@@ -807,54 +764,24 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
             )}
           />
           <span className="min-w-0 flex-1 space-y-1">
-            <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
-              <span
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                  badge,
-                )}
-              >
-                <TypeIcon aria-hidden="true" className="size-3.5" />
-                {kindLabel}
-              </span>
-              {item?.parts && item.parts.length > 1 ? (
-                <span className="shrink-0 font-medium text-muted-foreground tabular-nums">
-                  {item.parts.length} parts
-                </span>
-              ) : null}
-              {showGoalContext ? (
-                <span className="min-w-0 flex-1 truncate text-muted-foreground" title={goal.title}>
-                  {goal.title}
-                </span>
-              ) : null}
-              {progress && progress.total > 0 ? (
-                <span className="text-muted-foreground tabular-nums">
-                  {progress.done === progress.total
-                    ? `${progress.total} ${progress.total === 1 ? "task" : "tasks"} done`
-                    : `${progress.done} of ${progress.total} tasks done`}
-                </span>
-              ) : null}
-              {totalCriteria > 0 ? (
-                <span
-                  className={cn(
-                    "tabular-nums",
-                    openCriteria > 0 ? "font-medium text-amber-500" : "text-muted-foreground",
-                  )}
-                >
-                  {progress && progress.total > 0 ? "· " : null}
-                  {metCriteria}/{totalCriteria} met
-                  {openCriteria > 0 ? ` (${openCriteria} open)` : null}
-                </span>
-              ) : null}
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                badge,
+              )}
+            >
+              <LabelIcon aria-hidden="true" className="size-3.5" />
+              {label}
             </span>
             {heading ? (
               <span
-                className={cn("block text-sm leading-snug font-semibold", !expanded && "truncate")}
+                className="block text-sm leading-snug font-semibold [overflow-wrap:anywhere]"
+                title={goal.title}
               >
                 {heading}
               </span>
             ) : !expanded ? (
-              <span className="block truncate text-xs text-foreground/90">{leadText}</span>
+              <span className="block text-xs text-foreground/90">{question ?? said}</span>
             ) : null}
           </span>
         </button>
@@ -899,137 +826,29 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
       </div>
       {expanded ? (
         <>
-          {parsedDeviations ? (
-            <div className="space-y-1.5 text-xs">
-              <div className="font-medium text-foreground/90">{parsedDeviations.intro}</div>
-              <ul className="space-y-1 rounded-lg border border-border/60 bg-background/50 px-2.5 py-2">
-                {(showFullText
-                  ? parsedDeviations.items
-                  : parsedDeviations.items.slice(0, COMPACT_DEVIATION_COUNT)
-                ).map((entry, idx) => (
-                  <li key={`${entry.label ?? "item"}-${idx}`} className="flex gap-1.5 leading-snug">
-                    <span className="mt-1 size-1 shrink-0 rounded-full bg-amber-500/80" />
-                    <span
-                      className={cn(
-                        "min-w-0 flex-1 text-foreground/90",
-                        !showFullText && canToggleText && "line-clamp-4",
-                      )}
-                    >
-                      {entry.label ? (
-                        <strong className="block font-semibold text-foreground">
-                          {/^r-[a-f0-9]+$/i.test(entry.label)
-                            ? `Requirement ${goal.doneWhen.findIndex((line) => line.id === entry.label) + 1 || idx + 1}`
-                            : entry.label}
-                        </strong>
-                      ) : null}
-                      {entry.detail}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              {canToggleText ? (
-                <button
-                  type="button"
-                  onClick={() => setShowFullText((v) => !v)}
-                  className="text-[11px] font-medium text-primary hover:underline"
-                >
-                  {showFullText
-                    ? "Show less"
-                    : parsedDeviations.items.length > COMPACT_DEVIATION_COUNT
-                      ? `Show more (+${parsedDeviations.items.length - COMPACT_DEVIATION_COUNT} more)`
-                      : "Show more"}
-                </button>
-              ) : null}
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <p
-                className={cn(
-                  "text-xs leading-relaxed whitespace-pre-wrap text-foreground/90",
-                  !showFullText && canToggleText && "line-clamp-4",
-                )}
-              >
-                {leadText}
-              </p>
-              {canToggleText ? (
-                <button
-                  type="button"
-                  onClick={() => setShowFullText((v) => !v)}
-                  className="text-[11px] font-medium text-primary hover:underline"
-                >
-                  {showFullText ? "Show less" : "Show more"}
-                </button>
-              ) : null}
-            </div>
-          )}
-          {singleReached ? (
-            <div className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-background/50 px-2 py-0.5 text-[11px]">
-              <span className="text-muted-foreground">Reached:</span>
-              <span className="truncate font-medium text-foreground tabular-nums">
-                {singleReached}
-              </span>
-            </div>
+          {said ? (
+            <p className="text-xs leading-relaxed text-foreground/90 [overflow-wrap:anywhere]">
+              {said}
+            </p>
           ) : null}
-          {visibleJudged.length > 0 ? (
-            <ul className="space-y-1 rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5 text-xs">
-              {visibleJudged.map((t) => {
-                const outcome =
-                  t.standing ??
-                  (t.judge?.target ? `Target: ${t.judge.target}` : "Not measured yet");
-                return (
-                  <li
-                    key={t.id}
-                    className="flex items-baseline justify-between gap-2"
-                    title={`${t.title} — ${outcome}`}
-                  >
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground">{t.title}</span>
-                    <span
-                      className={cn(
-                        "max-w-[52%] shrink-0 truncate tabular-nums",
-                        t.standing ? "font-medium text-foreground" : "text-muted-foreground",
-                      )}
-                    >
-                      {outcome}
-                    </span>
-                  </li>
-                );
-              })}
-              {hiddenJudged > 0 ? (
-                <li className="text-[11px] text-muted-foreground">
-                  +{hiddenJudged} more in details
-                </li>
-              ) : null}
-            </ul>
+          {lead ? <Files files={[lead]} threadId={threadId} /> : null}
+          {question ? (
+            <p className="text-sm leading-snug font-medium [overflow-wrap:anywhere]">{question}</p>
           ) : null}
-          <CheckFiles need={need} threadId={threadId} />
-          {need.build ? <p className="text-xs text-muted-foreground">Build: {need.build}</p> : null}
+          {moreQuestions > 0 ? (
+            <p className="text-xs text-amber-500">
+              {moreQuestions} more {moreQuestions === 1 ? "question" : "questions"} in details
+            </p>
+          ) : null}
+          {recommended ? (
+            <p className="text-xs text-foreground/90 [overflow-wrap:anywhere]">
+              <span className="font-medium">Recommended:</span> {recommended}
+            </p>
+          ) : null}
           {item?.holdUntil ? (
             <p className="text-xs text-amber-500">
               The next task waits for you until {clock(item.holdUntil)}
             </p>
-          ) : null}
-          {hasDetails ? (
-            <More label={detailsLabel}>
-              {targets.map((line) => (
-                <p key={line.id} className="text-foreground">
-                  <strong>Requirement {goal.doneWhen.indexOf(line) + 1}</strong> {line.text}
-                </p>
-              ))}
-              {latestNote ? (
-                <div className="space-y-0.5 text-foreground">
-                  <div className="text-[11px] font-medium text-muted-foreground">Latest note</div>
-                  <p className="text-xs whitespace-pre-wrap">{latestNote}</p>
-                </div>
-              ) : null}
-              {judged.map((t) => (
-                <Judged key={t.id} task={t} />
-              ))}
-              {totalCriteria > 0 ? (
-                <div className="text-foreground">
-                  <DoneWhen goal={goal} />
-                </div>
-              ) : null}
-            </More>
           ) : null}
           {kind === "session" ? (
             <SessionLink threadId={need.task!.threadId!}>Open the session</SessionLink>
@@ -1040,15 +859,24 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                   Your reply applies to all {partsCount} parts.
                 </p>
               ) : null}
-              {!parsedDeviations && item?.parts?.length ? (
-                <p className="text-xs text-muted-foreground">
-                  {item.parts
-                    .map((part) => {
-                      const target = targets.find((line) => line.id === part);
-                      return target ? `Requirement ${goal.doneWhen.indexOf(target) + 1}` : part;
+              {recommendation && item && !item.parts ? (
+                <Button
+                  size="xs"
+                  disabled={busy}
+                  title={recommendation}
+                  onClick={() =>
+                    void act({
+                      action: "answer",
+                      itemId: item.id,
+                      text: `Go with your recommendation: “${recommendation}”`,
+                    }).then((ok) => {
+                      if (ok) setSentNotice("Answer sent.");
                     })
-                    .join(" · ")}
-                </p>
+                  }
+                >
+                  <CheckIcon />
+                  Use recommendation
+                </Button>
               ) : null}
               {!parsedDeviations || replying || !item?.parts ? (
                 <Reply
@@ -1153,26 +981,81 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
             />
           ) : (
             <div className="flex flex-wrap gap-1.5">
-              <Button size="xs" disabled={busy} onClick={() => void act(accept)}>
+              <Button
+                size="xs"
+                variant={type === "ready" ? "default" : "outline"}
+                disabled={busy}
+                onClick={() => void act(accept)}
+              >
                 <CheckIcon />
                 Accept
               </Button>
               <Button size="xs" variant="outline" onClick={() => setReplying(true)}>
                 Not yet
               </Button>
-              {canPauseGoal ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => void act({ action: "pause", goalId: goal.id })}
-                >
-                  <PauseIcon />
-                  Pause
-                </Button>
-              ) : null}
             </div>
           )}
+          <Gallery label={detailsLabel}>
+            <div className="space-y-2 border-l border-border pl-2 [overflow-wrap:anywhere]">
+              {need.task && heading !== goal.title ? (
+                <p className="text-muted-foreground">Goal: {goal.title}</p>
+              ) : null}
+              {parsedDeviations ? (
+                <div className="space-y-1">
+                  <div className="font-medium">{parsedDeviations.intro}</div>
+                  <ul className="list-disc space-y-1 pl-4">
+                    {parsedDeviations.items.map((entry, idx) => (
+                      <li key={`${entry.label ?? "item"}-${idx}`}>
+                        {entry.label ? (
+                          <strong className="block font-semibold">
+                            {/^r-[a-f0-9]+$/i.test(entry.label)
+                              ? `Requirement ${goal.doneWhen.findIndex((line) => line.id === entry.label) + 1 || idx + 1}`
+                              : entry.label}
+                          </strong>
+                        ) : null}
+                        {entry.detail}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="leading-relaxed whitespace-pre-wrap">{fullText}</p>
+              )}
+              {targets.map((line) => (
+                <p key={line.id}>
+                  <strong>Requirement {goal.doneWhen.indexOf(line) + 1}</strong> {line.text}
+                </p>
+              ))}
+              {!parsedDeviations && item?.parts?.length ? (
+                <p className="text-muted-foreground">
+                  About{" "}
+                  {item.parts
+                    .map((part) => {
+                      const target = targets.find((line) => line.id === part);
+                      return target ? `Requirement ${goal.doneWhen.indexOf(target) + 1}` : part;
+                    })
+                    .join(" · ")}
+                </p>
+              ) : null}
+              {latestNote ? (
+                <Field label="Latest note">
+                  <p className="whitespace-pre-wrap">{latestNote}</p>
+                </Field>
+              ) : null}
+              {progress && progress.total > 0 ? (
+                <p className="text-muted-foreground tabular-nums">
+                  {progress.done} of {progress.total} tasks done
+                  {totalCriteria > 0 ? ` · ${metCriteria}/${totalCriteria} met` : ""}
+                </p>
+              ) : null}
+              {judged.map((t) => (
+                <Judged key={t.id} task={t} />
+              ))}
+              {totalCriteria > 0 ? <DoneWhen goal={goal} /> : null}
+              <CheckFiles need={need} threadId={threadId} />
+              {need.build ? <p className="text-muted-foreground">Build: {need.build}</p> : null}
+            </div>
+          </Gallery>
         </>
       ) : null}
       {sentNotice && !error ? (
@@ -1264,6 +1147,9 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
   const working = task.status === "working" || task.status === "preparing";
   const paused = taskTone(goal, task) === "paused";
   const hardware = paused ? null : taskHardware(task);
+  const state = paused ? pauseText(task) || "Goal paused" : task.wait;
+  const longState = !!state && firstWords(state) !== state;
+  const summary = task.status === "done" && task.summary ? plain(task.summary) : null;
   return (
     <li className="flex items-start gap-2">
       {task.status === "done" ? (
@@ -1290,31 +1176,28 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
         />
       )}
       <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="text-sm leading-tight">{task.title}</div>
-        {paused ? (
-          <div className="text-xs text-muted-foreground">{pauseText(task) || "Goal paused"}</div>
-        ) : task.wait ? (
-          <div className="text-xs text-muted-foreground">{task.wait}</div>
-        ) : null}
+        <div className="text-sm leading-tight [overflow-wrap:anywhere]">{task.title}</div>
+        {state ? <div className="text-xs text-muted-foreground">{firstWords(state)}</div> : null}
         {heldSteps(task).map((word) => (
           <div key={word.at + word.words} className="text-xs text-amber-500">
             Waits for you: “{word.words}”
           </div>
         ))}
-        {task.standing ? (
-          <div className="text-xs text-muted-foreground" title={task.judge?.measure}>
-            {task.judge ? `${task.judge.measure}: ` : ""}
-            {task.standing}
-          </div>
-        ) : null}
         {/* A task that waits for a device already names it. */}
         {hardware && !task.wait?.startsWith("Waiting for the") ? (
           <div className="text-xs text-muted-foreground first-letter:uppercase">{hardware}</div>
         ) : null}
-        {task.status === "done" && task.summary ? (
-          <p className="line-clamp-3 text-xs text-muted-foreground" title={task.summary}>
-            {plain(task.summary)}
-          </p>
+        {longState || task.standing || summary ? (
+          <More label="Details">
+            {longState ? <p>{state}</p> : null}
+            {task.standing ? (
+              <p>
+                {task.judge ? `${task.judge.measure}: ` : ""}
+                {task.standing}
+              </p>
+            ) : null}
+            {summary ? <p className="whitespace-pre-wrap">{summary}</p> : null}
+          </More>
         ) : null}
         {task.threadId ? (
           <SessionLink threadId={task.threadId} />
@@ -1568,6 +1451,7 @@ function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
   const extras = open("extra");
   const loose = looseEnds(goal);
   const settled = goal.items.filter((i) => i.kind === "leftover" && i.status === "closed");
+  const notes = extras.length + loose.length + settled.length;
   const ideas = open("idea");
   return (
     <>
@@ -1613,34 +1497,37 @@ function Extras({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
         </div>
       ))}
       <Failure text={error} />
-      {loose.length + settled.length > 0 ? (
-        <DetailSection
-          label={gt`Loose ends`}
-          count={`${loose.length} open · ${settled.length} resolved`}
-        >
-          <ul className="list-disc space-y-0.5 pl-4 text-xs">
-            {[...loose, ...settled].map((item) => (
-              <li key={item.id}>
-                {plain(item.text)}
-                <span className="block text-muted-foreground">
-                  {item.status === "closed"
-                    ? item.answer
-                    : item.fixId
-                      ? `With “${titleOf(item.fixId)}”`
-                      : "The manager finds an owner for it"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </DetailSection>
-      ) : null}
-      {extras.length > 0 ? (
-        <DetailSection label={gt`Also improved`} count={extras.length}>
-          <ul className="list-disc space-y-0.5 pl-4 text-xs">
-            {extras.map((item) => (
-              <li key={item.id}>{plain(item.text)}</li>
-            ))}
-          </ul>
+      {notes > 0 ? (
+        <DetailSection label={gt`Notes`} count={notes}>
+          <div className="space-y-2">
+            {loose.length + settled.length > 0 ? (
+              <Field label={`Loose ends: ${loose.length} open, ${settled.length} resolved`}>
+                <ul className="list-disc space-y-0.5 pl-4 text-xs">
+                  {[...loose, ...settled].map((item) => (
+                    <li key={item.id}>
+                      {plain(item.text)}
+                      <span className="block text-muted-foreground">
+                        {item.status === "closed"
+                          ? item.answer
+                          : item.fixId
+                            ? `With “${titleOf(item.fixId)}”`
+                            : "The manager finds an owner for it"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Field>
+            ) : null}
+            {extras.length > 0 ? (
+              <Field label="Also improved">
+                <ul className="list-disc space-y-0.5 pl-4 text-xs">
+                  {extras.map((item) => (
+                    <li key={item.id}>{plain(item.text)}</li>
+                  ))}
+                </ul>
+              </Field>
+            ) : null}
+          </div>
         </DetailSection>
       ) : null}
     </>
@@ -1726,6 +1613,7 @@ export function GoalDetails({
       {mode === "task" && addFor ? (
         <AddTask goal={goal} goals={goals} session={addFor} onDone={() => setMode("view")} />
       ) : null}
+      <GoalProgressBar goal={goal} />
       <Field label="Result">
         <p className="text-sm whitespace-pre-wrap">{goal.result}</p>
       </Field>
@@ -1878,7 +1766,7 @@ export function GoalDetails({
   );
 }
 
-export function GoalProgressBar({ goal, label }: { goal: Goal; label: string }) {
+function GoalProgressBar({ goal }: { goal: Goal }) {
   const { done, total } = goalProgress(goal);
   const paused = pausedTasks(goal);
   if (!total || goal.status === "done") return null;
@@ -1894,7 +1782,7 @@ export function GoalProgressBar({ goal, label }: { goal: Goal; label: string }) 
       </span>
       <span className="text-[11px] text-muted-foreground tabular-nums">
         {done} of {total} done
-        {paused && label !== paused ? ` · ${paused}` : ""}
+        {paused ? ` · ${paused}` : ""}
       </span>
     </span>
   );
@@ -1920,7 +1808,7 @@ function GoalCard({
   useEffect(() => {
     if (open) card.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
-  const now = plain(goalNow(goal, first));
+  const next = nextStep(goal, first);
   const devices = goalDevices(goal, first);
   const waits = (tree ? waitsElsewhere(tree, goal, goals) : []).map((w) => w.text);
   return (
@@ -1942,26 +1830,31 @@ function GoalCard({
         />
         <span className="min-w-0 flex-1 space-y-1">
           <span className="flex items-start justify-between gap-2">
-            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="text-sm leading-tight font-medium [overflow-wrap:anywhere]">
-                {goal.title}
-              </span>
-              {devices.map((label) => (
-                <DeviceBadge key={label} label={label} />
-              ))}
+            <span className="min-w-0 text-sm leading-tight font-medium [overflow-wrap:anywhere]">
+              {goal.title}
             </span>
             <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", TONES[tone].text)}>
               <span className={cn("size-2 rounded-full", TONES[tone].dot)} />
               {label}
             </span>
           </span>
-          {open ? null : <span className="line-clamp-2 text-xs text-muted-foreground">{now}</span>}
-          {!open && waits.length > 0 ? (
-            <span className="block truncate text-xs text-muted-foreground">
+          {open ? null : (
+            <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              {next}
+            </span>
+          )}
+          {!open && waits.length > 0 && !next.includes("Waiting for “") ? (
+            <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
               {waits.length === 1 ? waits[0] : gt`Waiting on ${waits.length} other goals`}
             </span>
           ) : null}
-          <GoalProgressBar goal={goal} label={label} />
+          {devices.length > 0 ? (
+            <span className="flex flex-wrap gap-1">
+              {devices.map((label) => (
+                <DeviceBadge key={label} label={label} />
+              ))}
+            </span>
+          ) : null}
         </span>
       </button>
       {open ? (
@@ -1991,7 +1884,9 @@ function Folder({ folder, goals }: { folder: GoalFolder; goals: readonly Goal[] 
             open && "rotate-90",
           )}
         />
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{folder.name}</span>
+        <span className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere]">
+          {folder.name}
+        </span>
         {folder.needs > 0 ? (
           <span className="rounded-full bg-muted px-1.5 text-2xs font-medium text-foreground">
             {folder.needs} to check
@@ -2115,7 +2010,7 @@ function MainGoals({ board }: { board: GoalBoard }) {
   const gt = useGT();
   const goalGroups = [
     ["working", gt`Working`],
-    ["waiting", gt`Waiting`],
+    ["waiting", gt`Next`],
     ["attention", gt`Needs attention`],
     ["draft", gt`Drafts`],
     ["paused", gt`Paused`],
@@ -2204,21 +2099,17 @@ function QueueList({
                     />
                   </span>
                   <span className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    <span className="truncate" title={goal.title}>
-                      {goal.title}
-                    </span>
+                    <span className="[overflow-wrap:anywhere]">{goal.title}</span>
                     {device && goal.status !== "paused" ? <DeviceBadge label={device} /> : null}
                   </span>
                   {why ? (
-                    <span
-                      title={why}
-                      className="mt-0.5 block truncate text-xs text-muted-foreground group-open/entry:whitespace-normal group-open/entry:[overflow-wrap:anywhere]"
-                    >
-                      {why}
+                    <span className="mt-0.5 block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                      {firstWords(why)}
                     </span>
                   ) : null}
                 </summary>
                 <div className="mt-2 space-y-2 text-xs [overflow-wrap:anywhere]">
+                  {why && firstWords(why) !== why ? <p>{why}</p> : null}
                   {task.summary ? <p>{plain(task.summary)}</p> : null}
                   {task.brief ? (
                     <p className="whitespace-pre-wrap text-muted-foreground">{plain(task.brief)}</p>

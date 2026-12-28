@@ -5,6 +5,7 @@ import {
   branchOut,
   findRoutes,
   fitLabels,
+  fitName,
   GOAL_COLOR,
   goalSessions,
   layoutGoals,
@@ -331,6 +332,9 @@ describe("goal map", () => {
     for (const same of ["Fumaris", "Fumaris2 film", "Launch Fumaris"])
       expect(nameIn("Fumaris", same)).toBe(same);
     expect(nameIn(null, "Fumaris film")).toBe("Fumaris film");
+    expect(nameIn("Fumaris", "Fumaris • grid fix")).toBe("Grid fix");
+    expect(fitName("Clair de Lune film", 200)).toBe("Clair de Lune film");
+    expect(fitName("Clair de Lune film", 90)).toBe("Clair de…");
   });
 
   it("goes around what is in the way", () => {

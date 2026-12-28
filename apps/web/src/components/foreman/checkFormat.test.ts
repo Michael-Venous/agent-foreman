@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isLongCheckText, isLongDeviationList, parseDeviationMessage } from "./checkFormat";
+import { parseDeviationMessage } from "./checkFormat";
 
 describe("checkFormat", () => {
   it("parses semicolon-joined 'Made differently from what you agreed' messages into labeled bullets", () => {
@@ -19,7 +19,6 @@ describe("checkFormat", () => {
       label: "Smoke motion blur",
       detail: "It stays on as a deliberate choice.",
     });
-    expect(isLongDeviationList(parsed!)).toBe(true);
   });
 
   it("only highlights outstanding parts after an exact partial answer", () => {
@@ -31,10 +30,7 @@ describe("checkFormat", () => {
     expect(parseDeviationMessage(text, ["unknown"])?.items).toHaveLength(2);
   });
 
-  it("returns null for ordinary messages and detects long check text", () => {
+  it("returns null for ordinary messages", () => {
     expect(parseDeviationMessage("Check lighting on shot 3")).toBeNull();
-    expect(isLongCheckText("Short message")).toBe(false);
-    expect(isLongCheckText("a\nb\nc\nd\ne")).toBe(true);
-    expect(isLongCheckText("x".repeat(250))).toBe(true);
   });
 });

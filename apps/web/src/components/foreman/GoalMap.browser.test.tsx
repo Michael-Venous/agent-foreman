@@ -9,6 +9,7 @@ vi.mock("./goalsStore", () => ({
 import "~/index.css";
 import { render } from "../../../test/render";
 import { GoalDots, GoalLines } from "./GoalMap";
+import { SessionCardText } from "./SessionCardText";
 import { goalTree } from "./goalFolders";
 import { GOAL_COLOR, layoutGoals } from "./goalMap";
 import type { Goal, GoalTask } from "./goalsStore";
@@ -165,4 +166,26 @@ describe("GoalDots paused vs waiting styling", () => {
       Number(waitingLine?.getAttribute("opacity")),
     );
   });
+});
+
+it("fits real session names on a map card in full", async () => {
+  await using screen = await render(
+    <>
+      {[
+        "Clouds",
+        "Breakwater • large-scale Aquaris storm wave",
+        "Terraris • NVIDIA node qualification and Alpine repeatability",
+        "Unreal Windows • isolate D3D12 crashes and fix default-order validation",
+      ].map((title) => (
+        // The card is 192 by 72 with its padding, border and 16 px footer.
+        <div key={title} className="flex h-9 w-[170px] flex-col">
+          <SessionCardText title={title} />
+        </div>
+      ))}
+    </>,
+  );
+  for (const name of screen.container.querySelectorAll("[data-session-name]")) {
+    expect(name.scrollHeight).toBeLessThanOrEqual(name.clientHeight + 1);
+    expect(name.clientHeight).toBeLessThanOrEqual(37);
+  }
 });
