@@ -75,8 +75,14 @@ describe("goal folders", () => {
       own,
     );
     expect(folderPath(tree, "one").map((f) => f.needs)).toEqual([1, 1]);
+    // A look that holds nothing up is no blocker.
+    expect(folderPath(tree, "one").map((f) => f.blockers)).toEqual([0, 0]);
     const asks = goal("ask", [task("1", "a", { status: "gate" })]);
-    expect(goalTree([asks], frames, own).folders[0]!.tone).toBe("attention");
+    const dev = goalTree([asks, goal("two", [task("2", "c", { status: "gate" })])], frames, own)
+      .folders[0]!;
+    expect(dev).toMatchObject({ tone: "attention", needs: 2, blockers: 2 });
+    const paused = goalTree([{ ...asks, status: "paused" }], frames, own).folders[0]!;
+    expect(paused).toMatchObject({ tone: "paused", needs: 0, blockers: 0 });
   });
 
   it("says in words what it waits for in another folder", () => {

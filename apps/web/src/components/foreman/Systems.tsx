@@ -6,36 +6,17 @@ import { useVisibleThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { gpuName } from "./deviceNames";
+import { deviceReading, deviceState, machines, type Metrics, type Reading } from "./deviceState";
 import { pollJson, requestJson } from "./nodeGraphApi";
 import { isSystemsPopoutWindow, openSystemsPopout } from "./nodesPopoutBridge";
 import { useResources, type Coverage, type Device } from "./SessionOverview";
 
-type Reading = {
-  utilization?: number | null;
-  temperature?: number | null;
-  used?: number;
-  total?: number;
-};
-type Machine = {
-  cpu?: number;
-  ram?: number;
-  capacity?: number;
-  gpu?: number;
-  cards?: Record<string, Reading>;
-};
 type Snapshot = {
-  metrics: Record<string, Machine | null>;
+  metrics: Metrics;
   canManage: boolean;
   refreshing?: boolean;
 };
 let lastSnapshot: { value: Snapshot; seen: number } | undefined;
-const machines = [
-  { key: "main", name: "Main PC", ids: ["3090", "4060"] },
-  { key: "render", name: "Render PC", ids: ["3080", "7600"] },
-  { key: "mac", name: "Mac mini", ids: ["mac"] },
-  { key: "laptop", name: "Laptop", ids: ["laptop"] },
-  { key: "colab", name: "Google Colab", ids: ["colab"] },
-];
 const gb = (mib: number) => (mib / 1024).toFixed(1);
 function NotebookReading({ status }: { status: Device["notebook"] }) {
   if (!status) return <span>L4 preferred · No recent runtime report</span>;
@@ -93,23 +74,7 @@ function DeviceRow({
     active.find((t) => t.id === holder?.contact) ?? active.find((t) => t.id === holder?.root);
   const mine = !!device.personal;
   const name = device.id === "colab" ? "Notebook GPU slot" : gpuName(device.id);
-  const busy = device.busy || (metric?.utilization ?? 0) > 5;
-  const isAutoHold = holder?.autoHold === true;
-  const state = mine
-    ? holder
-      ? "Waiting for handoff"
-      : busy
-        ? "Yours · In use"
-        : "Yours"
-    : holder
-      ? isAutoHold
-        ? "Auto-hold"
-        : "Reserved"
-      : busy
-        ? "In use"
-        : device.given
-          ? "Assigned · no job"
-          : "Unreserved";
+  const state = deviceState(device, metric);
   const request = async (action: "reserve" | "release" | "stop") => {
     if (action === "stop" && !linked && !recipient) {
       setChoose(true);
@@ -143,21 +108,7 @@ function DeviceRow({
     <div className="space-y-2 border-t border-border/60 py-3 first:border-t-0">
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="font-semibold">{name}</span>
-        <span
-          className={
-            mine
-              ? "text-sky-500"
-              : holder
-                ? isAutoHold
-                  ? "text-amber-400"
-                  : "text-violet-400"
-                : device.given
-                  ? "text-sky-500"
-                  : "text-muted-foreground"
-          }
-        >
-          {state}
-        </span>
+        <span className={state.color}>{state.label}</span>
       </div>
       {coverage && (
         <div className="text-2xs text-muted-foreground tabular-nums">
@@ -409,11 +360,7 @@ function SystemsContent({
                 {m.ids.map((id) => {
                   const device = resources?.devices?.find((d) => d.id === id);
                   if (!device) return null;
-                  const metric =
-                    m.key === "main"
-                      ? device
-                      : (host?.cards?.[id] ??
-                        (host?.gpu != null ? { utilization: host.gpu } : undefined));
+                  const metric = deviceReading(device, snapshot?.metrics);
                   return (
                     <DeviceRow
                       key={id + ":" + device.holder?.lease}

@@ -24,16 +24,18 @@ const HELD = /^(Waiting for|Usage limit|Session is frozen)/;
 export function taskTone(goal: Goal, task: GoalTask): GoalTone {
   if (goal.status === "draft") return "draft";
   if (task.status === "done") return "done";
+  // Nothing in a paused goal asks for the owner, as in `toCheck`.
+  if (goal.status === "paused") return "paused";
   if (task.status === "gate") return "attention";
-  if (task.status === "stuck") return task.pause || goal.status === "paused" ? "paused" : "problem";
-  if (goal.status === "paused" || task.pause) return "paused";
+  if (task.status === "stuck") return task.pause ? "paused" : "problem";
+  if (task.pause) return "paused";
   if (!running(task)) return "waiting";
   const asked = goal.items.filter(
     (i) => i.taskId === task.id && i.kind === "question" && i.status === "open",
   );
   if (asked.some((i) => !i.forManager) || (task.wait && OWNER_WAITS.has(task.wait)))
     return "attention";
-  if (asked.some((i) => i.fixId === null)) return "problem";
+  // The manager answers it. Only work that failed is a problem.
   return asked.length > 0 || (task.wait && HELD.test(task.wait)) ? "waiting" : "working";
 }
 
@@ -260,6 +262,10 @@ export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
   });
 }
 
+/** What the owner is asked now. A paused goal asks nothing until it goes on. */
+export const openNeeds = (goal: Goal): readonly OwnerNeed[] =>
+  goal.status === "paused" ? [] : ownerNeeds(goal);
+
 /** Work stands still until the owner answers. An early look or a finished result can wait. */
 export const blocks = (need: OwnerNeed) =>
   need.kind === "look" ? !!need.item?.holdUntil : need.kind !== "result";
@@ -270,8 +276,7 @@ export function toCheck(goals: readonly Goal[]): readonly OwnerNeed[] {
     need.item?.createdAt ?? need.task?.startedAt ?? need.goal.finishedAt ?? 0;
   const priority = (need: OwnerNeed) => (checkType(need) === "blocked" ? 2 : Number(blocks(need)));
   return goals
-    .filter((goal) => goal.status !== "paused")
-    .flatMap(ownerNeeds)
+    .flatMap(openNeeds)
     .toSorted((a, b) => priority(b) - priority(a) || since(a) - since(b));
 }
 
@@ -294,13 +299,15 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
     return goal.accepted
       ? { tone: "waiting", label: "Settling loose ends" }
       : { tone: "attention", label: "Ready for you" };
-  if (ownerNeeds(goal).some(blocks)) return { tone: "attention", label: "Needs you" };
   if (goal.status === "paused") return { tone: "paused", label: "Paused" };
+  if (ownerNeeds(goal).some(blocks)) return { tone: "attention", label: "Needs you" };
   const tasks = liveTasks(goal);
   const tones = tasks.map((t) => taskTone(goal, t));
   if (tones.includes("problem")) return { tone: "problem", label: "Manager is on it" };
   const now = tasks[tones.indexOf("working")];
   if (now) return { tone: "working", label: now.kind === "check" ? "Being checked" : "Working" };
+  if (goal.items.some((i) => i.kind === "question" && i.status === "open" && i.forManager))
+    return { tone: "waiting", label: "With manager" };
   const paused = pausedTasks(goal);
   if (paused && !tones.includes("waiting")) return { tone: "paused", label: paused };
   return {
@@ -319,7 +326,7 @@ export function goalNow(goal: Goal, first?: GoalTask): string {
       liveTasks(goal).findLast((t) => t.status === "done" && !!t.summary)?.summary ||
       "Outcome pending"
     );
-  const need = ownerNeeds(goal).find(blocks);
+  const need = openNeeds(goal).find(blocks);
   if (need) return need.text;
   const tasks = liveTasks(goal);
   const current =

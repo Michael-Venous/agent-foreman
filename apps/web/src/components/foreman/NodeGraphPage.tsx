@@ -1,9 +1,10 @@
+import { AttentionStrip } from "./AttentionStrip";
 import { GoalsButton, TaskPause, useTaskLayout } from "./Goals";
 import { goalAction, pickGoal, useGraphFrames, useLiveGoals } from "./goalsStore";
 import { taskOfSession, unloadedSession } from "./goalStatus";
 import { shortWait } from "./checkSummary";
 import { SessionCardText } from "./SessionCardText";
-import { goalTree } from "./goalFolders";
+import { folderPath, goalTree } from "./goalFolders";
 import { layoutGoals } from "./goalMap";
 import { goalWorkers } from "./goalWorkers";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
@@ -631,6 +632,7 @@ export function NodeGraphPage() {
   /** A session being added to a goal, or a new goal for one. */
   const [goalForm, setGoalForm] = useState<GoalPanelState | null>(null);
   const [goalDrag, setGoalDrag] = useState<GoalDrag | null>(null);
+  const [attentionOpen, setAttentionOpen] = useState(false);
   const [ownerActiveThreadId, setOwnerActiveThreadId] = useState<string | null>(null);
   const isPopout = isNodesPopoutWindow();
 
@@ -973,6 +975,41 @@ export function NodeGraphPage() {
     setGoalForm(null);
     if (!inDrawer) selectGoal(null);
   }, [inDrawer, selectGoal]);
+  // On a phone both are the sheet at the bottom.
+  const openAttention = useCallback(
+    (open: boolean) => {
+      if (open && window.innerWidth < 640) closeGoalPanel();
+      setAttentionOpen(open);
+    },
+    [closeGoalPanel],
+  );
+  useEffect(() => {
+    if (goalPanelShown && window.innerWidth < 640) setAttentionOpen(false);
+  }, [goalPanelShown]);
+  /** A goal's dot, or the closed folder it is in. */
+  const goalPlace = useCallback(
+    (goalId: string): GraphPoint | null => {
+      const dot = goalMap.dots.find((d) => d.goal.id === goalId);
+      if (dot) return dot;
+      const above = folders ? folderPath(folders, goalId) : [];
+      return (
+        goalMap.folders.find((f) => !f.open && above.some((a) => a.id === f.folder.id)) ?? null
+      );
+    },
+    [folders, goalMap],
+  );
+  const goalOnMap = useCallback((goalId: string) => goalPlace(goalId) !== null, [goalPlace]);
+  const centerGoal = useCallback(
+    (goalId: string) => {
+      const at = goalPlace(goalId);
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!at || !rect) return;
+      const { scale } = viewportRef.current;
+      setAttentionOpen(false);
+      setViewport({ x: rect.width / 2 - at.x * scale, y: rect.height / 2 - at.y * scale, scale });
+    },
+    [goalPlace, setViewport],
+  );
 
   const ownerByChild = useMemo(() => {
     const map = new Map<string, NodeEdge>();
@@ -1619,6 +1656,10 @@ export function NodeGraphPage() {
         closeGoalPanel();
         return;
       }
+      if (attentionOpen) {
+        setAttentionOpen(false);
+        return;
+      }
       if (canvasAddMenu) {
         setCanvasAddMenu(null);
         return;
@@ -1648,6 +1689,7 @@ export function NodeGraphPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     addPanelOpen,
+    attentionOpen,
     closeGoalPanel,
     goalPanelShown,
     canvasAddMenu,
@@ -3448,31 +3490,34 @@ export function NodeGraphPage() {
             </div>
           </div>
 
-          {/* Floating Banners */}
-          {error || statusNotice ? (
-            <div
-              data-graph-ui
-              className="pointer-events-none absolute inset-x-3 top-14 z-30 flex flex-col items-center gap-1.5"
-            >
-              {error ? (
-                <div className="pointer-events-auto flex max-w-md items-center gap-3 rounded-xl border border-red-500/40 bg-[#1a1114]/95 px-3 py-1.5 text-xs text-red-400 shadow-lg backdrop-blur-md">
-                  <span>{error}</span>
-                  <button
-                    type="button"
-                    onClick={() => setError(null)}
-                    className="shrink-0 underline"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              ) : null}
-              {statusNotice ? (
-                <div className="pointer-events-auto max-w-md rounded-xl border border-primary/35 bg-popover/95 px-3 py-1.5 text-xs text-primary shadow-lg backdrop-blur-md">
-                  {statusNotice}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          {/* Floating banners, one below the other so none covers another. */}
+          <div
+            data-graph-ui
+            className="pointer-events-none absolute inset-x-3 top-14 bottom-3 z-30 flex flex-col items-center gap-1.5 has-[[aria-expanded=true]]:z-40"
+          >
+            {error ? (
+              <div className="pointer-events-auto flex max-w-md shrink-0 items-center gap-3 rounded-xl border border-red-500/40 bg-[#1a1114]/95 px-3 py-1.5 text-xs text-red-400 shadow-lg backdrop-blur-md">
+                <span>{error}</span>
+                <button type="button" onClick={() => setError(null)} className="shrink-0 underline">
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+            {statusNotice ? (
+              <div className="pointer-events-auto max-w-md shrink-0 rounded-xl border border-primary/35 bg-popover/95 px-3 py-1.5 text-xs text-primary shadow-lg backdrop-blur-md">
+                {statusNotice}
+              </div>
+            ) : null}
+            <AttentionStrip
+              goals={goals}
+              devices={devicesOf(resources)}
+              readAt={resources?.at}
+              open={attentionOpen}
+              onOpenChange={openAttention}
+              onMap={goalOnMap}
+              onCenter={centerGoal}
+            />
+          </div>
           <div
             ref={worldRef}
             style={

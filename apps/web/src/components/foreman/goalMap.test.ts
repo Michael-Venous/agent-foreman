@@ -301,7 +301,8 @@ describe("goal map", () => {
     const tone = (g: Goal) => goalSessions(g)[0]!.tone;
     const blocked = (item: Partial<GoalItem>) =>
       goal("g", [task("a")], { items: [question("t-a", item)] });
-    expect(tone(blocked({}))).toBe("problem");
+    // The manager answers it, so nothing failed.
+    expect(tone(blocked({}))).toBe("waiting");
     expect(tone(blocked({ fixId: "t9" }))).toBe("waiting");
     expect(tone(blocked({ forManager: false }))).toBe("attention");
     expect(tone(goal("g", [task("a", { wait: "Usage limit, continues after the reset" })]))).toBe(

@@ -1,5 +1,5 @@
 import type { Goal } from "./goalsStore";
-import { goalsBefore, goalStatus, ORDER, ownerNeeds, type GoalTone } from "./goalStatus";
+import { blocks, goalsBefore, goalStatus, openNeeds, ORDER, type GoalTone } from "./goalStatus";
 import { holders, homeFrame, type NodeAnnotation } from "@t3tools/shared/nodeFrames";
 
 /**
@@ -20,6 +20,8 @@ export interface GoalFolder {
   readonly working: number;
   /** What the owner has to check in it, at any depth. */
   readonly needs: number;
+  /** Those that hold work up. */
+  readonly blockers: number;
 }
 
 export interface GoalTree {
@@ -79,7 +81,11 @@ export function goalTree(
           ),
           needs: folders.reduce(
             (sum, f) => sum + f.needs,
-            mine.reduce((sum, g) => sum + ownerNeeds(g).length, 0),
+            mine.reduce((sum, g) => sum + openNeeds(g).length, 0),
+          ),
+          blockers: folders.reduce(
+            (sum, f) => sum + f.blockers,
+            mine.reduce((sum, g) => sum + openNeeds(g).filter(blocks).length, 0),
           ),
         },
       ];

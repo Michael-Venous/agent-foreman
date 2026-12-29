@@ -14,6 +14,7 @@ import {
   goalsBefore,
   goalStatus,
   looseEnds,
+  openNeeds,
   ownerNeeds,
   proofOf,
   requirementLines,
@@ -86,6 +87,10 @@ describe("goal status", () => {
       tasks: [task()],
       items: [item({ id: "ip" })],
     });
+    expect(goalStatus(pausedWithNeed)).toEqual({ tone: "paused", label: "Paused" });
+    expect(openNeeds(pausedWithNeed)).toEqual([]);
+    for (const status of ["gate", "stuck", "working"] as const)
+      expect(taskTone(pausedWithNeed, task({ status }))).toBe("paused");
     expect(toCheck([pausedWithNeed])).toEqual([]);
     expect(pausedToCheck([pausedWithNeed]).map((need) => need.key)).toEqual(["ip"]);
     const left = goal({ status: "done", tasks: [task({ status: "done" })], items: [item()] });
@@ -106,6 +111,21 @@ describe("goal status", () => {
     expect(ownerNeeds(goal({ tasks: [task({ wait: "Stopped in its chat" })] }))[0]!.kind).toBe(
       "session",
     );
+  });
+
+  it("keeps a question for the manager below work that goes on, and a failure above it", () => {
+    const asked = item({ forManager: true });
+    const two = [task(), task({ id: "u" })];
+    expect(goalStatus(goal({ tasks: two, items: [asked] }))).toEqual({
+      tone: "working",
+      label: "Working",
+    });
+    expect(goalStatus(goal({ tasks: [task()], items: [asked] }))).toEqual({
+      tone: "waiting",
+      label: "With manager",
+    });
+    const failed = goal({ tasks: [...two, task({ id: "v", status: "stuck" })], items: [asked] });
+    expect(goalStatus(failed)).toEqual({ tone: "problem", label: "Manager is on it" });
   });
 
   it("says what a goal waits for", () => {

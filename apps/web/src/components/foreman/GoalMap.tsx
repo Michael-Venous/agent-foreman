@@ -9,7 +9,7 @@ import { nextStep } from "./checkSummary";
 import { folderText, waitsElsewhere, type GoalFolder, type GoalTree } from "./goalFolders";
 import { fitName, GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
 import { goalAction, toggleFolder, toggleWorkers, type Goal } from "./goalsStore";
-import { goalsBefore, ownerNeeds, type GoalTone } from "./goalStatus";
+import { goalsBefore, openNeeds, type GoalTone } from "./goalStatus";
 import type { GoalWorkers } from "./goalWorkers";
 import type { GraphPoint } from "@t3tools/shared/nodeFrames";
 
@@ -62,8 +62,8 @@ function foldedIn(folder: GoalFolder, workers?: ReadonlyMap<string, GoalWorkers>
   return all > 0 ? `${all} temporary ${all === 1 ? "session" : "sessions"}` : null;
 }
 
-/** The dot on what holds something the owner has to check. */
-const NEEDS = "absolute size-2 rounded-full bg-amber-500 shadow-[0_0_0_2px_#0a0d12]";
+/** The dot on what holds something the owner has to check. It is amber when that holds work up. */
+const NEEDS = "absolute size-2 rounded-full shadow-[0_0_0_2px_#0a0d12]";
 /** Zoomed out, junctions grow away from the goals below them, and goals grow half as much. */
 const FOLDER_SIZE = { scale: "var(--port-scale, 1)", transformOrigin: "50% 90%" } as CSSProperties;
 const GOAL_SIZE = { scale: "calc(0.5 + var(--port-scale, 1) / 2)" } as CSSProperties;
@@ -110,7 +110,11 @@ export const GoalDots = memo(function GoalDots(props: {
       </svg>
       {map.folders.map(({ folder, open, x, y }) => {
         const paused = folder.tone === "paused";
-        const text = [folderText(folder), open ? null : foldedIn(folder, props.workers)]
+        const text = [
+          folderText(folder),
+          folder.blockers > 0 ? `${folder.blockers} holding work up` : null,
+          open ? null : foldedIn(folder, props.workers),
+        ]
           .filter(Boolean)
           .join(", ");
         return (
@@ -159,7 +163,24 @@ export const GoalDots = memo(function GoalDots(props: {
                 <span className="h-1.5 w-[1.5px] rounded-full bg-(--goal)" />
               </span>
             ) : null}
-            {folder.needs > 0 ? <span className={cn(NEEDS, "top-0 right-0")} /> : null}
+            {folder.blockers > 0 && !props.names ? (
+              // Zoomed out, goals have no names, so the junction says how many wait.
+              <span
+                data-goal-blockers
+                aria-hidden
+                className="absolute -top-1.5 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] leading-none font-bold text-[#0a0d12] tabular-nums shadow-[0_0_0_2px_#0a0d12]"
+              >
+                {folder.blockers}
+              </span>
+            ) : folder.needs > 0 ? (
+              <span
+                className={cn(
+                  NEEDS,
+                  folder.blockers > 0 ? "bg-amber-500" : "bg-slate-400",
+                  "top-0 right-0",
+                )}
+              />
+            ) : null}
           </button>
         );
       })}
@@ -218,8 +239,8 @@ export const GoalDots = memo(function GoalDots(props: {
                   />
                 </span>
               ) : null}
-              {ownerNeeds(dot.goal).length > 0 && dot.tone !== "attention" ? (
-                <span className={cn(NEEDS, "-top-1.5 -right-1.5")} />
+              {openNeeds(dot.goal).length > 0 && dot.tone !== "attention" ? (
+                <span className={cn(NEEDS, "-top-1.5 -right-1.5 bg-slate-400")} />
               ) : null}
             </span>
             {props.names && dot.labelWidth > 0 ? (
