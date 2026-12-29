@@ -175,8 +175,12 @@ export class T3NodeGraphStore {
   private readonly db: DatabaseSync;
   private readonly defaultHapiDbPath: string;
 
+  /** The folder that also has the sessions this graph is about. */
+  readonly stateDir: string;
+
   constructor(dbPath: string, defaultHapiDbPath = DEFAULT_HAPI_DB_PATH) {
-    mkdirSync(dirname(dbPath), { recursive: true });
+    this.stateDir = dirname(dbPath);
+    mkdirSync(this.stateDir, { recursive: true });
     this.defaultHapiDbPath = defaultHapiDbPath;
     this.db = new DatabaseSync(dbPath);
     this.db.exec(`

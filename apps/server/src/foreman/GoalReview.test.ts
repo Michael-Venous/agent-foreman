@@ -11,10 +11,12 @@ import {
   logReview,
   needsReview,
   ownerWords,
+  pointsOf,
   sendersTo,
   runReview,
   verdictOf,
   withoutVerdict,
+  workIn,
 } from "./GoalReview.ts";
 
 let dir: string;
@@ -217,4 +219,26 @@ it("reads the owner's own words and starts in the project the task names", () =>
   expect(folderFor(dir, "a", "fumaris and Aquaris and Fumaris", dir)).toBe(join(code, "fumaris"));
   expect(folderFor(dir, "a", "nothing named", dir)).toBe(join(dir, "Assistant"));
   expect(folderFor(dir, null, "nothing named", dir)).toBe(join(dir, "Assistant"));
+});
+
+describe("the small points of a go", () => {
+  it("are what is left without the praise and the verdict", () => {
+    expect(pointsOf("Looks right to me.\nVERDICT: GO")).toBeNull();
+    const points = pointsOf("Good plan.\n\n1. Fix sdk_native_definitions.\nVERDICT: GO");
+    expect(points).toContain("Fix sdk_native_definitions.");
+    expect(points).not.toMatch(/VERDICT|Good plan/);
+  });
+});
+
+describe("what a review is about", () => {
+  it("leaves out layout and administrative lines, never the work", () => {
+    const brief = "Bake the smoke.\n- Use the dec27 edit.";
+    for (const same of [
+      "**Bake** the smoke.\n\n- Use the dec27 edit.",
+      `Admin: moved from Film 49\n${brief}\nBoard note: the owner is away`,
+    ])
+      expect(workIn(same)).toBe(workIn(brief));
+    for (const other of [brief.replace("dec27", "dec28"), `${brief}\nRun the admin: page test`])
+      expect(workIn(other)).not.toBe(workIn(brief));
+  });
 });

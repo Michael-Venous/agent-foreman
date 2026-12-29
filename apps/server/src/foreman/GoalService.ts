@@ -441,7 +441,10 @@ export const goalActionFields = {
       "A fresh session checks the finished goal before the owner sees it. Off unless the owner asks for it.",
   }),
   rank: Schema.optional(Schema.Finite).annotate({ description: "Lower runs first." }),
-  brief: text,
+  brief: Schema.optional(Schema.String).annotate({
+    description:
+      "What the session has to do. A line that starts with “Admin:” is bookkeeping, and a change to it asks for no new review.",
+  }),
   sessionId: Schema.optional(Schema.String).annotate({ description: "ID or title." }),
   under: text,
   context: Schema.optional(Schema.Literals(["auto", "keep", "compact", "clear"])).annotate({
@@ -456,6 +459,10 @@ export const goalActionFields = {
   projectCleanup: Schema.optional(Schema.Boolean).annotate({
     description:
       "Set true on the task delivering a Blender project, including folders and films. False exempts a non-delivery task such as a read-only audit. Final .blend files default to true.",
+  }),
+  qualification: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Set true on QA that qualifies a release. When its suite finishes and something fails, its session can then report done with the release blocked: the requirements stay unmet, its blockers become loose ends, and publishing work in the goal or built on it doesn't start until a later run passes.",
   }),
   minFreeGiB: Schema.optional(Schema.NullOr(Schema.Finite)).annotate({
     description:
@@ -638,6 +645,7 @@ const RUNNING_FIELDS = new Set([
   "batchGrant",
   "resetScore",
   "projectCleanup",
+  "qualification",
 ]);
 
 /** Another task's devices that a running task would have to wait for while it keeps its own. */
@@ -959,12 +967,30 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         return yield* refuse(
           "Assign project cleanup to production. The independent check is read-only.",
         );
+      if (
+        input.qualification &&
+        (task?.kind === "check" ||
+          goalRules.needsReview({
+            kind: "work",
+            title: input.title?.trim() || task!.title,
+            judge: null,
+          }) === "publishes")
+      )
+        return yield* refuse(
+          "A qualification is work that tests a release. The independent check and the release itself can't be one.",
+        );
       if (input.resetScore && !input.judge)
         return yield* refuse("A new score series needs a judge.");
-      if (input.batchGrant && task?.progress.batch?.request && task.devices?.length)
-        return yield* refuse("Drop the current batch before replacing its grant.");
+      // With devices: [] the finished batch goes back and the new grant comes in one step.
+      const batch = task?.progress.batch;
+      if (input.batchGrant && batch?.request && task!.devices?.length && devices?.length !== 0)
+        return yield* refuse(
+          `“${batch.request.label}” still ${task!.has.length > 0 ? `has the ${deviceList(task!.has, "and")}` : `waits for the ${deviceList(task!.devices, "or")}`}. Once its results are verified${task!.has.includes("colab") ? " and its notebook is recorded closed" : ""}, send this again with devices: [] to end that batch and give the new grant at once, or let its session drop it first.`,
+        );
       if (input.batchGrant && (plan.shared || plan.allDevices || task?.kind === "check"))
-        return yield* refuse("Repeat batches are for exclusive single-device work only.");
+        return yield* refuse(
+          `Repeat batches are for exclusive single-device work, and this ${task?.kind === "check" ? "is a check" : plan.shared ? "shares its device (shared: false ends that)" : "needs all its devices at once (allDevices: false ends that)"}.`,
+        );
       const grant = input.batchGrant ? yield* attempt(() => grantFor(input.batchGrant!)) : null;
       if (input.batchGrant?.validMinutes !== undefined)
         note =
@@ -1040,6 +1066,10 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         allDevices: input.allDevices,
         shared: input.shared,
         heavy: input.heavy,
+        // The next batch can be asked for at once, as after `gpu drop`.
+        ...(input.batchGrant && batch?.request && devices?.length === 0
+          ? { has: [], told: [] }
+          : {}),
         judge: input.judge,
         model:
           sessionId || (task?.threadId && input.provider)
@@ -1057,6 +1087,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           (task.judge.measure !== input.judge.measure || task.judge.lower !== input.judge.lower));
       if (
         input.projectCleanup !== undefined ||
+        input.qualification !== undefined ||
         input.minFreeGiB !== undefined ||
         input.batchGrant !== undefined ||
         reset ||
@@ -1065,6 +1096,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       ) {
         store.setProgress(taskId, {
           ...(input.projectCleanup !== undefined ? { projectCleanup: input.projectCleanup } : {}),
+          ...(input.qualification !== undefined ? { qualification: input.qualification } : {}),
           ...(input.minFreeGiB !== undefined ? { minFreeGiB: input.minFreeGiB } : {}),
           ...(reset
             ? { scoreFrom: updated.progress.rounds.length, read: 0, final: null, reviewAt: 0 }
@@ -1081,6 +1113,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         (input.batchGrant !== undefined ||
           (input.projectCleanup !== undefined &&
             input.projectCleanup !== task.progress.projectCleanup) ||
+          (input.qualification !== undefined &&
+            input.qualification !== (task.progress.qualification ?? false)) ||
           input.resetScore ||
           (input.brief !== undefined && input.brief !== task.brief) ||
           (input.judge && JSON.stringify(input.judge) !== JSON.stringify(task.judge)))
@@ -1504,6 +1538,10 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
   const facts = [
     ...hardware,
     ...(task.progress.projectCleanup ? ["project cleanup"] : []),
+    ...(task.progress.qualification ? ["qualification"] : []),
+    ...(task.progress.blocked?.length
+      ? [`failed ${[...new Set(task.progress.blocked.map((f) => f.item))].join(", ")}`]
+      : []),
     ...(task.progress.minFreeGiB ? [`start at ${task.progress.minFreeGiB} GiB free RAM`] : []),
     ...(task.progress.batch && !FINISHED.has(task.status)
       ? [

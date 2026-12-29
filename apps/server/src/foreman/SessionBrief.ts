@@ -641,6 +641,7 @@ export async function hardwareState(): Promise<HardwareState> {
           // The guard's own automatic hold is nobody's job.
           user: d.holder && d.holder !== remote?.holder ? d.holder.root || d.holder.contact : null,
           queue: d.waiting.map((job) => job.root || job.contact),
+          ...(d.id === "colab" ? { notebook: d.notebook?.state ?? null } : {}),
         },
       ]),
     ),

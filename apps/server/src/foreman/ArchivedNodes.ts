@@ -1,0 +1,83 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import type { GoalStore } from "./GoalStore.ts";
+import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
+import { getActiveRunThreadIds, listArchivedThreadIds } from "./SessionPruneService.ts";
+
+/**
+ * Archiving a session leaves its node on the graph. This takes such nodes off one graph, and only
+ * that: the session, its history and its place on other graphs stay.
+ */
+
+export interface ArchivedNode {
+  readonly nodeId: string;
+  /** Null when it can be taken off the graph. */
+  readonly keptBecause: string | null;
+}
+
+/** Null when runs can't be read, and then nothing is safe to remove. */
+function activeRuns(stateDir: string): ReadonlySet<string> | null {
+  const path = join(stateDir, "statev2.sqlite");
+  if (!existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return getActiveRunThreadIds(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Archived sessions on this graph, each with why it has to stay on it, if it has to. */
+export function archivedNodes(
+  graph: T3NodeGraphStore,
+  goals: GoalStore | null,
+  workspaceId: string | null,
+): readonly ArchivedNode[] {
+  const { nodes, edges, assignments } = graph.getSnapshot(workspaceId);
+  const archived = new Set(listArchivedThreadIds(graph.stateDir));
+  const runs = activeRuns(graph.stateDir);
+  const onGraph = new Set(nodes.map((n) => n.nodeId));
+  const why = (id: string): string | null => {
+    const frozen = graph.getFrozen(id);
+    if (frozen) return `frozen${frozen.reason ? `: ${frozen.reason}` : ""}`;
+    const assigned =
+      graph.getActiveAssignmentForChild(id) ??
+      assignments.find((a) => a.status === "active" && a.ownerId === id);
+    if (assigned) return `active assignment ${assigned.id}`;
+    if (runs === null) return "its runs can't be read";
+    if (runs.has(id)) return "a run is active";
+    if (goals === null) return "the goal board can't be read";
+    const task = goals
+      .tasksOfThread(id)
+      .find((t) => t.pause !== null || !["done", "cancelled"].includes(t.status));
+    if (task)
+      return `“${task.title}” (${task.id}) is ${task.pause !== null || goals.getGoal(task.goalId)?.status === "paused" ? "paused" : task.status}`;
+    if (goals.questionsOfThread(id).length > 0) return "it has an open question";
+    const child = edges.find(
+      (e) => e.owner === id && onGraph.has(e.child) && !archived.has(e.child),
+    );
+    if (child) return `it still owns ${child.child}`;
+    return null;
+  };
+  return [...onGraph]
+    .filter((id) => archived.has(id))
+    .map((nodeId) => ({ nodeId, keptBecause: why(nodeId) }));
+}
+
+/** Takes the named nodes off the graph, unless one isn't archived or has to stay by now. */
+export function removeArchivedNodes(
+  graph: T3NodeGraphStore,
+  goals: GoalStore | null,
+  input: { readonly workspaceId: string | null; readonly nodeIds: readonly string[] },
+): { readonly archived: readonly ArchivedNode[]; readonly removedIds: readonly string[] } {
+  const known = new Map(archivedNodes(graph, goals, input.workspaceId).map((n) => [n.nodeId, n]));
+  const archived = [...new Set(input.nodeIds)].map(
+    (nodeId) =>
+      known.get(nodeId) ?? { nodeId, keptBecause: "not an archived session on this graph" },
+  );
+  const removedIds = archived.flatMap((n) => (n.keptBecause === null ? [n.nodeId] : []));
+  if (removedIds.length > 0) graph.removeNodes(removedIds, input.workspaceId);
+  return { archived, removedIds };
+}

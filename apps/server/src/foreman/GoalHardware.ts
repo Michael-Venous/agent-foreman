@@ -25,6 +25,8 @@ export interface HardwareState {
       readonly job?: DeviceJob | null;
       /** How busy the card was when it was last read. Missing when nobody knows. */
       readonly use?: { readonly at: number; readonly percent: number } | null;
+      /** Colab only: what its controller last reported about the notebook, within the hour. */
+      readonly notebook?: string | null;
     }
   >;
   /** Free share of memory and disk, and swap usage, per computer, from its latest reading. */
@@ -101,6 +103,12 @@ export interface Plan {
   /** The work they wait for, directly or not. */
   readonly borrowers: ReadonlySet<string>;
 }
+
+/** Whether a notebook may still run there. A closed one, or a sign-in that failed, is gone. */
+export const notebookOpen = (hardware: HardwareState, device: GoalDevice) => {
+  const state = device === "colab" ? hardware.devices.get(device)?.notebook : null;
+  return !!state && state !== "closed" && state !== "blocked";
+};
 
 /** Another session's job still running on a device keeps the next task off it. */
 export function isClear(hardware: HardwareState, device: GoalDevice, threadId: string | null) {
@@ -260,6 +268,10 @@ export function hardwareLine(task: GoalTask): string | null {
  * Time spent in a turn doesn't count as idle either.
  */
 export const IDLE_MS = 30 * 60_000;
+/** Sooner for a task that can't go on before the owner answers: no job of its own is coming. */
+export const HANDOFF_MS = 5 * 60_000;
+/** How long a task that needs several devices keeps the free ones from work that needs only those. */
+export const KEEP_MS = 30 * 60_000;
 const LOW = 0.08;
 const LOW_MEMORY = 0.15;
 const SWAP_PRESSURE_GB = 14;

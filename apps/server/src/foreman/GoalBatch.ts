@@ -1,5 +1,5 @@
 import * as DateTime from "effect/DateTime";
-import type { GoalDevice, HardwareState } from "./GoalHardware.ts";
+import { deviceList, notebookOpen, type GoalDevice, type HardwareState } from "./GoalHardware.ts";
 import type { GoalStore, GoalTask } from "./GoalStore.ts";
 
 // Only the manager or owner writes a grant. A ready signal asks for a single
@@ -92,6 +92,25 @@ export function batchInstructions(task: GoalTask) {
   ].join("\n");
 }
 
+/** What keeps a task from asking for a batch now, and what ends that. Null when it can ask. */
+function whyNoBatch(task: GoalTask, now: number): string | null {
+  const grant = task.progress.batch;
+  const ask = 'Ask the manager with "question".';
+  if (!grant) return `The manager gave this task no batch grant. ${ask}`;
+  if (task.kind !== "work" || task.shared || task.allDevices)
+    return `Batches are for work that uses one device alone${task.shared ? ", and this task shares its device" : task.allDevices ? ", and this task needs several at once" : ""}. ${ask}`;
+  if (task.held) return `This task is on hold: ${task.held}`;
+  if (task.pause) return "This task is paused.";
+  if (task.status !== "working") return `This task is ${task.status}, not at work.`;
+  if (lapsed(grant, now)) return `The grant for ${grant.scope} ended. ${ask}`;
+  const label = grant.request ? ` for “${grant.request.label}”` : "";
+  if (task.has.length > 0)
+    return `You still have the ${deviceList(task.has, "and")}${label}. Verify the results, run \`gpu drop ${task.has.join(",")}\`, then report "ready" again.`;
+  if (task.devices?.length)
+    return `You already wait for the ${deviceList(task.devices, "or")}${label}. End your turn; you get a message when it is yours.`;
+  return null;
+}
+
 export function requestBatch(
   store: GoalStore,
   task: GoalTask,
@@ -104,19 +123,8 @@ export function requestBatch(
   },
 ) {
   const grant = task.progress.batch;
-  if (
-    !grant ||
-    lapsed(grant, now) ||
-    task.status !== "working" ||
-    task.kind !== "work" ||
-    task.shared ||
-    task.allDevices ||
-    task.held ||
-    task.pause ||
-    task.has.length ||
-    task.devices?.length
-  )
-    throw new Error("No available batch grant. Drop completed work first or ask the manager.");
+  const refusal = whyNoBatch(task, now);
+  if (!grant || refusal) throw new Error(`No batch was requested. ${refusal}`);
   const failed = report.state === "unavailable";
   if (
     failed &&
@@ -132,8 +140,11 @@ export function requestBatch(
   if (!minutes || !Number.isInteger(minutes) || minutes < 1 || minutes > grant.minutes)
     throw new Error(`Give minutes from 1 to ${grant.minutes} for this batch.`);
   const requested = report.devices ?? grant.devices;
-  if (!requested.length || requested.some((id) => !grant.devices.includes(id)))
-    throw new Error("This device was not approved for this task.");
+  const other = requested.filter((id) => !grant.devices.includes(id));
+  if (!requested.length || other.length > 0)
+    throw new Error(
+      `No batch was requested. ${other.length > 0 ? `The ${deviceList(other, "and")} ${other.length > 1 ? "are" : "is"} not in your grant` : "Name a device"}. It covers ${grant.scope}, on the ${deviceList(grant.devices, "or")}, up to ${grant.minutes} minutes a batch. Ask the manager for anything else.`,
+    );
   const unavailable = failed ? report.text.slice(0, 240) : grant.unavailable;
   const devices = [...new Set(requested)].filter((d) => d !== "colab" || !unavailable);
   const request = devices.length
@@ -176,7 +187,10 @@ export function expireBatches(
     if (
       task.has.some((d) => {
         const h = hardware.devices.get(d);
-        return !h || h.held || h.user !== null || h.job || h.queue.length;
+        // A notebook that nobody reported closed may still run, and cost units.
+        return (
+          !h || h.held || h.user !== null || h.job || h.queue.length || notebookOpen(hardware, d)
+        );
       })
     )
       continue;

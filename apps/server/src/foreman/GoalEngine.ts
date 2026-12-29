@@ -21,9 +21,12 @@ import {
 } from "./GoalHolds.ts";
 import { goalRules } from "./GoalLive.ts";
 import {
+  HANDOFF_MS,
   IDLE_MS,
+  KEEP_MS,
   accessOf,
   deviceList,
+  deviceName,
   hardwareLine,
   heavyBlocks,
   isClear,
@@ -56,6 +59,13 @@ import {
   unsaved,
   type Evidence,
 } from "./GoalProof.ts";
+
+import {
+  QUALIFICATION,
+  checkReleaseBlocked,
+  failedParts,
+  noteQualification,
+} from "./GoalQualification.ts";
 
 import type { Reason, Review, ReviewRow, Said } from "./GoalReview.ts";
 
@@ -314,6 +324,28 @@ export const holdingLook = (store: GoalStore, task: GoalTask) =>
     .listItems(task.goalId)
     .find((i) => i.taskId === task.id && i.status === "open" && i.holdUntil !== null) ?? null;
 
+/** A qualification that failed, in this goal or in work it builds on, keeps a release from starting. */
+function releaseBlocker(store: GoalStore, task: GoalTask): string | null {
+  if (goalRules.needsReview(task) !== "publishes") return null;
+  const goals = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (ref: string) => {
+    if (seen.has(ref)) return;
+    seen.add(ref);
+    const goalId = store.getTask(ref)?.goalId ?? store.getGoal(ref)?.id;
+    if (goalId) goals.add(goalId);
+    waitsFor(store, ref).forEach(visit);
+  };
+  visit(task.id);
+  for (const id of goals) {
+    // The owner's word that a goal is done stands, whatever is left in it.
+    const goal = store.getGoal(id)!;
+    const failed = goal.status === "done" ? [] : failedParts(store, id);
+    if (failed.length > 0) return `“${goal.title}” to pass its qualification: ${failed.join(", ")}`;
+  }
+  return null;
+}
+
 /** Names what a task still waits for, or null when it can start. */
 export function openDependency(store: GoalStore, task: GoalTask, now = Date.now()): string | null {
   for (const ref of waitsFor(store, task.id)) {
@@ -338,7 +370,7 @@ export function openDependency(store: GoalStore, task: GoalTask, now = Date.now(
       return `${goal.accepted ? "the loose ends of" : "your OK on"} “${goal.title}”`;
     }
   }
-  return null;
+  return releaseBlocker(store, task);
 }
 
 export function resolveContext(store: GoalStore, task: GoalTask): Exclude<GoalTaskContext, "auto"> {
@@ -401,6 +433,7 @@ const changedPart = (store: GoalStore, task: GoalTask) =>
   [
     ...(task.brief ? [`Your part: ${task.brief}`] : []),
     ...(task.progress.projectCleanup ? [CLEANUP] : []),
+    ...(task.progress.qualification ? [QUALIFICATION] : []),
     ...(task.progress.batch ? [batchInstructions(task)] : []),
     ...goalRules.wordsLines(task),
     ...(goalRules.leftTo(store, task.id).length > 0
@@ -558,6 +591,8 @@ export interface GoalReport {
   readonly parts?: readonly string[] | undefined;
   readonly version?: number | undefined;
   readonly deviations?: readonly Deviation[] | undefined;
+  /** On "done" of a qualification: its suite ran to the end, and what failed blocks the release. */
+  readonly releaseBlocked?: boolean | undefined;
 }
 
 /** Whether the owner's OK on this task is the last one its goal needs. */
@@ -600,9 +635,15 @@ const roundOf = (task: GoalTask) => `round ${task.round}`;
 /** Names a plan, so that a changed one is seen. For what gets published, everything counts. */
 function planOf(store: GoalStore, goal: Goal, task: GoalTask, strict: boolean): string {
   const state = (t: GoalTask) => [t.id, t.round, t.build, t.summary, t.files];
+  // Ordinary work is reviewed again only when the work changed, not its layout or time estimate.
+  const { hours: _, ...measure } = task.judge ?? {};
   const parts = [
-    task.brief,
-    task.judge,
+    ...(strict
+      ? [task.brief, task.judge]
+      : [
+          goalRules.workIn(task.brief),
+          Object.entries(measure).sort(([a], [b]) => (a < b ? -1 : 1)),
+        ]),
     ...(strict
       ? [
           task.title,
@@ -679,8 +720,20 @@ export function openGates(store: GoalStore, goalId: string): void {
 const newsOf = (store: GoalStore, taskId: string) =>
   JSON.parse(store.getMeta(newsKey(taskId)) || "[]") as readonly string[];
 
+/** The small points of a review that said go, for the next message its session gets anyway. */
+const adviceText = (task: GoalTask) =>
+  task.progress.advice
+    ? [
+        `The independent reviewer says go, with small points. Check each at its source and fold in what holds and fits your part. They change nothing that was agreed and need no answer.\n\n${task.progress.advice}`,
+      ]
+    : [];
+
 const keepNews = (store: GoalStore, taskId: string, message: string) =>
   store.setMeta(newsKey(taskId), JSON.stringify([...newsOf(store, taskId), message]));
+
+/** What only the owner can settle before this task's session goes on, or null. */
+const ownerAsk = (store: GoalStore, task: GoalTask): GoalItem | null =>
+  openQuestions(store, task).find((i) => !i.forManager) ?? holdingLook(store, task);
 
 const openQuestions = (store: GoalStore, task: GoalTask) =>
   store
@@ -945,7 +998,8 @@ function notAsAgreed(
       return goalRules.allowed(store, task.goalId, one) === null ? [{ part: one, ...how }] : [];
     }),
   );
-  if (open.length > 0) {
+  // A finished qualification may report what is missing. It stays unmet, so nobody has to allow it.
+  if (open.length > 0 && !report.releaseBlocked) {
     const question = `Made differently from what you agreed: ${open.map((d) => `${d.part}: ${d.text}`).join("; ")}. Is that what you want?`;
     const goal = store.getGoal(task.goalId)!;
     // The manager first: it sends the work back, or puts one plain question to the owner.
@@ -987,6 +1041,18 @@ function notAsAgreed(
   return null;
 }
 
+/** Said to a session that has a device while it can't go on before the owner answers. */
+function releaseHint(store: GoalStore, { id }: GoalTask): readonly string[] {
+  const task = store.getTask(id)!;
+  if (task.has.length === 0 || !ownerAsk(store, task)) return [];
+  const teardown = task.has.includes("colab")
+    ? "confirm the notebook is torn down and record `gpu notebook closed`, then "
+    : "";
+  return [
+    `You still have the ${deviceList(task.has, "and")}. If its device work is finished, ${teardown}run \`gpu drop ${task.has.join(",")}\` before you end your turn, so that other work can start. Keep it if you have more jobs that don't depend on the answer.`,
+  ];
+}
+
 /** A worker's or checker's report. Returns what the agent should know next. */
 export function applyReport(
   store: GoalStore,
@@ -1006,14 +1072,27 @@ export function applyReport(
     (asked?.taskId && store.getTask(asked.taskId)) || store.taskForThread(threadId) || null;
   const goal = task && store.getGoal(task.goalId);
   if (!task || !goal) throw new Error("This session has no goal task.");
+  const [advice] = adviceText(task);
+  // Read in the same turn, so a small fix is neither missed nor worth a message of its own.
+  if (advice && report.state === "done" && task.status === "working") {
+    store.setProgress(task.id, { advice: null });
+    return `Not saved yet. A review came back that you haven't seen. Do its small fixes now or skip them, then report "done" again.\n\n${advice}`;
+  }
   const reply = record(store, threadId, task, goal, report, now, said);
   if (report.state === "answered") ownerSpoke(store, goal.id, now);
   if (["done", "pass", "fail"].includes(report.state)) return reply;
   if (goal.status !== "paused" && task.pause === null) {
-    if (["question", "answered", "withdraw", "changed"].includes(report.state)) return reply;
+    if (advice) store.setProgress(task.id, { advice: null });
+    const more = [
+      ...(advice ? [advice] : []),
+      ...(["question", "look", "waiting"].includes(report.state) ? releaseHint(store, task) : []),
+    ];
+    if (["question", "answered", "withdraw", "changed"].includes(report.state))
+      return [reply, ...more].join("\n\n");
     const edited = goalRules.editedFiles(store, goal.id);
     return [
       reply,
+      ...more,
       ...(edited.length > 0
         ? [
             `This is not what the owner agreed: ${goalRules.editedText(edited)}. Put it back (goals "agreed" has the text) or ask with "question" and \`parts\` before more work on it.`,
@@ -1114,6 +1193,7 @@ function record(
     checkWording(store, goal, task, report.evidence);
     checkPlatforms(store, goal, task, report.evidence, now);
   }
+  if (report.releaseBlocked) checkReleaseBlocked(goal, task, report);
   if (report.state === "done" || report.state === "pass") {
     const stop = notAsAgreed(store, task, report, said);
     if (stop !== null) {
@@ -1423,10 +1503,15 @@ function record(
       return `Code finds no message where the owner changed ${open.join(", ") || "this"}, so it isn't changed. ${hold(store, task, report.text, open, files)}`;
     }
     case "done": {
-      const differences = (report.deviations ?? []).map(
-        (d) =>
-          `Not as first agreed, ${d.part}: ${d.text} The owner: “${goalRules.allowed(store, goal.id, goalRules.splitParts([d.part])[0]!)}”`,
-      );
+      const differences = (report.deviations ?? []).map((d) => {
+        const words = goalRules.allowed(store, goal.id, goalRules.splitParts([d.part])[0]!);
+        return words === null
+          ? `Still missing, ${d.part}: ${d.text}`
+          : `Not as first agreed, ${d.part}: ${d.text} The owner: “${words}”`;
+      });
+      const failed = progress.qualification
+        ? noteQualification(store, goal, task, report.evidence, report.releaseBlocked === true)
+        : [];
       // The finished result is newer than any look on the way there.
       if (task.ownerGate) replaceLooks(store, task, null, true);
       // The check of the whole goal comes before the owner, who then approves it all at once.
@@ -1442,7 +1527,11 @@ function record(
           ...(report.value !== undefined ? { final: report.value } : {}),
           ...(receipt ? { projectCleanup: true } : {}),
         });
-      const summary = [report.text, ...differences];
+      const summary = [
+        report.text,
+        ...(failed.length > 0 ? [`The release stays blocked: ${failed.join(", ")} not met.`] : []),
+        ...differences,
+      ];
       if (receipt)
         summary.push(
           "Project cleanup",
@@ -1462,12 +1551,24 @@ function record(
       for (const extra of report.extras ?? [])
         store.addItem({ goalId: goal.id, taskId: task.id, kind: "extra", text: extra });
       store.updateGoal(goal.id, { summary: summary.join("\n") });
+      if (failed.length > 0)
+        wakeManager(
+          store,
+          goal,
+          `“${task.title}” (${task.id}) finished its qualification, and the release stays blocked: ${failed.join(", ")} not met. Its session is done and needs no answer. Give the blockers it left to a task, then qualify again with redo; the goal waits for that: ${report.text}`,
+          [task.id],
+        );
       return [
         gate
           ? "Recorded. The owner reviews it next."
           : task.ownerGate
             ? "Recorded. It is checked first, then the owner reviews it."
             : "Recorded.",
+        ...(failed.length > 0
+          ? [
+              "The release stays blocked and the manager has the blockers. Your part is done, so repair nothing.",
+            ]
+          : []),
         ...(judge?.fallback &&
         report.value !== undefined &&
         goalRules.reaches(judge, report.value, judge.minimum) === false
@@ -1640,7 +1741,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const task = store.getTask(old.id) ?? old;
     const changed = !!store.getMeta(changedKey(task.id, "goal"));
     for (const what of ["part", "goal"] as const) store.setMeta(changedKey(task.id, what), "");
-    const news = newsOf(store, task.id);
+    const news = [...newsOf(store, task.id), ...adviceText(task)];
+    store.setProgress(task.id, { advice: null });
     store.setMeta(restKey(task.id), "");
     store.setMeta(newsKey(task.id), "");
     const threadId = task.threadId!;
@@ -1909,12 +2011,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       runtime.send({
         threadId: task.threadId!,
         key: key(task, `nudge:${session.latestRunRequestedAt}`),
-        text: `[Goals] Your turn ended without a report for “${task.title}”. ${task.progress.due ? `${OWES_PLAN} Then continue` : "Continue it"}, or use goal_report: "done", "question", or "waiting" with minutes if a long job is running.`,
+        text: `[Goals] Your turn ended without a report for “${task.title}”. ${task.progress.due ? `${OWES_PLAN} Then continue` : "Continue it"}, or use goal_report: "done", "question", or "waiting" with minutes if a long job is running.${adviceText(
+          task,
+        )
+          .map((line) => `\n\n${line}`)
+          .join("")}`,
         mode: "queue",
         from: managerOf(store, goal),
       }),
     );
-    if (run !== null) store.updateTask(task.id, { nudges: 1, holdUntil: null, wait: null });
+    if (run === null) return;
+    store.updateTask(task.id, { nudges: 1, holdUntil: null, wait: null });
+    store.setProgress(task.id, { advice: null });
   });
 
   /**
@@ -1961,6 +2069,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const work = live.filter((t) => t.kind === "work");
     if (work.length === 0 || live.some((t) => t.status !== "done")) return;
     if (work.some((t) => (holdingLook(store, t)?.holdUntil ?? 0) > runtime.now())) return;
+    // Neither ready for the owner, nor for a check that would only find the same.
+    if (failedParts(store, view.id).length > 0) return;
     if (view.check) {
       // It checks on the hardware the work was done on, and goes before other waiting tasks.
       const planned = work
@@ -2114,6 +2224,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           );
     store.setProgress(taskId, {
       start: { at, asked: review.asked, plan: review.about, verdict, itemId },
+      advice: review.result instanceof Error ? null : goalRules.pointsOf(review.result.answer),
     });
   });
 
@@ -2162,6 +2273,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const spoke = strict && past !== null && (spokeAt ?? 0) > past.asked;
     let reviewed = past?.plan === plan && !spoke;
     if (past && !reviewed) {
+      store.setProgress(taskId, { advice: null });
       if (open)
         yield* settleReview(open, spoke ? "The owner spoke since" : "The manager changed the plan");
       // That was the answer to the review, so the new plan needs no second one.
@@ -2183,18 +2295,15 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         ),
       );
     if (spokeAt === null || (reviewed && !open)) return null;
-    if (strict)
-      return reviewed
-        ? { wait: "Reviewed, and waiting for the manager's answer", keep: false }
-        : { wait: "Being reviewed first", keep: false };
+    const wait = reviewed
+      ? "Reviewed, and waiting for the manager's answer"
+      : "Being reviewed first";
+    if (strict) return { wait, keepsSession: false };
     if (!readySince.has(taskId)) readySince.set(taskId, runtime.now());
     // The manager gets the same time to answer as the reviewer got to look.
     const since = Math.max(readySince.get(taskId)!, reviewed ? past!.at : 0);
     if (runtime.now() - since >= REVIEW_MS) return null;
-    return {
-      wait: reviewed ? "Reviewed, and waiting for the manager's answer" : "Being reviewed first",
-      keep: true,
-    };
+    return { wait, keepsSession: true };
   });
 
   /** A withdrawal leaves the agreement and the evidence untouched. */
@@ -2595,6 +2704,24 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     return { lenders, borrowers };
   };
 
+  /** Since when a waiting task keeps these devices for itself. */
+  const keeping = new Map<string, { readonly devices: string; readonly at: number }>();
+  /**
+   * What `keep` says, but for `KEEP_MS` at a time. A change in what is free starts a new spell, so
+   * the task still gets its turn once the work it waits for ends.
+   */
+  const keepSome = (plan: Plan, task: GoalTask): readonly GoalDevice[] => {
+    const free = keep(plan, task);
+    const devices = free.join();
+    if (devices === "") {
+      keeping.delete(task.id);
+      return free;
+    }
+    if (keeping.get(task.id)?.devices !== devices)
+      keeping.set(task.id, { devices, at: runtime.now() });
+    return runtime.now() - keeping.get(task.id)!.at < KEEP_MS ? free : [];
+  };
+
   /** Records who has a device and takes it from whoever lent it. */
   const give = (plan: Plan, task: GoalTask, has: readonly GoalDevice[]): GoalTask => {
     const now = store.getTask(task.id)!;
@@ -2813,32 +2940,30 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (turn !== undefined) {
         // Often the turn already does this work, after a redo for example.
         setWait(task, turn);
-        task = give(plan, task, has ?? keep(plan, task));
+        task = give(plan, task, has ?? keepSome(plan, task));
         for (const device of task.has) plan.kept.set(device, { task, whole: false });
         busy.add(task.threadId);
         continue;
       }
       if (has === null) {
         setWait(task, waitText(plan, task, nameFor(task)));
-        task = give(plan, task, keep(plan, task));
+        task = give(plan, task, keepSome(plan, task));
         for (const device of task.has) plan.kept.set(device, { task, whole: false });
         lacking.push(task);
+        // Another task has the device while this one is reviewed. Its minutes go on.
+        if (readySince.has(id)) reviewed.add(id);
         continue;
       }
       const review = yield* beforeStart(view, id, yield* spokeLast(view, task, session));
       reviewed.add(id);
-      if (review !== null && !review.keep) {
+      if (review !== null) {
+        // Others may use the device meanwhile. It keeps its rank, so it is next once that is free.
         setWait(task, review.wait);
         if (task.has.length > 0) store.updateTask(id, { has: [] });
+        if (review.keepsSession) busy.add(task.threadId);
         continue;
       }
       task = give(plan, task, has);
-      if (review !== null) {
-        setWait(task, review.wait);
-        for (const device of has) plan.kept.set(device, { task, whole: true });
-        busy.add(task.threadId);
-        continue;
-      }
       if (!clear(task)) {
         setWait(task, `Next on the ${deviceList(has, "and")}, after a job still running there`);
         for (const device of has) plan.kept.set(device, { task, whole: true });
@@ -3146,6 +3271,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         half: task.progress.half || goalRules.halfway(task),
         verdict: outdated || !verdict ? null : `${verdict}: ${said}`,
         due: wants === "change",
+        ...(wants === "go" ? { advice: goalRules.pointsOf((result as Review).answer) } : {}),
         ...(wants === "change" || wants === "ask owner" ? { unanswered: at } : {}),
       });
     }
@@ -3227,7 +3353,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         key: `goal-change:${taskId}:${left.map((c) => `${c.what}:${c.mark}`).join(":")}`,
         text: `[Goals] ${[...parts, ...(left.some((c) => c.what === "part") ? quotes : [])].join(
           "\n\n",
-        )}\n\nAdjust and carry on.`,
+        )}\n\nAdjust and carry on.${adviceText(task)
+          .map((line) => `\n\n${line}`)
+          .join("")}`,
         mode: "auto",
         from: managerOf(store, goal),
       })
@@ -3236,6 +3364,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         Effect.catch(() => Effect.succeed(false)),
       );
     if (!told) return;
+    if (task.progress.advice) store.setProgress(taskId, { advice: null });
     for (const { what, mark } of left) {
       keeper.remember(task, { [what]: textOf(what) });
       yield* passed(what, mark);
@@ -3451,17 +3580,23 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const now = runtime.now();
     const known = JSON.parse(store.getMeta("notices") ?? "{}") as Record<string, number>;
     const unused = new Map<GoalDevice, number>();
+    /** What the owner still has to answer before the holder can go on. */
+    const asks = new Map<GoalDevice, GoalItem>();
     for (const [device, at] of idleWatch.read(now, plan.hardware, held)) {
       const task = held.get(device)!;
-      if (now - at < IDLE_MS || !idleWatch.isNew(device, at)) continue;
+      const ask = STARTED.has(task.status) ? ownerAsk(store, task) : null;
+      const least = ask ? HANDOFF_MS : IDLE_MS;
+      if (now - at < least || !idleWatch.isNew(device, at)) continue;
       if (STARTED.has(task.status)) {
         const session = yield* runtime.session(task.threadId!);
         const turn = session.latestRunCompletedAt ?? 0;
-        if (!session.idle || now - turn < IDLE_MS || now < (task.holdUntil ?? 0)) continue;
+        if (!session.idle || now - turn < least || (!ask && now < (task.holdUntil ?? 0))) continue;
       }
       unused.set(device, at);
+      if (ask) asks.set(device, ask);
     }
     const lines: string[] = [];
+    const handoffs: string[] = [];
     const keys: string[] = [];
     for (const task of lacking) {
       if (!task.devices?.length) continue;
@@ -3480,6 +3615,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         const holder = held.get(device)!;
         keys.push(`idle:${holder.id}:${device}:${task.id}`);
         idleWatch.report(device, unused.get(device)!);
+        const ask = asks.get(device);
+        if (ask) {
+          const rest = holder.has.filter((d) => d !== device);
+          const teardown =
+            device === "colab"
+              ? ` First have its session confirm the notebook is torn down and record \`gpu notebook closed\`; its last report is “${plan.hardware.devices.get(device)?.notebook ?? "none within the hour"}”.`
+              : "";
+          handoffs.push(
+            `“${holder.title}” (${holder.id}) has no job left on the ${deviceName(device)} and waits for the owner's answer to ${ask.id}, while “${task.title}” (${task.id}) could use it now.${teardown} To hand it over, use save_task with taskId ${holder.id} and devices: [${rest.map((d) => `"${d}"`).join(", ")}], and give it back if the answer needs more device work`,
+          );
+          continue;
+        }
         lines.push(
           `the ${deviceList([device], "or")} of “${holder.title}” (${holder.id}), which “${task.title}” (${task.id}) could use now`,
         );
@@ -3490,7 +3637,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     return {
       key: keys[0]!,
       also: keys.slice(1),
-      text: `no job for ${minutes} minutes on ${lines.join("; ")}. Change a task's devices to move it, or leave it as it is; you won't be asked again.`,
+      text: [
+        ...(handoffs.length > 0 ? [`${handoffs.join(". ")}. You won't be asked again.`] : []),
+        ...(lines.length > 0
+          ? [
+              `no job for ${minutes} minutes on ${lines.join("; ")}. Change a task's devices to move it, or leave it as it is; you won't be asked again.`,
+            ]
+          : []),
+      ].join("\n"),
     };
   });
 

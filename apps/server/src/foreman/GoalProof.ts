@@ -87,10 +87,15 @@ export function checkEvidence(
 const targetOf = (goal: Goal, entry: Evidence) =>
   goal.doneWhen.find((c) => c.id === String(entry.item).trim());
 
-/** Only the one who decides can call something met. A failure on a platform counts from anyone. */
+/**
+ * Only the one who decides can call something met. A failure on a platform counts from anyone, and
+ * any failure that a qualification finds.
+ */
 const verdictOf = (goal: Goal, task: GoalTask, entry: Evidence): boolean | null =>
   decides(goal, task) ||
-  (entry.met === false && platformName(targetOf(goal, entry), entry.platform) !== null)
+  (entry.met === false &&
+    (task.progress.qualification === true ||
+      platformName(targetOf(goal, entry), entry.platform) !== null))
     ? (entry.met ?? null)
     : null;
 

@@ -35,6 +35,7 @@ import {
   goalAction,
   goalBatch,
 } from "../../../foreman/GoalService.ts";
+import { archivedNodes, removeArchivedNodes } from "../../../foreman/ArchivedNodes.ts";
 import { buildNodeGraphTeamStatus } from "../../../foreman/NodeGraphTeamContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -513,7 +514,10 @@ const handlers = {
   ),
   foreman_node_graph: McpToolAccess.either(
     (input) =>
-      input.action === "snapshot" || input.action === "subtree" || input.action === "status",
+      input.action === "snapshot" ||
+      input.action === "subtree" ||
+      input.action === "status" ||
+      input.action === "archived",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -552,6 +556,13 @@ const handlers = {
         if (input.action === "subtree") {
           const subtreeIds = ownerId ? [...store.getSubtree(ownerId, wsId)] : [];
           return { ...baseResult(snap), subtreeIds };
+        }
+        if (input.action === "archived") {
+          const archived = yield* Effect.try({
+            try: () => archivedNodes(store, getPrimaryGoals()?.store ?? null, wsId),
+            catch: goalsFailure,
+          });
+          return { ...baseResult(snap), archived };
         }
         if (input.action === "status") {
           if (!ownerId) {
@@ -640,6 +651,23 @@ const handlers = {
           }
           const snap = store.disconnectEdge(child, wsId);
           return baseResult(snap);
+        }
+
+        if (input.action === "remove_archived") {
+          if (!input.childIds?.length)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "remove_archived requires childIds, taken from the archived preview.",
+            });
+          const { archived, removedIds } = yield* Effect.try({
+            try: () =>
+              removeArchivedNodes(store, getPrimaryGoals()?.store ?? null, {
+                workspaceId: wsId,
+                nodeIds: input.childIds!,
+              }),
+            catch: goalsFailure,
+          });
+          return { ...baseResult(store.getSnapshot(wsId)), archived, removedIds };
         }
 
         if (input.action === "set_report_mode") {

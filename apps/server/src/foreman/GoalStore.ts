@@ -131,6 +131,10 @@ export interface GoalProgress {
   /** Set on production handoffs. Undefined uses final Blender file detection. */
   readonly projectCleanup?: boolean;
   readonly minFreeGiB?: number | null;
+  /** Set by the manager on QA that may end with the release blocked, see `GoalQualification.ts`. */
+  readonly qualification?: boolean;
+  /** What failed in it and hasn't passed since. */
+  readonly blocked?: readonly import("./GoalQualification.ts").FailedPart[];
   readonly batch?: import("./GoalBatch.ts").BatchGrant | null;
   /** What ends the manager's hold, see `GoalHolds.ts`. Its reason is in `held`. */
   readonly hold?: {
@@ -153,6 +157,8 @@ export interface GoalProgress {
   /** The reviewer said to change, and the session has not answered yet. */
   readonly due: boolean;
   readonly verdict: string | null;
+  /** Small points of a reviewer who said go. They wait for the next message to its session. */
+  readonly advice?: string | null;
   readonly final: number | null;
   /** The review before it started, or null when it had none yet. */
   readonly start: GoalReviewed | null;

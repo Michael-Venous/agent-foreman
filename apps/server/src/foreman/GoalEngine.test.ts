@@ -42,7 +42,7 @@ let failSends: boolean;
 let bootedAt: number;
 type Device = { held: boolean; user: string | null; queue: string[] } & Pick<
   HardwareState["devices"] extends ReadonlyMap<string, infer D> ? D : never,
-  "job" | "use"
+  "job" | "use" | "notebook"
 >;
 let devices: Map<string, Device>;
 let computers: Map<
@@ -2068,10 +2068,12 @@ describe("hardware", () => {
     expect(wakes()).toEqual([]);
     applyReport(store, "a", { state: "question", text: "Which?" }, now);
     end("a");
-    await minutes(29);
+    await minutes(4);
     expect(wakes()).toEqual([]);
     await minutes(3);
-    expect(wakes()).toEqual([expect.stringContaining("the 3090 of “bake”")]);
+    expect(wakes()).toEqual([
+      expect.stringMatching(/“bake”.*waits for the owner's answer to i-.*“render”.*devices: \[\]/),
+    ]);
     await minutes(300);
     expect(wakes()).toHaveLength(1);
     // Another task starts to wait in the same idle spell, then after a new job.
@@ -2105,7 +2107,62 @@ describe("hardware", () => {
     devices.get("mac")!.held = false;
     await minutes(2);
     expect(wakes()).toHaveLength(1);
-    expect(wakes()[0]).toMatch(/3090 of “one”.*3080 of “two”/);
+    expect(wakes()[0]).toMatch(/“one”.*on the 3090.*“two”.*on the 3080/);
+  });
+
+  it("waits the full time when the manager has the question, or a job is still queued", async () => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
+    task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
+    await tick();
+    applyReport(store, "a", { state: "question", text: "More time?", ask: "manager" }, now);
+    end("a");
+    await minutes(20);
+    expect(wakes().filter((w) => w.includes("3090"))).toEqual([]);
+    applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    devices.get("3090")!.queue = ["a"];
+    await minutes(20);
+    expect(wakes().filter((w) => w.includes("3090"))).toEqual([]);
+  });
+
+  it("asks for a closed notebook before Colab is handed over, and keeps an open one", async () => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    const film = task(goal("Film"), "bake", { threadId: "a", devices: ["colab"] });
+    task(goal("Next"), "render", { threadId: "b", devices: ["colab"] });
+    await tick();
+    devices.set("colab", { ...devices.get("colab")!, notebook: "active" });
+    const reply = applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    expect(reply).toMatch(/still have the Colab.*gpu notebook closed.*gpu drop colab/);
+    // An announced wait doesn't hide it, because only the owner can end the pause.
+    applyReport(store, "a", { state: "waiting", text: "the owner", minutes: 600 }, now);
+    end("a");
+    await minutes(7);
+    expect(wakes()).toEqual([
+      expect.stringMatching(/First have its session confirm.*last report is “active”/),
+    ]);
+    expect(store.getTask(film.id)!.has).toEqual(["colab"]);
+  });
+
+  it("keeps some of several devices for half an hour at a time", async () => {
+    const all = { devices: ["3090", "3080"], allDevices: true } as const;
+    task(goal("Bake"), "bake", { threadId: "a", devices: ["3080"] });
+    await tick();
+    const both = task(goal("Both"), "both", { threadId: "b", ...all });
+    const small = task(goal("Small"), "small", { threadId: "c", devices: ["3090"] });
+    await tick();
+    expect(store.getTask(both.id)!.has).toEqual(["3090"]);
+    use("3080", "a");
+    await minutes(29);
+    expect(status(small.id)).toBe("waiting");
+    await minutes(2);
+    expect(status(small.id)).toBe("working");
+    expect(store.getTask(both.id)!.has).toEqual([]);
+    // It still goes first once both are free.
+    use("3080", null);
+    done("a");
+    done("c");
+    await tick();
+    expect(store.getTask(both.id)).toMatchObject({ status: "working", has: ["3090", "3080"] });
   });
 
   it("stays quiet through ordinary gaps between jobs and announced waits", async () => {
@@ -2421,8 +2478,8 @@ describe("reviews before a start", () => {
     const film = task(goal(), "film", { threadId: "a", devices: ["3090"], ...long });
     await tick();
     expect(wait(film.id)).toBe("Being reviewed first");
-    // It keeps its device meanwhile.
-    expect(store.getTask(film.id)!.has).toEqual(["3090"]);
+    // Nothing else needs the device, but it is free for whoever does.
+    expect(store.getTask(film.id)!.has).toEqual([]);
     now += 14 * MINUTE;
     await tick();
     expect(status(film.id)).toBe("waiting");
@@ -2740,6 +2797,83 @@ describe("reviews before a start", () => {
     const other = task(g, "small fix", small);
     await tick();
     expect([status(it.id), status(other.id)]).toEqual(["waiting", "working"]);
+  });
+
+  it("lets others use the device during an ordinary review, and is next with its time running", async () => {
+    slow = new Promise(() => {});
+    const film = task(goal("Film"), "film", { threadId: "a", devices: ["3090"], ...long });
+    const judge = { measure: "x", hours: 1 };
+    const small = task(goal("Fix"), "fix", { threadId: "b", devices: ["3090"], judge });
+    await tick();
+    expect([status(film.id), status(small.id)]).toEqual(["waiting", "working"]);
+    const last = task(goal("Last"), "last", { threadId: "c", devices: ["3090"], judge });
+    for (let i = 0; i < 16; i++) {
+      now += MINUTE;
+      await tick();
+    }
+    expect(wait(film.id)).toBe("Waiting for the 3090, after Fix");
+    done("b", "did it", ["x"]);
+    await tick();
+    // The 15 minutes passed while the other one worked, so it starts at once and before the last.
+    expect([film, last].map((t) => status(t.id))).toEqual(["working", "waiting"]);
+  });
+
+  it("doesn't review again for layout, a time estimate or an administrative line", async () => {
+    const film = task(goal(), "film", {
+      ...{ threadId: "a", held: "later", brief: "Bake the smoke.\n- Use the dec27 edit." },
+      ...long,
+    });
+    store.updateTask(film.id, { held: null, devices: ["3090"] });
+    devices.set("3090", { held: true, user: null, queue: [] });
+    await settle();
+    expect(sheets).toHaveLength(1);
+    store.updateTask(film.id, {
+      brief: "Admin: moved here from Film 49\n**Bake** the smoke.\n\n- Use the dec27 edit.",
+      judge: { hours: 5, measure: "score" },
+    });
+    await settle();
+    expect(sheets).toHaveLength(1);
+    store.updateTask(film.id, { brief: "Bake the smoke.\n- Use the dec28 edit." });
+    await settle();
+    expect(sheets).toHaveLength(2);
+  });
+
+  it("puts the small points of a go into the start, without a wake", async () => {
+    verdict = "Good plan.\n\n**1. Turn the switch on.** Step 4 forgets it.\nVERDICT: GO";
+    const film = task(goal(), "film", { threadId: "a", ...long });
+    await settle();
+    expect(status(film.id)).toBe("working");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.text).toContain("Turn the switch on");
+    expect(sent[0]!.text).not.toContain("Good plan");
+    expect(store.getTask(film.id)!.progress.advice).toBeNull();
+    expect(wakes()).toEqual([]);
+    done("a", "did it", ["x"]);
+    expect(status(film.id)).toBe("done");
+  });
+
+  it("hands the points of a late go over with the next report, before done is saved", async () => {
+    let finish = () => {};
+    slow = new Promise((resolve) => void (finish = resolve));
+    verdict = "Fine.\n1. Fix sdk_native_definitions.\nVERDICT: GO";
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", ...long });
+    const other = task(g, "other", { threadId: "b", ...long });
+    await tick();
+    now += 15 * MINUTE;
+    await tick();
+    finish();
+    await settle();
+    const messages = sent.length;
+    const round = applyReport(store, "b", { state: "round", text: "one", value: 3 }, now);
+    expect(round).toContain("sdk_native_definitions");
+    const report = { state: "done", text: "did it", files: ["x"] } as const;
+    expect(applyReport(store, "a", report, now)).toMatch(/Not saved yet.*sdk_native_definitions/s);
+    expect(status(film.id)).toBe("working");
+    expect(applyReport(store, "a", report, now)).toBe("Recorded.");
+    expect(applyReport(store, "b", report, now)).toBe("Recorded.");
+    expect(status(other.id)).toBe("done");
+    expect(sent).toHaveLength(messages);
   });
 
   it("logs a review of work that ended or was removed meanwhile", async () => {
@@ -3449,6 +3583,40 @@ describe("approved follow-up batches", () => {
     expect(store.getTask(id)!.has).toEqual(["4060"]);
     expect(store.getTask(id)!.progress.batch?.unavailable).toContain("Signed out");
   });
+  it("says exactly why it refuses, and takes the next batch right after a drop", async () => {
+    const id = await configure();
+    const other = () =>
+      applyReport(store, "a", { state: "ready", text: "x", minutes: 1, devices: ["3090"] }, now);
+    expect(other).toThrow(
+      /3090 is not in your grant\. It covers RainFlow optics, on the 4060 or Colab/,
+    );
+    ready();
+    expect(() => ready()).toThrow(/already wait for the 4060 or Colab for “optics”/);
+    await tick();
+    expect(() => ready()).toThrow(/still have the Colab for “optics”.*gpu drop colab/);
+    // What `gpu drop` does.
+    store.updateTask(id, { devices: [], has: [], told: [], dropped: ["colab", "4060"] });
+    expect(ready()).toContain("Queued");
+    await tick();
+    expect(store.getTask(id)!.has).toEqual(["colab"]);
+    const grant = { ...policy, scope: "caustics" };
+    const change = { action: "save_task", taskId: id, batchGrant: grant } as const;
+    await expect(act(change, "manager")).rejects.toThrow(/“optics” still has the Colab/);
+    await act({ ...change, devices: [] }, "manager");
+    expect(store.getTask(id)!.progress.batch).toMatchObject({ scope: "caustics" });
+    expect(ready()).toContain("Queued");
+  });
+  it("doesn't take Colab back by the clock while its notebook may still run", async () => {
+    const id = await configure();
+    ready();
+    await tick();
+    devices.set("colab", { ...devices.get("colab")!, notebook: "active" });
+    await minutes(10);
+    expect(store.getTask(id)!.has).toEqual(["colab"]);
+    devices.set("colab", { ...devices.get("colab")!, notebook: "closed" });
+    await tick();
+    expect(store.getTask(id)!.has).toEqual([]);
+  });
   it("respects holds, earlier grants, limits and expiration", async () => {
     const id = await configure();
     expect(() => ready(6)).toThrow();
@@ -3553,6 +3721,132 @@ describe("approved follow-up batches", () => {
     );
     expect(store.getTask(t.id)!.progress.scoreFrom).toBe(3);
     expect(store.getTask(t.id)!.progress.rounds.length).toBe(3);
+  });
+});
+
+describe("a qualification that blocks the release", () => {
+  const wakes = () => store.listWakes().map((w) => w.text);
+  const setup = async (check = false) => {
+    const g = goal("Launch", check);
+    const qa = task(g, "test the candidate", { threadId: "a" });
+    await act({ action: "save_task", taskId: qa.id, qualification: true }, "manager");
+    await tick();
+    return { g, qa, item: g.doneWhen[0]!.id };
+  };
+  const failed = (item: string, more: Partial<GoalReport> = {}): GoalReport => ({
+    ...{ state: "done", text: "The suite ran. Three tests fail.", releaseBlocked: true },
+    evidence: [{ item, text: "3 of 231 fail", proof: "suite.log", met: false }],
+    leftovers: ["Repair the three tests"],
+    deviations: [{ part: "tests pass", text: "three fail", kind: "unmet" }],
+    ...more,
+  });
+  const send = (input: GoalReport) => applyReport(store, "a", input, now);
+
+  it("closes in one report, keeps the requirement unmet and tracks the blockers", async () => {
+    const { g, qa, item } = await setup();
+    expect(told("a").join()).toContain("releaseBlocked: true");
+    expect(send(failed(item))).toContain("The release stays blocked");
+    expect(wakes()).toEqual([expect.stringContaining("needs no answer")]);
+    expect(status(qa.id)).toBe("done");
+    expect(store.getGoal(g.id)!.doneWhen[0]!.met).toBe(false);
+    const items = store.listItems(g.id);
+    expect(items.filter((i) => i.kind === "leftover")).toMatchObject([
+      { text: "Repair the three tests", status: "open" },
+    ]);
+    expect(items.filter((i) => i.kind === "question")).toEqual([]);
+    end("a");
+    await tick();
+    expect(store.getGoal(g.id)!.status).toBe("active");
+    // One message to the manager was enough, until the repair is in too.
+    const about = () => sent.filter((m) => m.threadId === "manager").map((m) => m.text);
+    await minutes(5);
+    expect(about().join()).not.toContain("nothing can start");
+    task(g, "repair", { threadId: "c" });
+    await tick();
+    done("c");
+    end("c");
+    await minutes(5);
+    expect([...about(), ...wakes()].join()).toContain("nothing can start");
+    expect(store.getTask(qa.id)!.summary).toContain("Still missing, tests pass: three fail");
+  });
+
+  it("refuses anything less than a finished suite with proof and tracked blockers", async () => {
+    const { g, qa, item } = await setup();
+    const no = (more: Partial<GoalReport>, why: RegExp) =>
+      expect(() => send(failed(item, more))).toThrow(why);
+    no({ evidence: [] }, /which requirement failed/);
+    no({ evidence: [{ item, text: "3 fail", met: false }] }, /needs proof/);
+    no({ leftovers: [" "] }, /in leftovers/);
+    no({ deviations: [{ part: "tests", text: "skip them", kind: "proposed" }] }, /no change/);
+    no({ deviations: [{ part: "tests", text: "three fail" }] }, /no change/);
+    no({ version: 99 }, /version/);
+    store.setProgress(qa.id, { qualification: false });
+    no({}, /manager marked/);
+    expect(status(qa.id)).toBe("working");
+    expect(store.listItems(g.id)).toEqual([]);
+  });
+
+  it("still goes to the manager without the flag, and to the owner where a gate is set", async () => {
+    const { qa, item } = await setup();
+    store.updateTask(qa.id, { ownerGate: true });
+    expect(send(failed(item, { releaseBlocked: false }))).toContain("Not done yet");
+    expect(status(qa.id)).toBe("working");
+    send(failed(item));
+    expect(status(qa.id)).toBe("gate");
+  });
+
+  it("keeps a release from starting until a later run passes", async () => {
+    const { g, qa, item } = await setup();
+    const ship = task(g, "Publish the update", { threadId: "b" });
+    const repair = task(goal("Repair"), "repair", { threadId: "c", after: [qa.id] });
+    const also = task(goal("Site"), "Post it to the site", { threadId: "b", after: [repair.id] });
+    store.updateTask(ship.id, { after: [qa.id] });
+    send(failed(item));
+    end("a");
+    await tick();
+    expect(status(repair.id)).toBe("working");
+    done("c");
+    // Its own goal isn't what blocks it here.
+    store.updateGoal(store.getTask(repair.id)!.goalId, { status: "done" });
+    await tick();
+    for (const { id } of [ship, also]) {
+      expect(status(id)).toBe("waiting");
+      expect(store.getTask(id)!.wait).toContain(`“Launch” to pass its qualification: ${item}`);
+    }
+    await act({ action: "redo", taskId: qa.id, text: "Test the repaired build" });
+    await tick();
+    expect(status(ship.id)).toBe("waiting");
+    const evidence = [{ item, text: "231 of 231", proof: "suite2.log", met: true }];
+    send({ state: "done", text: "All pass", evidence });
+    end("a");
+    await tick();
+    expect(status(ship.id)).toBe("working");
+  });
+
+  it("starts no check that could only fail again, and one after a pass", async () => {
+    const { g, qa, item } = await setup(true);
+    const checks = () => store.listTasks(g.id).filter((t) => t.kind === "check");
+    store.updateGoal(g.id, { doneWhen: [{ ...g.doneWhen[0]!, met: true, metBy: "p-1" }] });
+    send(failed(item));
+    end("a");
+    await tick();
+    expect(store.getGoal(g.id)!.doneWhen[0]!.met).toBe(false);
+    expect(checks()).toEqual([]);
+    expect(status(qa.id)).toBe("done");
+    await act({ action: "redo", taskId: qa.id, text: "again" });
+    await tick();
+    const evidence = [{ item, text: "all pass", proof: "suite2.log", met: true }];
+    send({ state: "done", text: "All pass", evidence });
+    end("a");
+    await tick();
+    expect(checks()).toHaveLength(1);
+  });
+
+  it("can't be a release or a check", async () => {
+    const g = goal();
+    const ship = task(g, "Publish the update", { threadId: "a" });
+    const mark = { action: "save_task", taskId: ship.id, qualification: true } as const;
+    await expect(act(mark, "manager")).rejects.toThrow(/tests a release/);
   });
 });
 

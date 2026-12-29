@@ -420,6 +420,8 @@ const T3NodeGraphInput = Schema.Struct({
     "disconnect",
     "freeze",
     "unfreeze",
+    "archived",
+    "remove_archived",
   ]),
   workspaceId: Schema.optional(Schema.String),
   ownerId: Schema.optional(Schema.String),
@@ -509,11 +511,21 @@ const T3NodeGraphResult = Schema.Struct({
     ),
   ),
   note: Schema.optional(Schema.String),
+  archived: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        nodeId: Schema.String,
+        /** Null when it can be taken off the graph. */
+        keptBecause: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+  removedIds: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const T3NodeGraphTool = Tool.make("foreman_node_graph", {
   description:
-    "Inspect or manage the T3 Code Node Graph and persistent wired teams. Actions: `status` (consolidated team state + briefs), `dispatch` (assign 1 or N wired workers with wait-for-all batch reporting; do not poll), `cancel_assignment`, `set_report_mode` (`on_assignment`|`always`|`off`), `snapshot`, `subtree`, `connect`, `disconnect`, `freeze`, `unfreeze`. Respects Freeze and preserves worker sessions.",
+    "Inspect or manage the T3 Code Node Graph and persistent wired teams. Actions: `status` (consolidated team state + briefs), `dispatch` (assign 1 or N wired workers with wait-for-all batch reporting; do not poll), `cancel_assignment`, `set_report_mode` (`on_assignment`|`always`|`off`), `snapshot`, `subtree`, `connect`, `disconnect`, `freeze`, `unfreeze`, `archived` (preview: archived sessions still on this graph, and why any must stay), `remove_archived` (takes the previewed ones named in childIds off this graph; deletes no session). Respects Freeze and preserves worker sessions.",
   parameters: T3NodeGraphInput,
   success: T3NodeGraphResult,
   failure: OrchestratorMcpFailure,
@@ -694,6 +706,10 @@ const GoalReportTool = Tool.make("goal_report", {
     ).annotate({
       description:
         "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none. Say in plain words what is different for the owner, then the cause; logs and numbers belong in evidence. kind: unmet when it is missing, failed or blocked; proposed when you made it, or want it, another way. The manager gets both, and only the owner can allow either.",
+    }),
+    releaseBlocked: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "On `done` of a task marked as a qualification, when its whole suite finished and something failed. Needs evidence with met: false and proof for each failed requirement, deviations only of kind unmet, and the blockers in leftovers. Every failed requirement stays unmet and the release stays blocked.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])).annotate({
       description:

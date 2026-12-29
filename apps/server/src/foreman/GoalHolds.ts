@@ -185,6 +185,11 @@ function moves(store: GoalStore, task: GoalTask): boolean {
 /** An active goal in which nothing runs and nothing can start. */
 function idle(store: GoalStore, view: GoalView, now: number): boolean {
   if (view.status !== "active" || view.tasks.some((t) => moves(store, t))) return false;
+  // Its report just told the manager what is next. Work that started after it is news again.
+  const [last] = view.tasks
+    .filter((t) => t.status !== "cancelled")
+    .toSorted((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+  if (last?.status === "done" && last.progress.blocked?.length) return false;
   // The owner has the next word, and sees that on the board.
   return !view.items.some(
     (i) =>

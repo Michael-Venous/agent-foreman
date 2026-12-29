@@ -102,6 +102,27 @@ afterEach(() => {
   store.close();
 });
 
+describe("numbers in a list", () => {
+  const under = (c: ReturnType<typeof cards>, second = 2) => `### 1. Release tests
+
+1. **Fumaris (\`${c.fumaris}\`)** allow the two limits for release tests? I recommend yes.
+${second}. **Aquaris (\`${c.aquaris}\`)** allow a smaller stream than the shipping version? I recommend yes.`;
+
+  it("doesn't take a numbered heading above the cards for one of them", () => {
+    const c = cards();
+    reply("1. yes\n2. yes", list(under(c)));
+    expect(yes(c.fumaris)?.parts).toHaveLength(3);
+    expect(yes(c.aquaris)?.parts).toHaveLength(1);
+  });
+
+  it("still settles nothing when two cards have the same number", () => {
+    const c = cards();
+    reply("1. yes", list(under(c, 1)));
+    expect(yes(c.fumaris)).toBeNull();
+    expect(yes(c.aquaris)).toBeNull();
+  });
+});
+
 describe("a reply to the list right above it", () => {
   it.each([
     "proceed with recommendations",

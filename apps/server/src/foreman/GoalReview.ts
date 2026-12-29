@@ -38,6 +38,37 @@ export function verdictOf(answer: string): Verdict | null {
 }
 export const withoutVerdict = (answer: string) => answer.replace(VERDICT, "").trim();
 
+const POINT = /^[ \t>#*_-]*\d{1,2}[.)][*_]*\s+\S/;
+const TO_DO =
+  /\b(points?|fix(es)?|gaps?|things?|corrections?|additions?)\b.*\b(to (fix|close|do|add|fold)|before|minor|worst first)\b|\b(fold|add) (this|these|in)\b|^[ \t>*_-]*(do|to do|fix|what to do)\b[*_]*:/i;
+const ADVICE_LENGTH = 2500;
+
+/** What a reviewer who said go would still have done, or null when it only says why it is good. */
+export function pointsOf(answer: string): string | null {
+  const said = withoutVerdict(answer);
+  if (verdictOf(answer) !== "go") return null;
+  const lines = said.split(/\r?\n/);
+  const first = lines.findIndex((line) => POINT.test(line) || TO_DO.test(line));
+  if (first < 0) return null;
+  const points = lines.slice(first).join("\n").trim();
+  if (points.length <= ADVICE_LENGTH) return points;
+  const end = points.lastIndexOf("\n", ADVICE_LENGTH);
+  return `${points.slice(0, end > 0 ? end : ADVICE_LENGTH).trimEnd()}\n… The rest is in ~/Assistant/research/reviews/log.csv.`;
+}
+
+/** Lines of a brief that are for the board's own order, such as "Admin: moved from Film 49". */
+const ADMIN = /^\s*(?:[-*]\s*)?\**(?:admin|administrative|board note)\**\s*:/i;
+/** A brief as far as the work goes, so that tidying it up doesn't ask for another review. */
+export const workIn = (brief: string) =>
+  brief
+    .split(/\r?\n/)
+    .filter((line) => !ADMIN.test(line))
+    .map((line) => line.replace(/^\s*(?:#{1,6}|[-*•])\s+/, ""))
+    .join(" ")
+    .replaceAll("**", "")
+    .replace(/\s+/g, " ")
+    .trim();
+
 /**
  * Work that leaves the owner's machines. A wrong catch costs one review, a miss could publish the
  * wrong build. "Pack the release" and "post-processing" publish nothing.
