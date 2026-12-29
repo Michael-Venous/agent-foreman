@@ -927,6 +927,40 @@ it("shows each goal card once with active goals first, queued goals in order and
   }
 });
 
+it("groups a release goal's tasks by phase and opens what is moving", async () => {
+  const goal = makeGoal("g-phases", {
+    title: "Ship Fumaris 2.4",
+    tasks: [
+      makeTask("a", "Fix the grid crash", { status: "done" }),
+      makeTask("b", "Linux package check", { status: "working" }),
+      makeTask("c", "Store listing", { status: "waiting" }),
+    ],
+  });
+  await using screen = await render(
+    <GoalPanel
+      panel={{ goalId: goal.id }}
+      goal={goal}
+      goals={[goal]}
+      label="Working"
+      tone="working"
+      at={{ x: 50, y: 60 }}
+      canvas={{ width: 950, height: 680 }}
+      onClose={vi.fn()}
+    />,
+  );
+  await screen.getByText("Tasks and sessions", { exact: true }).click();
+  const phases = [...document.querySelectorAll("section[aria-label] > button")];
+  expect(phases.map((b) => [b.textContent, b.getAttribute("aria-expanded")])).toEqual([
+    ["Development and fixes1 of 1 done", "false"],
+    ["Platform verification0 of 1 done", "true"],
+    ["Release and store prep0 of 1 done", "false"],
+  ]);
+  await expect.element(screen.getByText("Linux package check")).toBeVisible();
+  expect(screen.getByText("Store listing").element().checkVisibility()).toBe(false);
+  await screen.getByRole("button", { name: /Release and store prep/ }).click();
+  await expect.element(screen.getByText("Store listing")).toBeVisible();
+});
+
 it("folds a graph goal independently and preserves its per-section choices", async () => {
   const goal = makeGoal("g-panel", {
     title: "Clouds",

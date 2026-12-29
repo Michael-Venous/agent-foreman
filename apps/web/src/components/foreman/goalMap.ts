@@ -66,6 +66,8 @@ export interface GoalDot {
   /** Its title, without the folder's name in front. */
   readonly name: string;
   readonly labelWidth: number;
+  /** Room for the badge of its temporary sessions, between the dot and the name. */
+  readonly badge: number;
   /** The card its place is measured from. */
   readonly anchor: string;
   /** The cards it has work for. */
@@ -343,6 +345,10 @@ export interface GoalMapInput {
   readonly junctions: readonly NodeJunction[];
   /** The node that shows a session. */
   readonly nodeOf: (threadId: string) => string;
+  /** Cards that are folded into their goals. They keep their place, but nothing leads to them. */
+  readonly folded?: ReadonlySet<string>;
+  /** What the badge of a goal's temporary sessions says, by goal. */
+  readonly badges?: ReadonlyMap<string, string>;
   /** A dot being dragged. */
   readonly moving?: { readonly goalId: string; readonly x: number; readonly y: number } | null;
 }
@@ -376,7 +382,14 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
   const isOpen = (id: string) => !closed.has(id);
   const holder = holders(annotations);
   const frames = new Map(annotations.filter((a) => a.kind === "frame").map((f) => [f.id, f]));
-  const cards = Object.entries(positions).map(([id, at]) => ({ id, ...card(at) }));
+  const cards = Object.entries(positions)
+    .filter(([id]) => !input.folded?.has(id))
+    .map(([id, at]) => ({ id, ...card(at) }));
+  /** A chevron and a few digits. */
+  const badgeOf = (goal: Goal) => {
+    const text = input.badges?.get(goal.id);
+    return text ? Math.ceil(text.length * 5.6) + 24 : 0;
+  };
   const notes = annotations.filter((a) => a.kind === "text");
   const marks = input.junctions.map((j) => ({
     id: j.id,
@@ -438,7 +451,17 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
       liveTasks(goal)
         .flatMap((t) => (t.threadId ? [input.nodeOf(t.threadId)] : []))
         .find((id) => positions[id]);
-    return anchor ? [{ goal, name: nameIn(folder, goal.title), sessions, anchor }] : [];
+    // A dot the owner moved is measured from its anchor, so that stays also while it is folded.
+    return anchor
+      ? [
+          {
+            goal,
+            name: nameIn(folder, goal.title),
+            sessions: sessions.filter((s) => !input.folded?.has(s.nodeId)),
+            anchor,
+          },
+        ]
+      : [];
   };
   const shown: Array<Entry & { readonly home: string | null }> = tree.loose.flatMap((goal) =>
     entry(goal, null).map((e) => ({ ...e, home: null })),
@@ -475,10 +498,10 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
       (c) =>
         c.id !== nodeId && c.x < middle && middle < c.x + c.width && c.y >= top - 4 && c.y < at.y,
     );
-    return { covered, x: covered ? lanes.get(`${goalId}:${nodeId}`)! : middle };
+    return { covered, x: covered ? (lanes.get(`${goalId}:${nodeId}`) ?? middle) : middle };
   };
 
-  const spots = new Map<string, { x: number; y: number; labelWidth: number }>();
+  const spots = new Map<string, { x: number; y: number; labelWidth: number; badge: number }>();
   const width = (name: string) => Math.min(LABEL.max, name.length * LABEL.char + 8);
   /** Goals side by side, each as near to its first card as there is room for. */
   const row = (entries: readonly Entry[], from: number, to: number, y: number, top: number) => {
@@ -493,13 +516,20 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
     const room = Math.max(0, to - from);
     const count = wants.length;
     // Dot center sits 9px right of slot start; label starts at dot.x + 11 (slot + 20) with 4px between chips.
-    const labelOverhead = count * 20 + Math.max(0, count - 1) * 4;
+    const slots = count * 20 + Math.max(0, count - 1) * 4;
+    const wanted = wants.map(({ goal }) => badgeOf(goal));
+    const used = wanted.reduce((sum, w) => sum + w, 0);
+    // Without room for all badges, each goal's panel still opens its sessions.
+    const badges = slots + used <= room ? wanted : wanted.map(() => 0);
+    const labelOverhead = slots + (badges === wanted ? used : 0);
     const labels = fitLabels(
       wants.map(({ name }) => width(name)),
       Math.max(0, room - labelOverhead),
     );
     const dotStep = Math.min(20, count > 0 ? room / count : 20);
-    const widths = labels.map((w, i) => (w > 0 ? 20 + w + (i < count - 1 ? 4 : 0) : dotStep));
+    const widths = labels.map((w, i) =>
+      w + badges[i]! > 0 ? 20 + badges[i]! + w + (i < count - 1 ? 4 : 0) : dotStep,
+    );
     const xs = spread(
       wants.map((w) => w.x - 9),
       widths,
@@ -507,10 +537,10 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
       to,
     );
     return wants.map(({ goal }, i) => {
-      const maxLabel = Math.max(0, Math.floor(to - (xs[i]! + 20)));
+      const maxLabel = Math.max(0, Math.floor(to - (xs[i]! + 20 + badges[i]!)));
       const labelWidth =
         labels[i]! > 0 && maxLabel >= LABEL.min ? Math.min(labels[i]!, maxLabel) : 0;
-      return { goal, x: xs[i]! + 9, y, labelWidth };
+      return { goal, x: xs[i]! + 9, y, labelWidth, badge: badges[i]! };
     });
   };
   const place = (entries: readonly Entry[], auto: (rest: readonly Entry[]) => void) => {
@@ -522,7 +552,8 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
           : goal.place
             ? { x: at.x + goal.place.dx, y: at.y + goal.place.dy }
             : null;
-      if (spot) spots.set(goal.id, { x: spot.x, y: spot.y, labelWidth: width(name) });
+      if (spot)
+        spots.set(goal.id, { x: spot.x, y: spot.y, labelWidth: width(name), badge: badgeOf(goal) });
       return !spot;
     });
     if (rest.length > 0) auto(rest);
@@ -705,7 +736,12 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
           (d) =>
             ![...solid, ...frames.values()].some((other) =>
               hits(
-                { x: d.x - 10, y: d.y - 10, width: d.labelWidth + LABEL.gap + 12, height: 20 },
+                {
+                  x: d.x - 10,
+                  y: d.y - 10,
+                  width: d.badge + d.labelWidth + LABEL.gap + 12,
+                  height: 20,
+                },
                 other,
               ),
             ),

@@ -26,7 +26,7 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { cn } from "~/lib/utils";
@@ -64,6 +64,7 @@ import {
   withoutIds,
   type CheckLabel,
 } from "./checkSummary";
+import { goalPhases, type GoalPhase } from "./goalPhases";
 import { folderText, waitsElsewhere, type GoalFolder } from "./goalFolders";
 import {
   goalAction,
@@ -1418,6 +1419,50 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
   );
 }
 
+const TaskRows = ({ goal, tasks }: { goal: Goal; tasks: readonly GoalTask[] }) => (
+  <ul className="space-y-2">
+    {tasks.map((task) => (
+      <TaskRow key={task.id} goal={goal} task={task} />
+    ))}
+  </ul>
+);
+
+/** What moves or stands still is open. What is finished or still to come is one line. */
+const OPEN_PHASES: ReadonlySet<GoalTone> = new Set(["attention", "problem", "working"]);
+
+function Phase({ goal, phase }: { goal: Goal; phase: GoalPhase }) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const bodyId = useId();
+  const open = chosen ?? OPEN_PHASES.has(phase.tone);
+  return (
+    <section aria-label={phase.name}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => setChosen(!open)}
+        className="flex w-full items-center gap-1.5 rounded-sm py-1 text-left text-xs font-medium hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform",
+            open && "rotate-90",
+          )}
+        />
+        <span className={cn("size-2 shrink-0 rounded-full", TONES[phase.tone].dot)} aria-hidden />
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{phase.name}</span>
+        <span className="shrink-0 text-2xs font-normal text-muted-foreground tabular-nums">
+          {phase.done} of {phase.tasks.length} done
+        </span>
+      </button>
+      <div id={bodyId} hidden={!open} className="pt-1 pb-2 pl-5">
+        <TaskRows goal={goal} tasks={phase.tasks} />
+      </div>
+    </section>
+  );
+}
+
 const SELECT =
   "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -1792,6 +1837,7 @@ export function GoalDetails({
   if (mode === "edit") return <GoalForm goal={goal} onDone={() => setMode("view")} />;
   const open = goal.status !== "done";
   const tasks = liveTasks(goal);
+  const phases = goalPhases(goal);
   const needs = ownerNeeds(goal);
   const peers = goals.filter((g) => g.status === goal.status).toSorted((a, b) => a.rank - b.rank);
   const index = peers.findIndex((g) => g.id === goal.id);
@@ -1843,11 +1889,15 @@ export function GoalDetails({
           label={gt`Tasks and sessions`}
           count={[tasks.length, pausedTasks(goal)].filter(Boolean).join(" · ")}
         >
-          <ul className="space-y-2">
-            {tasks.map((task) => (
-              <TaskRow key={task.id} goal={goal} task={task} />
-            ))}
-          </ul>
+          {phases ? (
+            <div className="space-y-1">
+              {phases.map((phase) => (
+                <Phase key={phase.name} goal={goal} phase={phase} />
+              ))}
+            </div>
+          ) : (
+            <TaskRows goal={goal} tasks={tasks} />
+          )}
         </DetailSection>
       ) : null}
       <Before goal={goal} goals={goals} />

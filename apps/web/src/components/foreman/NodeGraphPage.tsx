@@ -5,6 +5,7 @@ import { shortWait } from "./checkSummary";
 import { SessionCardText } from "./SessionCardText";
 import { goalTree } from "./goalFolders";
 import { layoutGoals } from "./goalMap";
+import { goalWorkers } from "./goalWorkers";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
 import { SystemsButton } from "./Systems";
 import { useNavigate } from "@tanstack/react-router";
@@ -609,7 +610,14 @@ export function NodeGraphPage() {
   );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
-  const { board: goalBoard, open: goalsOpen, tab, picked, graphOpened } = useLiveGoals();
+  const {
+    board: goalBoard,
+    open: goalsOpen,
+    tab,
+    picked,
+    graphOpened,
+    shownWorkers,
+  } = useLiveGoals();
   const [taskLayout] = useTaskLayout();
   const inDrawer = goalsOpen && tab === "goals" && taskLayout !== "queue";
   const { closedFolders } = graphOpened;
@@ -867,8 +875,8 @@ export function NodeGraphPage() {
   edgesRef.current = edges;
 
   const nodeOfThread = useMemo(
-    () => threadNodes(new Set(Object.keys(positions)), snapshot?.legacyMeta ?? {}),
-    [positions, snapshot],
+    () => threadNodes(new Set(snapshot?.nodes.map((n) => n.nodeId)), snapshot?.legacyMeta ?? {}),
+    [snapshot],
   );
   const threadOfNode = (nodeId: string) => snapshot?.legacyMeta[nodeId]?.threadId ?? nodeId;
   const managerId = goalBoard?.managerId ?? null;
@@ -878,6 +886,39 @@ export function NodeGraphPage() {
     () => goalTree(goals, annotations, nodeOfThread),
     [annotations, goals, nodeOfThread],
   );
+  // Temporary sessions fold into their goal. Only their cards do: their places, their frames and
+  // the goals in those frames stay as they are.
+  const workers = useMemo(() => {
+    const keep = new Set([
+      ...edges.flatMap((e) => [e.owner, e.child]),
+      ...(snapshot?.assignments ?? []).flatMap((a) =>
+        a.status === "active" ? [a.ownerId, a.childId] : [],
+      ),
+      ...Object.keys(snapshot?.frozen ?? {}),
+      ...[managerId, ...goals.map((g) => g.managerId)].flatMap((id) =>
+        id ? [nodeOfThread(id)] : [],
+      ),
+      ...shells.flatMap((s) => (s.pinnedAt ? [nodeOfThread(s.id)] : [])),
+    ]);
+    const onGraph = new Set(snapshot?.nodes.map((n) => n.nodeId));
+    return goalWorkers(goals, nodeOfThread, onGraph, keep);
+  }, [edges, goals, managerId, nodeOfThread, shells, snapshot]);
+  const badges = useMemo(() => new Map([...workers].map(([id, w]) => [id, w.text])), [workers]);
+  const folded = useMemo(
+    () => new Set([...workers].flatMap(([id, w]) => (shownWorkers.has(id) ? [] : w.nodes))),
+    [shownWorkers, workers],
+  );
+  const foldedRef = useRef(folded);
+  foldedRef.current = folded;
+  // Nothing can happen to a card that isn't there, such as Delete on an old selection.
+  useEffect(() => {
+    if (hoveredNodeIdRef.current && folded.has(hoveredNodeIdRef.current))
+      hoveredNodeIdRef.current = null;
+    setSelectedNodes((old) =>
+      old.some((id) => folded.has(id)) ? old.filter((id) => !folded.has(id)) : old,
+    );
+    setContextMenu((old) => (old?.nodeId && folded.has(old.nodeId) ? null : old));
+  }, [folded]);
   const goalMap = useMemo(
     () =>
       layoutGoals({
@@ -889,11 +930,15 @@ export function NodeGraphPage() {
         annotations,
         junctions,
         nodeOf: nodeOfThread,
+        folded,
+        badges,
         moving: goalDrag,
       }),
     [
       annotations,
+      badges,
       closedFolders,
+      folded,
       folders,
       goalDrag,
       junctions,
@@ -1647,6 +1692,7 @@ export function NodeGraphPage() {
   const nodeAtPoint = useCallback((point: GraphPoint): string | null => {
     const entries = Object.entries(positionsRef.current).reverse();
     for (const [id, p] of entries) {
+      if (foldedRef.current.has(id)) continue;
       if (point.x >= p.x && point.x <= p.x + CARD_W && point.y >= p.y && point.y <= p.y + CARD_H) {
         return id;
       }
@@ -1659,7 +1705,7 @@ export function NodeGraphPage() {
       const k = viewportRef.current.scale;
       const radius = Math.max(20, 14 / k);
       for (const [id] of Object.entries(positionsRef.current).reverse()) {
-        const pp = portPoint(id, direction);
+        const pp = foldedRef.current.has(id) ? null : portPoint(id, direction);
         if (pp && Math.hypot(point.x - pp.x, point.y - pp.y) <= radius) return id;
       }
       // Also accept dropping directly onto a node card body for connecting
@@ -2167,6 +2213,7 @@ export function NodeGraphPage() {
       const hits = Object.keys(positionsRef.current).filter((id) => {
         const p = positionsRef.current[id]!;
         return (
+          !foldedRef.current.has(id) &&
           p.x <= rect.x + rect.width &&
           p.x + CARD_W >= rect.x &&
           p.y <= rect.y + rect.height &&
@@ -3603,6 +3650,7 @@ export function NodeGraphPage() {
 
             {/* Thread / Session Cards, just inside their 200x80 (10x4) grid cells */}
             {(snapshot?.nodes ?? []).map((node) => {
+              if (folded.has(node.nodeId)) return null;
               const pos = positions[node.nodeId] ?? { x: 0, y: 0 };
               const legacy = snapshot?.legacyMeta[node.nodeId];
               const liveShell =
@@ -3814,6 +3862,8 @@ export function NodeGraphPage() {
               tree={folders}
               goals={goals}
               names={viewport.scale >= 0.45}
+              workers={workers}
+              shownWorkers={shownWorkers}
               active={activeGoals}
               onToggle={toggleGoal}
             />
@@ -3828,6 +3878,8 @@ export function NodeGraphPage() {
               goals={goals}
               tone={openDot?.tone ?? "draft"}
               label={openDot?.label ?? "Draft"}
+              workers={goalPanel.goalId ? workers.get(goalPanel.goalId) : undefined}
+              workersShown={goalPanel.goalId !== null && shownWorkers.has(goalPanel.goalId)}
               at={{
                 x: viewport.x + goalPanelAt.x * viewport.scale,
                 y: viewport.y + goalPanelAt.y * viewport.scale,

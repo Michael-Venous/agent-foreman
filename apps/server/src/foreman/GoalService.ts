@@ -446,6 +446,10 @@ export const goalActionFields = {
     description:
       "What the session has to do. A line that starts with “Admin:” is bookkeeping, and a change to it asks for no new review.",
   }),
+  phase: text.annotate({
+    description:
+      "On save_task: the heading it is shown under in its goal, such as Development and fixes, Platform verification, Host integrations or Release and store prep. Display only, so it can change at any time; empty text clears it.",
+  }),
   sessionId: Schema.optional(Schema.String).annotate({ description: "ID or title." }),
   under: text,
   context: Schema.optional(Schema.Literals(["auto", "keep", "compact", "clear"])).annotate({
@@ -637,6 +641,7 @@ const RUNNING_FIELDS = new Set([
   "action",
   "goalId",
   "taskId",
+  "phase",
   "brief",
   "devices",
   "allDevices",
@@ -907,6 +912,15 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           "That goal is done. Use redo with what should change, or another goal.",
         );
       if (!task && !input.title?.trim()) return yield* refuse("A task needs a title.");
+      const phase =
+        input.phase === undefined ? undefined : cut(input.phase.replace(/\s+/g, " ").trim(), 40);
+      // A heading alone starts, reopens and announces nothing, so any task can get one.
+      const { action: _, goalId: _goal, taskId: _task, phase: _phase, ...rest } = input;
+      if (task && phase !== undefined && Object.values(rest).every((v) => v === undefined)) {
+        store.setPhase(task.id, phase || null);
+        taskId = task.id;
+        break;
+      }
       if (
         task &&
         task.status !== "waiting" &&
@@ -1051,6 +1065,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       const saved = task ?? store.createTask(target.id, { title: input.title!.trim() });
       store.updateTask(saved.id, {
         title: input.title?.trim() || undefined,
+        phase: phase === undefined ? undefined : phase || null,
         brief: input.brief,
         // A restart sends both. The brief is the newer word.
         note:
@@ -1632,6 +1647,7 @@ export function describeGoals(
                     (w) =>
                       `    ${w.kind === "before" ? "Waits for the owner first" : "The owner"}: ${goalRules.wordText(w)}`,
                   )),
+            ...(full && t.phase ? [`    Phase: ${t.phase}`] : []),
             ...(full && t.judge ? [`    Judged on: ${goalRules.judgeLine(t.judge)}`] : []),
             ...(full && t.progress.verdict ? [`    Reviewer: ${t.progress.verdict}`] : []),
             ...(full && t.note ? [`    Change requested: ${t.note}`] : []),

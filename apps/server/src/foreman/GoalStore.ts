@@ -212,6 +212,8 @@ export interface GoalTask {
   readonly goalId: string;
   readonly kind: "work" | "check";
   readonly title: string;
+  /** The heading it is shown under in its goal. It decides nothing about when it runs. */
+  readonly phase: string | null;
   readonly brief: string;
   readonly threadId: string | null;
   readonly temporary: boolean;
@@ -398,6 +400,7 @@ const toTask = (r: Row): GoalTask => ({
   goalId: text(r.goal_id),
   kind: r.kind as GoalTask["kind"],
   title: text(r.title),
+  phase: nullable(r.phase),
   brief: text(r.brief),
   threadId: nullable(r.thread_id),
   temporary: r.temporary === 1,
@@ -498,6 +501,7 @@ const GOAL_COLUMNS: Record<keyof GoalPatch, readonly [string, (v: never) => unkn
 const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => unknown]> = {
   kind: ["kind", (v) => v],
   title: ["title", (v) => v],
+  phase: ["phase", (v) => v],
   brief: ["brief", (v) => v],
   threadId: ["thread_id", (v) => v],
   temporary: ["temporary", (v) => (v ? 1 : 0)],
@@ -634,6 +638,7 @@ export class GoalStore {
     this.addColumn("goal_tasks", "build", "TEXT");
     this.addColumn("goal_tasks", "judge_json", "TEXT");
     this.addColumn("goal_tasks", "progress_json", "TEXT NOT NULL DEFAULT '{}'");
+    this.addColumn("goal_tasks", "phase", "TEXT");
     this.addColumn("goal_items", "about", "TEXT");
     this.addColumn("goal_items", "reference", "TEXT");
     this.addColumn("goal_items", "build", "TEXT");
@@ -952,6 +957,11 @@ export class GoalStore {
       this.db
         .prepare("UPDATE goal_tasks SET progress_json = ? WHERE id = ?")
         .run(JSON.stringify({ ...task.progress, ...patch }), taskId);
+  }
+
+  /** Also kept apart: a heading is no change to the work. */
+  setPhase(taskId: string, phase: string | null): void {
+    this.db.prepare("UPDATE goal_tasks SET phase = ? WHERE id = ?").run(phase, taskId);
   }
 
   private patch(

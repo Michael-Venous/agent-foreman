@@ -82,6 +82,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   mocks.goals = [];
   localStorage.removeItem(viewKey());
+  localStorage.removeItem("t3:node-graph-workers");
   frames = [];
 });
 
@@ -197,6 +198,18 @@ it("names a goal's session by its task and goal while its live record is missing
     nodes: [{ nodeId: id, x: 0, y: 0, addedAt: 1 }],
   });
   await openMap();
+  // It is folded into its goal, which says how it is going.
+  const badge = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLButtonElement>("[data-goal-workers='g']");
+    if (!found) throw new Error("no badge");
+    return found;
+  });
+  expect(document.querySelector("[data-session-name]")).toBeNull();
+  expect(badge.textContent).toBe("1 · 0/1");
+  expect(badge.title).toContain("1 temporary session (1 working). 0 of 1 tasks done");
+  expect(badge.getAttribute("aria-expanded")).toBe("false");
+  vi.mocked(window.requestAnimationFrame).mockRestore();
+  badge.click();
   const card = await vi.waitFor(() => {
     const name = document.querySelector("[data-session-name]");
     if (name?.textContent !== "Build the checkout") throw new Error(`shows ${name?.textContent}`);
@@ -205,4 +218,6 @@ it("names a goal's session by its task and goal while its live record is missing
   expect(card.textContent).toContain("Launch the shop");
   expect(card.textContent).toContain("Working");
   expect(card.textContent).not.toContain("Saved");
+  badge.click();
+  await vi.waitFor(() => expect(document.querySelector("[data-session-name]")).toBeNull());
 });

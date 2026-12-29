@@ -208,6 +208,30 @@ describe("goal actions", () => {
     expect(verdicts()).toEqual([]);
   });
 
+  it("files any task under a phase without starting, reopening or announcing anything", async () => {
+    const g = only();
+    await act(
+      { action: "save_task", goalId: g.id, title: "Store page", phase: " Release " },
+      manager,
+    );
+    const task = store.listTasks(g.id).at(-1)!;
+    expect(task.phase).toBe("Release");
+    store.updateTask(task.id, { status: "done", summary: "Written" });
+    store.updateGoal(g.id, { status: "review" });
+    const before = store.getTask(task.id)!;
+    const phase = "Release and store prep";
+    await act({ action: "save_task", taskId: task.id, phase }, manager);
+    expect(store.getTask(task.id)).toEqual({ ...before, phase });
+    expect(only().status).toBe("review");
+    // It doesn't open the door to other changes.
+    await expect(
+      act({ action: "save_task", taskId: task.id, phase: "Late", brief: "More" }, manager),
+    ).rejects.toThrow(/already started/);
+    expect(store.getTask(task.id)?.phase).toBe(phase);
+    await act({ action: "save_task", taskId: task.id, phase: "" }, manager);
+    expect(store.getTask(task.id)?.phase).toBeNull();
+  });
+
   it("refuses inert hardware changes on a stuck task even with a running turn", async () => {
     const g = only();
     const taskId = store.createTask(g.id, {

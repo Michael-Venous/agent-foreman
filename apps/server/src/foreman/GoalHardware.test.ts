@@ -31,6 +31,7 @@ const makeTask = (patch: Partial<GoalTask> = {}): GoalTask => ({
   held: null,
   pause: null,
   judge: null,
+  phase: null,
   under: null,
   context: "auto",
   words: [],
