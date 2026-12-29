@@ -28,6 +28,7 @@ import { goalRules } from "../../../foreman/GoalLive.ts";
 import { STARTED, applyReport } from "../../../foreman/GoalEngine.ts";
 import { isJob } from "../../../foreman/SubmittedJobs.ts";
 import { deviceSession } from "../../../foreman/DeviceLineage.ts";
+import { loansOf } from "../../../foreman/GoalLoans.ts";
 import { hardwareLine } from "../../../foreman/GoalHardware.ts";
 import {
   describeChange,
@@ -102,6 +103,7 @@ const handlers = {
               : goals.store.listGoals({ finished: 5 }),
             yield* goals.sessionNames,
             input.goalId !== undefined,
+            loansOf(goals.store),
           ),
         };
       if (action === "agreed") {

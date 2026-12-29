@@ -87,6 +87,7 @@ import {
   type HungRow,
 } from "./HungJobs.ts";
 import type { PlaceHints } from "./NodePlacement.ts";
+import { isLent, lendable, loanLine, loansOf, logLoan, mayLend, setLoan } from "./GoalLoans.ts";
 import { makeKeeper, type GoalMail } from "./GoalQueue.ts";
 import type {
   Goal,
@@ -167,6 +168,8 @@ export interface GoalRuntime extends GoalMail {
   /** Takes finished temporary sessions off the graph; the daily cleanup deletes them later. */
   readonly retire: (threadIds: readonly string[]) => Effect.Effect<void>;
   readonly hardware: () => Effect.Effect<HardwareState>;
+  /** Takes a device from a task, if its session has no job left and nothing changed. */
+  readonly lend?: (task: GoalTask, device: GoalDevice) => Effect.Effect<void, Error>;
   /** Whether a task is looked at before it starts, and why. */
   readonly needsReview: (task: GoalTask) => Reason | null;
   /** Asks the independent reviewer, who also gets the owner's own words from these chats. */
@@ -2962,6 +2965,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
    * order. No running task ever keeps one device while it waits for another, so none can deadlock.
    */
   const schedule = Effect.gen(function* () {
+    yield* keepLoans;
     const hardware = yield* runtime.hardware();
     const candidates = store.listGoals({ finished: 0 });
     const expired = expireBatches(
@@ -3210,7 +3214,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (atRest(store, task)) continue;
       if (task.devices === null || lenders.has(id)) continue;
       const access = accessOf(task);
-      const line = hardwareLine(task)!;
+      const line = lineOf(task)!;
       if (task.status !== "working") continue;
       if (access.join() === task.told.join()) {
         // It has the same as before, but may wait for something else now.
@@ -3303,7 +3307,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const name = changedKey(task.id, what);
       return { name, mark: store.getMeta(name) };
     });
-    const hardware = working ? (hardwareLine(task) ?? "") : "";
+    const hardware = working ? (lineOf(task) ?? "") : "";
     const about = words!.mark
       ? goalBlock(store, goal)
       : goalRules.agreedText(store, goal.id).join("\n\n");
@@ -3788,6 +3792,93 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   });
 
+  const lineOf = (task: GoalTask) => {
+    const loan = loansOf(store)[task.id];
+    return loan && isLent(task) ? loanLine(store, loan) : hardwareLine(task);
+  };
+
+  /**
+   * Gives each lender its place in the queue back once the owner answered, and tells it about a new
+   * loan. The board is read again each time, so a restart in the middle of a loan is nothing special.
+   */
+  const keepLoans = Effect.gen(function* () {
+    for (const [id, loan] of Object.entries(loansOf(store))) {
+      const task = store.getTask(id);
+      if (!task || !isLent(task)) {
+        // It ended, or the manager planned its hardware anew.
+        setLoan(store, id, null);
+        continue;
+      }
+      if (store.getItem(loan.item)?.status !== "open" || !ownerAsk(store, task)) {
+        // It waits for the device like any other task. The borrower keeps it as long as it works.
+        store.updateTask(id, { devices: [loan.device], has: [], told: [] });
+        setLoan(store, id, null);
+        logLoan(store, runtime.now(), `${id} queues for the ${loan.device} again`);
+        continue;
+      }
+      if (loan.told) continue;
+      const line = loanLine(store, loan);
+      const sent = yield* runtime
+        .send({
+          threadId: task.threadId!,
+          key: `goal-device:${id}:lent:${loan.at}`,
+          text: `[Goals] ${line}`,
+          mode: "auto",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+      if (!sent) continue;
+      keeper.remember(task, { hardware: line });
+      setLoan(store, id, { ...loan, told: true });
+    }
+  });
+
+  /** Lends an unused device to a task that starts with it at once. False leaves it to the manager. */
+  const lend = Effect.fnUntraced(function* (
+    lender: GoalTask,
+    device: GoalDevice,
+    borrower: GoalTask,
+    ask: GoalItem,
+  ) {
+    const now = runtime.now();
+    if (!runtime.lend || !mayLend(store) || !lendable(lender) || !lendable(borrower)) return false;
+    if (store.jobWaitsOf(lender.threadId!).length > 0) return false;
+    if (ownerAsk(store, borrower)) return false;
+    // Work that is still reviewed would only keep the device from others.
+    const start = borrower.progress.start;
+    if (
+      !STARTED.has(borrower.status) &&
+      runtime.needsReview(borrower) !== null &&
+      (!start || (start.itemId !== null && store.getItem(start.itemId)?.status === "open"))
+    )
+      return false;
+    // Written first: if the server stops in between, the next one finds out what became of it.
+    setLoan(store, lender.id, {
+      ...{ device, borrower: borrower.id, item: ask.id, at: now, told: false },
+    });
+    const refused = yield* runtime.lend(store.getTask(lender.id)!, device).pipe(
+      Effect.as(null),
+      Effect.catch((error) => Effect.succeed(error.message)),
+    );
+    // The board says whether it happened, also when the command was cut off after it.
+    const about = `the ${device} of ${lender.id} to ${borrower.id}`;
+    if (!isLent(store.getTask(lender.id))) {
+      setLoan(store, lender.id, null);
+      logLoan(store, now, `Not lent: ${about}. ${refused ?? "The board didn't change"}`);
+      yield* Effect.logInfo("foreman.goals.loanRefused", { about, refused });
+      return false;
+    }
+    logLoan(store, now, `Lent ${about}, until the owner answers ${ask.id}`);
+    yield* Effect.logInfo("foreman.goals.loan", { about, item: ask.id });
+    const next = store.getTask(borrower.id);
+    if (next && !FINISHED.has(next.status) && lendable(next) && next.devices![0] === device)
+      store.updateTask(next.id, { has: [device] });
+    yield* keepLoans;
+    return true;
+  });
+
   /** One message for all devices that sit unused while a task that could start now needs them. */
   const idleNotice = Effect.fnUntraced(function* (plan: Plan, lacking: readonly GoalTask[]) {
     const held = new Map([
@@ -3804,6 +3895,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const ask = STARTED.has(task.status) ? ownerAsk(store, task) : null;
       const least = ask ? HANDOFF_MS : IDLE_MS;
       if (now - at < least || !idleWatch.isNew(device, at)) continue;
+      // A question that just came up may be answered at once.
+      if (ask && now - ask.createdAt < HANDOFF_MS) continue;
       if (STARTED.has(task.status)) {
         const session = yield* runtime.session(task.threadId!);
         const turn = session.latestRunCompletedAt ?? 0;
@@ -3830,9 +3923,16 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (fresh.length === 0) continue;
       for (const device of fresh) {
         const holder = held.get(device)!;
+        const ask = asks.get(device);
+        // Whoever is first in line for it gets it, or the loan would go to somebody else.
+        const first = lacking.find((t) => t.id !== holder.id && t.devices?.includes(device));
+        if (ask && first?.id === task.id && (yield* lend(holder, device, task, ask))) {
+          held.delete(device);
+          plan.owners.delete(device);
+          continue;
+        }
         keys.push(`idle:${holder.id}:${device}:${task.id}`);
         idleWatch.report(device, unused.get(device)!);
-        const ask = asks.get(device);
         if (ask) {
           const rest = holder.has.filter((d) => d !== device);
           const teardown =

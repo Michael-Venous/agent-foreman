@@ -32,12 +32,14 @@ import {
   APPROVES_CHANGES,
   changeText,
   checkSummary,
+  decisionAnswer,
   looseEndPlace,
   looseEndText,
   outcomeOf,
   partName,
   plain,
   scoreText,
+  shownParts,
   withoutIds,
   type CheckLabel,
 } from "./checkSummary";
@@ -652,6 +654,8 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
     : kind === "gate"
       ? { action: "accept", ...task }
       : { action: kind === "review" ? "finish" : "seen", goalId: goal.id };
+  const means = (pick: "yes" | "no") =>
+    withoutIds((pick === "yes" ? item?.decision?.yesMeans : item?.decision?.noMeans) ?? "", goal);
   const canPauseGoal = goal.status === "active";
   const canDismiss = !!item && (kind === "look" || (kind === "question" && !item.parts));
   const dismiss = () =>
@@ -849,6 +853,7 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                       action: "answer",
                       itemId: item.id,
                       text: `Go with your recommendation: “${recommendation}”`,
+                      ...shownParts(item),
                     }).then((ok) => {
                       if (ok) setSentNotice("Answer sent.");
                     })
@@ -858,7 +863,38 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                   Use recommendation
                 </Button>
               ) : null}
-              {item?.parts && (!parsedDeviations || !replying) ? (
+              {item?.decision && !replying ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {(["yes", "no"] as const).map((pick) => (
+                    <Button
+                      key={pick}
+                      size="xs"
+                      variant={item.decision!.recommend === pick ? "default" : "outline"}
+                      disabled={busy}
+                      aria-label={pick === "yes" ? "Yes" : "No"}
+                      aria-description={plain(means(pick))}
+                      className="h-auto min-w-40 flex-1 flex-col items-start gap-0 py-1.5 text-left whitespace-normal sm:h-auto"
+                      onClick={() =>
+                        void act(decisionAnswer(item, item.decision!, pick)).then((ok) => {
+                          if (ok) setSentNotice("Answer sent.");
+                        })
+                      }
+                    >
+                      <span>{pick === "yes" ? "Yes" : "No"}</span>
+                      <span className="text-[11px] font-normal opacity-80">{means(pick)}</span>
+                    </Button>
+                  ))}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setReplying(true)}
+                  >
+                    Something else
+                  </Button>
+                </div>
+              ) : null}
+              {item?.parts && !item.decision && (!parsedDeviations || !replying) ? (
                 <div className="flex flex-wrap gap-1.5">
                   {[
                     {
@@ -886,7 +922,13 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                       aria-description={hint}
                       className="h-auto min-w-40 flex-1 flex-col items-start gap-0 py-1.5 text-left whitespace-normal sm:h-auto"
                       onClick={() =>
-                        void act({ action: "answer", itemId: item.id, text, allParts: true }).then(
+                        void act({
+                          action: "answer",
+                          itemId: item.id,
+                          text,
+                          allParts: true,
+                          ...shownParts(item),
+                        }).then(
                           (ok) => {
                             if (ok) setSentNotice("Answer sent.");
                           },
@@ -909,9 +951,9 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                   ) : null}
                 </div>
               ) : null}
-              {!parsedDeviations || replying || !item?.parts ? (
+              {replying || (!item?.decision && (!parsedDeviations || !item?.parts)) ? (
                 <Reply
-                  {...(parsedDeviations && item?.parts
+                  {...(item?.decision || (parsedDeviations && item?.parts)
                     ? { onCancel: () => setReplying(false) }
                     : {})}
                   placeholder={item?.parts ? "What should happen instead?" : "Your answer"}
@@ -925,6 +967,7 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                         itemId: item!.id,
                         text: text || "See attached image(s).",
                         ...(item?.parts ? { allParts: true } : {}),
+                        ...(item ? shownParts(item) : {}),
                       },
                       images,
                     );

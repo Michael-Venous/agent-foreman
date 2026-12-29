@@ -76,13 +76,14 @@ import {
 import { goalRules, installedRuleReader } from "./GoalLive.ts";
 
 import type { Said } from "./GoalReview.ts";
+import { loansOf } from "./GoalLoans.ts";
 import { makeMail } from "./GoalQueue.ts";
 
 import { jobNames, jobsEnded } from "./SubmittedJobs.ts";
 import { LIMITS_KEY, limitsProblem } from "./Limits.ts";
 import { CAPTION_TEXT, OWNER_TEXT, YES_ALLOWS } from "./OwnerText.ts";
 import { getNodeGraphStoreForStateDir } from "./NodeGraphStore.ts";
-import { hardwareState, readComputer, renderOverdue } from "./SessionBrief.ts";
+import { hardwareState, lendDevice, readComputer, renderOverdue } from "./SessionBrief.ts";
 import { CLEANUP_APPROVED_KEY, CLEANUP_LAST_KEY, runCleanup } from "./SessionCleanup.ts";
 
 const RUNNING = new Set<OrchestrationV2ThreadShell["status"]>([
@@ -339,6 +340,8 @@ export const makeRuntime = Effect.gen(function* () {
         { discard: true },
       ),
     hardware: () => Effect.promise(() => hardwareState().catch(() => unknownHardware)),
+    lend: (task, device) =>
+      Effect.tryPromise({ try: () => lendDevice(task, device), catch: asError }),
     needsReview: (task) => goalRules.needsReview(task, store.listAgreed(task.goalId).at(-1)?.files),
     review: async ({ sheet, threadId, manager }) => {
       const folder = goalRules.folderFor(config.stateDir, threadId, sheet);
@@ -1628,6 +1631,7 @@ export function describeGoals(
   views: readonly GoalView[],
   names: Names = new Map(),
   full = false,
+  loans: ReturnType<typeof loansOf> = {},
 ): string {
   if (views.length === 0) return "No goals yet.";
   return views
@@ -1679,6 +1683,9 @@ export function describeGoals(
             `  ${taskLine(t, names, full)}${
               t.status === "done" && t.summary ? ` — ${cut(t.summary, full ? 600 : 160)}` : ""
             }`,
+            ...(loans[t.id]
+              ? [`    Its ${loans[t.id]!.device} is lent to ${loans[t.id]!.borrower} until the owner answers`]
+              : []),
             ...(full && t.brief && !FINISHED.has(t.status)
               ? [`    Brief: ${t.brief.replaceAll("\n", "\n    ")}`]
               : []),

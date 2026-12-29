@@ -71,6 +71,14 @@ export interface GoalTask {
   readonly words?: readonly OwnerWord[];
 }
 
+export interface GoalDecision {
+  readonly question: string;
+  readonly recommend: "yes" | "no";
+  readonly yesMeans: string;
+  readonly noMeans: string;
+  readonly reason: string;
+}
+
 export interface GoalItem {
   readonly id: string;
   readonly taskId: string | null;
@@ -89,6 +97,10 @@ export interface GoalItem {
   readonly holdUntil?: number | null;
   /** Agreed parts that can't be made as agreed. Nothing replaces them until the owner answers. */
   readonly parts?: readonly string[] | null;
+  /** How much of the goal the question keeps back. */
+  readonly holdScope?: "goal" | "task";
+  /** The choice in fixed fields. Without it, the card reads the text. */
+  readonly decision?: GoalDecision | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;

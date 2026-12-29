@@ -6,6 +6,7 @@ import {
   firstWords,
   nextStep,
   outcomeOf,
+  recommendedAnswer,
   scoreText,
   sentences,
   shortWait,
@@ -283,6 +284,59 @@ describe("a question about changed work", () => {
         { name: "Previews", text: "Not met as a route: see “Speed batch”." },
       ],
       question: "Accept these changes, or keep your original plan?",
+    });
+  });
+});
+
+describe("a choice in fixed fields", () => {
+  const decision = {
+    question: "Use the wider lens for shot 3?",
+    recommend: "no" as const,
+    yesMeans: "Shot 3 is rendered again tonight.",
+    noMeans: "Shot 3 stays as it is.",
+    reason: "The current framing matches the storyboard.",
+  };
+  const item = (patch: Partial<GoalItem> = {}): GoalItem => ({
+    ...{ id: "i", taskId: "t", kind: "question", text: "Prose. I recommend yes: do it." },
+    ...{ files: [], forManager: false, fixId: null, status: "open", answer: null, createdAt: 1 },
+    ...{ holdScope: "goal", decision },
+    ...patch,
+  });
+
+  it("is shown from its fields, not from the text", () => {
+    const summary = checkSummary(need("question", item().text, { item: item() }));
+    expect(summary).toMatchObject({
+      label: "Decide",
+      question: decision.question,
+      recommended: "No. The current framing matches the storyboard.",
+      said: null,
+      choices: null,
+    });
+  });
+
+  it("answers with the recommended side and the parts that were on the card", () => {
+    expect(
+      recommendedAnswer(need("question", "x", { item: item({ parts: ["r-1", "r-2"] }) })),
+    ).toEqual({
+      action: "answer",
+      itemId: "i",
+      text: "No: Shot 3 stays as it is.",
+      allParts: true,
+      shownParts: ["r-1", "r-2"],
+    });
+  });
+
+  it("leaves publishing and spending out of the one-tap answers", () => {
+    const paid = { ...decision, yesMeans: "We buy the $40 model." };
+    expect(recommendedAnswer(need("question", "x", { item: item({ decision: paid }) }))).toBeNull();
+  });
+
+  it("falls back to the text and sends no parts to an older server", () => {
+    const { decision: _d, holdScope: _h, ...old } = item({ text: "Keep it? I recommend B." });
+    expect(recommendedAnswer(need("question", old.text, { item: old }))).toEqual({
+      action: "answer",
+      itemId: "i",
+      text: "Go with your recommendation: “I recommend B.”",
     });
   });
 });

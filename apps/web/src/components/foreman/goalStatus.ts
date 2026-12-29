@@ -18,7 +18,7 @@ export const liveTasks = (goal: Goal) => goal.tasks.filter((t) => t.status !== "
 const running = (task: GoalTask) => task.status === "working" || task.status === "preparing";
 
 /** What a running task says when nothing moves until something else happens. */
-const HELD = /^(Waiting for|Usage limit|Session is frozen)/;
+const HELD = /^(Waiting for|With manager|Usage limit|Session is frozen)/;
 
 /** One task's state as the owner sees it, before its goal starts or while it runs. */
 export function taskTone(goal: Goal, task: GoalTask): GoalTone {

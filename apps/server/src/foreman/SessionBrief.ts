@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { HardwareState } from "./GoalHardware.ts";
+import type { GoalTask } from "./GoalStore.ts";
 import { readHardwarePolicy } from "./HardwarePolicy.ts";
 import type { DeviceJob } from "./HungJobs.ts";
 import { liveReading } from "./liveReading.ts";
@@ -657,6 +658,23 @@ export async function personalHold(device: string, action: "reserve" | "release"
     void render.renew();
   }
   await locks.renew();
+}
+
+/** The board's change of hands. `gpu` checks the job, the queue and the task in one locked step. */
+export async function lendDevice(task: GoalTask, device: string) {
+  const { T3CODE_THREAD_ID: _, ...env } = process.env;
+  const { updatedAt, threadId, devices, has, shared } = task;
+  const revision = JSON.stringify([updatedAt, threadId, devices, has, shared]);
+  try {
+    await execute(gpuBin, ["lend", task.id, device, "--revision", revision], {
+      ...{ env, timeout: 20_000 },
+    });
+  } catch (cause) {
+    const said = (cause as { stderr?: string }).stderr?.trim();
+    throw new Error(said || String(cause), { cause });
+  } finally {
+    await locks.renew();
+  }
 }
 
 export async function currentHolder(device: string) {

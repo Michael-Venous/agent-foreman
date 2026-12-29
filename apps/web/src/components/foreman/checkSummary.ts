@@ -9,7 +9,7 @@ import {
   type CheckType,
   type OwnerNeed,
 } from "./goalStatus";
-import type { Goal, GoalItem, GoalTask } from "./goalsStore";
+import type { Goal, GoalDecision, GoalItem, GoalTask } from "./goalsStore";
 
 /** Reports are written for chat, where backticks mark code. */
 export const plain = (text: string) => text.replaceAll("`", "");
@@ -115,10 +115,29 @@ const KEEPS =
 const OUTWARD =
   /\$\s?\d|\b(?:publish|upload|releas|launch|submit|deploy|announc|tweet|post(?!er|pone|-?process)|go(?:es)? live|buy|purchas|pay|paid|spend|rent|subscri|order|hir(?:e|ing)|e-?mail|contact|invit|messag|send|repl(?:y|ies))\w*/i;
 
+/** What the card showed, so the server can refuse an answer to a question that changed since. */
+export const shownParts = (item: GoalItem) =>
+  item.holdScope === undefined ? {} : { shownParts: item.parts ?? [] };
+
+/** One tap on Yes or No, with what it leads to in the answer the session reads. */
+export const decisionAnswer = (item: GoalItem, decision: GoalDecision, pick: "yes" | "no") => ({
+  action: "answer",
+  itemId: item.id,
+  text: pick === "yes" ? `Yes: ${decision.yesMeans}` : `No: ${decision.noMeans}`,
+  ...(item.parts ? { allParts: true } : {}),
+  ...shownParts(item),
+});
+
 /** The whole answer that a card itself recommends, or null when that isn't a plain one. */
 export function recommendedAnswer(need: OwnerNeed): Readonly<Record<string, unknown>> | null {
   const { item, kind } = need;
   if (kind !== "question" || !item) return null;
+  if (item.decision) {
+    const { question, yesMeans, noMeans, reason, recommend } = item.decision;
+    return OUTWARD.test([question, yesMeans, noMeans, reason].join(" "))
+      ? null
+      : decisionAnswer(item, item.decision, recommend);
+  }
   if (!item.parts) {
     const { recommendation } = checkSummary(need);
     return recommendation && !OUTWARD.test(item.text)
@@ -126,6 +145,7 @@ export function recommendedAnswer(need: OwnerNeed): Readonly<Record<string, unkn
           action: "answer",
           itemId: item.id,
           text: `Go with your recommendation: “${recommendation}”`,
+          ...shownParts(item),
         }
       : null;
   }
@@ -133,7 +153,7 @@ export function recommendedAnswer(need: OwnerNeed): Readonly<Record<string, unkn
   const about = all.filter((line) => /\brecommend/i.test(line));
   const yes = about.length === 1 ? YES_LEAD.exec(about[0]!) : null;
   if (!yes || DEPENDS.test(yes[1]!) || all.some((line) => KEEPS.test(line))) return null;
-  return { action: "answer", itemId: item.id, text: APPROVES_CHANGES, allParts: true };
+  return { action: "answer", itemId: item.id, text: APPROVES_CHANGES, allParts: true, ...shownParts(item) };
 }
 
 const ID = /\b[rtgi]-[a-f0-9]{4,}\b/gi;
@@ -301,6 +321,15 @@ export function checkSummary(need: OwnerNeed, goals: readonly Goal[] = [need.goa
   const { goal, kind, item, task, text } = need;
   if ((kind === "review" || kind === "result") && !task) return goalSummary(need, goals);
   const label = CHECK_LABEL[checkType(need)];
+  if (kind === "question" && item?.decision) {
+    const { question, recommend, reason } = item.decision;
+    return {
+      ...{ label, ...NOTHING_MORE, said: null, open: null, accepting: null },
+      question: withoutIds(question, goal),
+      recommended: `${recommend === "yes" ? "Yes" : "No"}. ${withoutIds(reason, goal)}`,
+      recommendation: null,
+    };
+  }
   const changed = kind === "question" ? parseDeviationMessage(plain(text), item?.parts) : null;
   if (changed) {
     const points = changed.items.map((entry) => ({
