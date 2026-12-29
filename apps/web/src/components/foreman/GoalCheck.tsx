@@ -864,26 +864,28 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                 </Button>
               ) : null}
               {item?.decision && !replying ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {(["yes", "no"] as const).map((pick) => (
-                    <Button
-                      key={pick}
-                      size="xs"
-                      variant={item.decision!.recommend === pick ? "default" : "outline"}
-                      disabled={busy}
-                      aria-label={pick === "yes" ? "Yes" : "No"}
-                      aria-description={plain(means(pick))}
-                      className="h-auto min-w-40 flex-1 flex-col items-start gap-0 py-1.5 text-left whitespace-normal sm:h-auto"
-                      onClick={() =>
-                        void act(decisionAnswer(item, item.decision!, pick)).then((ok) => {
-                          if (ok) setSentNotice("Answer sent.");
-                        })
-                      }
-                    >
-                      <span>{pick === "yes" ? "Yes" : "No"}</span>
-                      <span className="text-[11px] font-normal opacity-80">{means(pick)}</span>
-                    </Button>
-                  ))}
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-1.5">
+                    {(["yes", "no"] as const).map((pick) => (
+                      <Button
+                        key={pick}
+                        size="xs"
+                        variant={item.decision!.recommend === pick ? "default" : "outline"}
+                        disabled={busy}
+                        aria-label={pick === "yes" ? "Yes" : "No"}
+                        aria-description={plain(means(pick))}
+                        className="h-auto flex-col justify-start items-start gap-0 py-1.5 text-left whitespace-normal sm:h-auto"
+                        onClick={() =>
+                          void act(decisionAnswer(item, item.decision!, pick)).then((ok) => {
+                            if (ok) setSentNotice("Answer sent.");
+                          })
+                        }
+                      >
+                        <span>{pick === "yes" ? "Yes" : "No"}</span>
+                        <span className="text-[11px] font-normal opacity-80">{means(pick)}</span>
+                      </Button>
+                    ))}
+                  </div>
                   <Button
                     size="xs"
                     variant="ghost"
@@ -928,11 +930,9 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                           text,
                           allParts: true,
                           ...shownParts(item),
-                        }).then(
-                          (ok) => {
-                            if (ok) setSentNotice("Answer sent.");
-                          },
-                        )
+                        }).then((ok) => {
+                          if (ok) setSentNotice("Answer sent.");
+                        })
                       }
                     >
                       <span>{label}</span>

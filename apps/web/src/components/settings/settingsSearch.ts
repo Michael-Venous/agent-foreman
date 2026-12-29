@@ -831,6 +831,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification sound alert completion input approval desktop")],
   },
   {
+    id: "goal-push-notifications",
+    title: msg("Notify me when a goal needs my decision"),
+    to: "/settings/general",
+    searchTerms: [msg("push notification phone goal blocked decision question")],
+  },
+  {
     id: "in-app-notifications",
     title: msg("In-app notifications"),
     to: "/settings/general",

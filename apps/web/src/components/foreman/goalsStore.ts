@@ -404,6 +404,12 @@ export function refreshGoals(): Promise<void> {
   return pending;
 }
 
+/** The board as the server has it now, or null when it can't be read. */
+export async function readGoalsNow(): Promise<GoalBoard | null> {
+  await refreshGoals();
+  return state.error === null ? state.board : null;
+}
+
 function schedule() {
   window.clearTimeout(timer);
   if (listeners.size === 0) return;

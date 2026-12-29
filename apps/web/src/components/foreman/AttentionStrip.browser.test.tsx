@@ -45,7 +45,9 @@ vi.mock("./nodeGraphApi", async (original) => ({
   },
 }));
 
+import { wantCheck } from "./checkLink";
 import { refreshGoals } from "./goalsStore";
+import { requestJson } from "./nodeGraphApi";
 import { NodeGraphPage } from "./NodeGraphPage";
 
 const question = (id: string, taskId: string, text: string) => ({
@@ -234,4 +236,46 @@ it("centers a goal only when asked, and says when the device reading is old", as
   expect(shown(panel())).toBe(false);
   const dot = box(document.querySelector("[data-goal-dot='g2'], [data-goal-id='g2']")!);
   expect(Math.abs(dot.left + dot.width / 2 - 720)).toBeLessThan(60);
+});
+
+it("opens the card a notification points at", async () => {
+  await using _ = await open(390, 844);
+  wantCheck("i2");
+  await vi.waitFor(() => expect(shown(panel())).toBe(true));
+  await vi.waitFor(() => expect((document.activeElement as HTMLElement).dataset.check).toBe("i2"));
+  expect((document.activeElement as HTMLElement).innerText).toContain("Which song fits?");
+});
+
+it("says when that card is already settled", async () => {
+  await using _ = await open(390, 844);
+  wantCheck("i9");
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Already settled"));
+  expect(panel()).toBeNull();
+});
+
+it("answers a choice in fixed fields with what that button means", async () => {
+  const choice = {
+    ...question("i1", "t-g1", "Prices: 12 or 15?"),
+    parts: ["Price"],
+    holdScope: "task",
+    decision: {
+      ...{ question: "Sell it for 15 instead of 12?", recommend: "no", reason: "12 sells more" },
+      ...{ yesMeans: "The price becomes 15", noMeans: "The price stays 12" },
+    },
+  };
+  mocks.goals = [goal("g1", "Launch the shop", "a", [choice])];
+  await using _ = await open(390, 844);
+  strip()!.click();
+  await vi.waitFor(() => expect(panel()?.innerText).toContain("Sell it for 15 instead of 12?"));
+  expect(panel()!.innerText).toContain("The price becomes 15");
+  expect(panel()!.scrollWidth).toBeLessThanOrEqual(panel()!.clientWidth);
+  await page.screenshot({ path: "../../../.shots/decision.png" });
+  await userEvent.click(page.getByRole("button", { name: /^Yes/ }));
+  await vi.waitFor(() => {
+    const sent = vi.mocked(requestJson).mock.calls.flatMap(([, init]) => init?.body ?? []);
+    expect(sent.map((body) => JSON.parse(String(body)))).toContainEqual({
+      ...{ action: "answer", itemId: "i1", text: "Yes: The price becomes 15" },
+      ...{ allParts: true, shownParts: ["Price"] },
+    });
+  });
 });

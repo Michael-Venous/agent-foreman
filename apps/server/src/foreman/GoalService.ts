@@ -1684,7 +1684,9 @@ export function describeGoals(
               t.status === "done" && t.summary ? ` — ${cut(t.summary, full ? 600 : 160)}` : ""
             }`,
             ...(loans[t.id]
-              ? [`    Its ${loans[t.id]!.device} is lent to ${loans[t.id]!.borrower} until the owner answers`]
+              ? [
+                  `    Its ${loans[t.id]!.device} is lent to ${loans[t.id]!.borrower} until the owner answers`,
+                ]
               : []),
             ...(full && t.brief && !FINISHED.has(t.status)
               ? [`    Brief: ${t.brief.replaceAll("\n", "\n    ")}`]

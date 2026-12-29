@@ -1,6 +1,15 @@
-import { isResultWithChanges } from "./checkFormat";
+import {
+  blocks,
+  isResultWithChanges,
+  openNeeds,
+  OWNER_WAITS,
+  ownerNeeds,
+  type GoalNeed,
+} from "@t3tools/shared/goalNeeds";
 import { gpuName } from "./deviceNames";
-import type { Goal, GoalItem, GoalProof, GoalTask } from "./goalsStore";
+import type { Goal, GoalProof, GoalTask } from "./goalsStore";
+
+export { blocks, openNeeds, ownerNeeds };
 
 export type GoalTone =
   | "attention"
@@ -10,9 +19,6 @@ export type GoalTone =
   | "draft"
   | "done"
   | "problem";
-
-/** Set by the server when only the owner can move a session on. */
-const OWNER_WAITS = new Set(["Waiting for your answer in its chat", "Stopped in its chat"]);
 
 export const liveTasks = (goal: Goal) => goal.tasks.filter((t) => t.status !== "cancelled");
 const running = (task: GoalTask) => task.status === "working" || task.status === "preparing";
@@ -137,19 +143,7 @@ export const requirementLines = (
       .map((line, index) => (id !== null && index === 0 ? `${id}: ${line}` : line)),
   );
 
-export interface OwnerNeed {
-  readonly key: string;
-  readonly previews?: readonly GoalItem[];
-  readonly kind: "review" | "gate" | "question" | "session" | "look" | "result";
-  readonly goal: Goal;
-  readonly text: string;
-  readonly task: GoalTask | null;
-  readonly item: GoalItem | null;
-  readonly files: readonly string[];
-  readonly reference: string | null;
-  /** The version the claim is about, and where it is installed. */
-  readonly build: string | null;
-}
+export type OwnerNeed = GoalNeed<Goal>;
 
 export type CheckType = "ready" | "partial" | "blocked" | "decision" | "preview";
 
@@ -176,99 +170,6 @@ export function checkType({ kind, task, text, goal }: OwnerNeed): CheckType {
     ? "partial"
     : "ready";
 }
-
-/** Everything in a goal that waits for the owner's eyes or word. It drives the badge. */
-export function ownerNeeds(goal: Goal): readonly OwnerNeed[] {
-  if (goal.status === "draft") return [];
-  const needs: OwnerNeed[] = [];
-  const open = goal.status !== "done";
-  const passed = goal.status === "review" && !goal.accepted && !goal.managerReview;
-  const add = (kind: OwnerNeed["kind"], text: string, task: GoalTask | null, item?: GoalItem) =>
-    needs.push({
-      key: item?.id ?? task?.id ?? goal.id,
-      kind,
-      goal,
-      text,
-      task,
-      item: item ?? null,
-      files: (item ?? task)?.files ?? [],
-      reference: item?.reference ?? task?.judge?.reference ?? null,
-      build: (item ? item.build : task?.build) ?? null,
-    });
-  for (const item of goal.items) {
-    if (item.status !== "open" || item.forManager) continue;
-    // A question on a finished goal is about what is left after the owner's approval.
-    if (item.kind === "look" || item.kind === "question")
-      add(item.kind, item.text, goal.tasks.find((t) => t.id === item.taskId) ?? null, item);
-  }
-  if (open)
-    for (const task of goal.tasks) {
-      // Once the check has passed, the owner approves the goal as a whole.
-      if (task.status === "gate" && passed) continue;
-      if (task.status === "gate") add("gate", task.summary ?? `“${task.title}” is ready`, task);
-      else if (running(task) && task.wait && OWNER_WAITS.has(task.wait))
-        add("session", task.wait, task);
-    }
-  if (passed || (!open && goal.seen === false && !goal.managerReview)) {
-    const work = liveTasks(goal).filter((t) => t.kind === "work");
-    needs.push({
-      key: goal.id,
-      kind: passed ? "review" : "result",
-      goal,
-      text: goal.summary ?? "Finished and checked",
-      task: null,
-      item: null,
-      files: work.findLast((t) => t.files.length > 0)?.files ?? [],
-      reference: null,
-      build: work.findLast((t) => t.build)?.build ?? null,
-    });
-  }
-  // A final submission supersedes optional progress looks on the same task.
-  // Closed submissions still count so answering one never revives old previews.
-  // Never merge held looks, unrelated tasks or independent decisions.
-  if (!needs.some((need) => need.kind === "look")) return needs;
-  const latest = new Map<string, GoalItem>();
-  for (const item of goal.items) {
-    if (
-      item.kind !== "question" ||
-      item.forManager ||
-      !item.taskId ||
-      !isResultWithChanges(item.text)
-    )
-      continue;
-    const previous = latest.get(item.taskId);
-    if (!previous || previous.createdAt < item.createdAt) latest.set(item.taskId, item);
-  }
-  const previews = new Map<string, GoalItem[]>();
-  const cards = needs.filter((need) => {
-    if (need.kind !== "look" || !need.task || !need.item || need.item.holdUntil != null)
-      return true;
-    const result = latest.get(need.task.id);
-    let destination: string | undefined;
-    if (result && result.createdAt >= need.item.createdAt && result.status === "open")
-      destination = result.id;
-    else if (need.task.status === "gate") destination = passed ? goal.id : need.task.id;
-    else if (need.task.status === "done" && (passed || !open)) destination = goal.id;
-    else if (result && result.createdAt >= need.item.createdAt) return false;
-    if (!destination) return true;
-    const earlier = previews.get(destination) ?? [];
-    earlier.push(need.item);
-    previews.set(destination, earlier);
-    return false;
-  });
-  return cards.map((card) => {
-    const earlier = previews.get(card.key);
-    return earlier ? { ...card, previews: earlier } : card;
-  });
-}
-
-/** What the owner is asked now. A paused goal asks nothing until it goes on. */
-export const openNeeds = (goal: Goal): readonly OwnerNeed[] =>
-  goal.status === "paused" ? [] : ownerNeeds(goal);
-
-/** Work stands still until the owner answers. An early look or a finished result can wait. */
-export const blocks = (need: OwnerNeed) =>
-  need.kind === "look" ? !!need.item?.holdUntil : need.kind !== "result";
 
 /** The one list of what the owner has to check: active goals first (paused goals stay quiet), what holds up work first, then oldest first. */
 export function toCheck(goals: readonly Goal[]): readonly OwnerNeed[] {

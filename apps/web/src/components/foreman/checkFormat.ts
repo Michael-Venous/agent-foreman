@@ -1,3 +1,5 @@
+import { DEVIATION_PREFIX } from "@t3tools/shared/goalNeeds";
+
 export interface ParsedDeviationItem {
   readonly label: string | null;
   readonly detail: string;
@@ -8,9 +10,6 @@ export interface ParsedDeviationMessage {
   readonly items: readonly ParsedDeviationItem[];
   readonly footer: string | null;
 }
-
-const DEVIATION_PREFIX = /^Made differently from what you agreed:\s*/i;
-export const isResultWithChanges = (text: string) => DEVIATION_PREFIX.test(text.trim());
 
 const DEVIATION_FOOTER = /\s+(Is that what you want\?)\s*$/i;
 

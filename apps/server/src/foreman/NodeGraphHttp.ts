@@ -35,6 +35,7 @@ import {
 import { coverageOf } from "./GoalPlatforms.ts";
 import { latestProofs } from "./GoalProof.ts";
 import { goalRules } from "./GoalLive.ts";
+import { getPrimaryPush } from "./PushNotifications.ts";
 import * as HapiMigrationService from "./HapiMigrationService.ts";
 import {
   getNodeGraphStoreForStateDir,
@@ -174,7 +175,44 @@ const requireOwner = Effect.fn("foreman.goals.owner")(function* () {
     return yield* new BriefReadError({ message: "Owner access required." });
 });
 
+const runningPush = Effect.suspend(() => {
+  const push = getPrimaryPush();
+  return push
+    ? Effect.succeed(push)
+    : Effect.fail(new BriefReadError({ message: "Notifications are not available." }));
+});
+
+/** Notifications for the owner's own browsers, one at a time. */
+export const layerPushRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/api/foreman/push",
+    Effect.gen(function* () {
+      yield* requireOwner();
+      return jsonOk({ publicKey: (yield* runningPush).publicKey });
+    }).pipe(Effect.catch(handleError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/push",
+    Effect.gen(function* () {
+      yield* requireOwner();
+      const push = yield* runningPush;
+      const { action, endpoint, subscription } = yield* readJsonBody();
+      if (action === "subscribe")
+        return push.subscribe(subscription)
+          ? jsonOk({ on: true })
+          : jsonOk({ error: "This browser's notification service is not supported." }, 400);
+      if (typeof endpoint !== "string") return jsonOk({ error: "Expected a browser." }, 400);
+      if (action === "unsubscribe") push.unsubscribe(endpoint);
+      else if (action !== "status") return jsonOk({ error: "Unknown action." }, 400);
+      return jsonOk({ on: push.has(endpoint) });
+    }).pipe(Effect.catch(handleError)),
+  ),
+);
+
 export const layerT3NodeGraphRoutes = Layer.mergeAll(
+  layerPushRoutes,
   HttpRouter.add(
     "GET",
     "/api/foreman/goals",

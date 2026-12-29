@@ -189,6 +189,10 @@
       "import": "./src/terminalOutput.ts"
     },
     "./reservationDevices": "./src/reservationDevices.ts",
+    "./goalNeeds": {
+      "types": "./src/goalNeeds.ts",
+      "import": "./src/goalNeeds.ts"
+    },
     "./nodeFrames": {
       "types": "./src/nodeFrames.ts",
       "import": "./src/nodeFrames.ts"

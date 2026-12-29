@@ -84,7 +84,12 @@ function Card(props: {
     };
   }, []);
   return (
-    <li ref={ref} className="space-y-1">
+    <li
+      ref={ref}
+      data-check={props.need.key}
+      tabIndex={-1}
+      className="space-y-1 rounded-xl outline-none focus:ring-2 focus:ring-ring"
+    >
       <ul>
         <Check need={props.need} named />
       </ul>
@@ -141,6 +146,9 @@ export function AttentionStrip(props: {
   readonly readAt: number | null | undefined;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /** The card a notification points at, until it was scrolled to. */
+  readonly linked?: string | null;
+  readonly onLinkShown?: () => void;
   /** Whether the goal, or the closed folder it is in, has a place on the map. */
   readonly onMap: (goalId: string) => boolean;
   readonly onCenter: (goalId: string) => void;
@@ -171,6 +179,16 @@ export function AttentionStrip(props: {
   useEffect(() => {
     if (open) panel.current?.focus({ preventScroll: true });
   }, [open]);
+  const { linked, onLinkShown } = props;
+  useEffect(() => {
+    if (!open || !linked) return;
+    const card = [...(panel.current?.querySelectorAll<HTMLElement>("[data-check]") ?? [])].find(
+      (el) => el.dataset.check === linked,
+    );
+    card?.scrollIntoView({ block: "nearest" });
+    card?.focus({ preventScroll: true });
+    onLinkShown?.();
+  }, [open, linked, onLinkShown]);
   // The last card can hand back a reply while it goes, and then the list stays open for it.
   const handedBack = useRef(false);
   useEffect(() => {

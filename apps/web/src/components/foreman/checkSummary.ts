@@ -153,7 +153,13 @@ export function recommendedAnswer(need: OwnerNeed): Readonly<Record<string, unkn
   const about = all.filter((line) => /\brecommend/i.test(line));
   const yes = about.length === 1 ? YES_LEAD.exec(about[0]!) : null;
   if (!yes || DEPENDS.test(yes[1]!) || all.some((line) => KEEPS.test(line))) return null;
-  return { action: "answer", itemId: item.id, text: APPROVES_CHANGES, allParts: true, ...shownParts(item) };
+  return {
+    action: "answer",
+    itemId: item.id,
+    text: APPROVES_CHANGES,
+    allParts: true,
+    ...shownParts(item),
+  };
 }
 
 const ID = /\b[rtgi]-[a-f0-9]{4,}\b/gi;

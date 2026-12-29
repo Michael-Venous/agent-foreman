@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import type { GoalDevice } from "./GoalHardware.ts";
 import type { WordKind } from "./GoalWords.ts";
+import { PushStore } from "./PushStore.ts";
 
 /** draft: being planned. active: approved by the owner. review: checked and waiting for the owner. */
 export type GoalStatus = "draft" | "active" | "paused" | "review" | "done";
@@ -560,6 +561,7 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
 export class GoalStore {
   private readonly db: DatabaseSync;
   private readonly reads;
+  readonly push: PushStore;
 
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
@@ -573,6 +575,7 @@ export class GoalStore {
       throw error;
     }
     this.reads = this.db.createTagStore(16);
+    this.push = new PushStore(this.db);
   }
 
   private initialize(): void {
@@ -634,6 +637,7 @@ export class GoalStore {
       );
       CREATE TABLE IF NOT EXISTS goal_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    PushStore.create(this.db);
     this.addColumn("goals", "after_json", "TEXT NOT NULL DEFAULT '[]'");
     this.addColumn("goals", "place_json", "TEXT");
     this.addColumn("goal_items", "fix_id", "TEXT");

@@ -9,12 +9,14 @@ import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import { GoalsDrawer } from "../components/foreman/Goals";
+import { useCheckLinks } from "../components/foreman/checkLink";
 import { useNodesPopoutController } from "../components/foreman/nodesPopoutBridge";
 
 function ChatRouteLayout() {
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   useNodesPopoutController(shownTarget?.kind === "server" ? shownTarget.threadRef.threadId : null);
+  useCheckLinks();
   const onGraph = useLocation({ select: (location) => location.pathname === "/graph" });
   const onTasks = useLocation({ select: (location) => location.pathname === "/tasks" });
   return (

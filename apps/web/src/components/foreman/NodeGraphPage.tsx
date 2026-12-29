@@ -1,6 +1,7 @@
 import { AttentionStrip } from "./AttentionStrip";
+import { placeOfCheck, useWantedCheck, wantCheck } from "./checkLink";
 import { GoalsButton, TaskPause, useTaskLayout } from "./Goals";
-import { goalAction, pickGoal, useGraphFrames, useLiveGoals } from "./goalsStore";
+import { goalAction, pickGoal, readGoalsNow, useGraphFrames, useLiveGoals } from "./goalsStore";
 import { taskOfSession, unloadedSession } from "./goalStatus";
 import { shortWait } from "./checkSummary";
 import { SessionCardText } from "./SessionCardText";
@@ -986,6 +987,30 @@ export function NodeGraphPage() {
   useEffect(() => {
     if (goalPanelShown && window.innerWidth < 640) setAttentionOpen(false);
   }, [goalPanelShown]);
+  // A notification's card. The board on screen can be older than the notification, so read it first,
+  // and try again with the next one if that fails.
+  const wantedCheck = useWantedCheck();
+  const [linkedCheck, setLinkedCheck] = useState<string | null>(null);
+  const forgetLinkedCheck = useCallback(() => setLinkedCheck(null), []);
+  useEffect(() => {
+    if (!wantedCheck) return;
+    let gone = false;
+    void readGoalsNow().then((board) => {
+      if (gone || !board) return;
+      const place = placeOfCheck(board.goals, wantedCheck);
+      wantCheck(null);
+      if (new URLSearchParams(window.location.search).has("check"))
+        void navigate({ to: "/graph", search: {}, replace: true });
+      if ("card" in place) {
+        setLinkedCheck(place.card);
+        openAttention(true);
+      } else {
+        setStatusNotice(place.notice);
+        window.setTimeout(() => setStatusNotice(null), 6000);
+      }
+    });
+    return () => void (gone = true);
+  }, [wantedCheck, goalBoard, navigate, openAttention]);
   /** A goal's dot, or the closed folder it is in. */
   const goalPlace = useCallback(
     (goalId: string): GraphPoint | null => {
@@ -3504,7 +3529,10 @@ export function NodeGraphPage() {
               </div>
             ) : null}
             {statusNotice ? (
-              <div className="pointer-events-auto max-w-md shrink-0 rounded-xl border border-primary/35 bg-popover/95 px-3 py-1.5 text-xs text-primary shadow-lg backdrop-blur-md">
+              <div
+                role="status"
+                className="pointer-events-auto max-w-md shrink-0 rounded-xl border border-primary/35 bg-popover/95 px-3 py-1.5 text-xs text-primary shadow-lg backdrop-blur-md"
+              >
                 {statusNotice}
               </div>
             ) : null}
@@ -3514,6 +3542,8 @@ export function NodeGraphPage() {
               readAt={resources?.at}
               open={attentionOpen}
               onOpenChange={openAttention}
+              linked={linkedCheck}
+              onLinkShown={forgetLinkedCheck}
               onMap={goalOnMap}
               onCenter={centerGoal}
             />

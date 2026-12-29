@@ -45,6 +45,7 @@ import * as GoalService from "./foreman/GoalService.ts";
 import * as HapiMigrationService from "./foreman/HapiMigrationService.ts";
 import * as NodeGraphOversightReactor from "./foreman/NodeGraphOversightReactor.ts";
 import { layerT3NodeGraphRoutes } from "./foreman/NodeGraphHttp.ts";
+import * as PushNotifications from "./foreman/PushNotifications.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
@@ -813,6 +814,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(Layer.provide(NodeGraphOversightReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   GoalService.layer,
+  PushNotifications.layer.pipe(Layer.provide(ServerSecretStore.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
