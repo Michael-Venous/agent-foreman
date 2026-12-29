@@ -341,6 +341,47 @@ export const openHolds = (store: GoalStore, goalId: string, taskId?: string) =>
         i.parts !== null && i.status === "open" && (taskId === undefined || i.taskId === taskId),
     );
 
+/** What kind of difference a session said its question is about. */
+export const changeKey = (itemId: string) => `change:${itemId}`;
+
+/** The open holds that keep this task back: goal-wide ones, its own, and those of work it builds on. */
+export function holdsOn(store: GoalStore, task: GoalTask): readonly GoalItem[] {
+  const holds = openHolds(store, task.goalId);
+  if (holds.every((i) => i.holdScope === "goal")) return holds;
+  const upstream = new Set<string>([task.id]);
+  const visit = (id: string) => {
+    for (const ref of store.getTask(id)?.after ?? [])
+      if (!upstream.has(ref)) {
+        upstream.add(ref);
+        visit(ref);
+      }
+  };
+  visit(task.id);
+  return holds.filter((i) => i.holdScope === "goal" || !i.taskId || upstream.has(i.taskId));
+}
+
+/** Lets other tasks go on while the owner decides on one. Nothing shared by the goal can be narrowed. */
+export function scopeHold(store: GoalStore, item: GoalItem, scope: GoalItem["holdScope"]): void {
+  if (item.parts === null || item.status !== "open")
+    throw new Error("Only an open question about agreed parts has a hold to narrow.");
+  if (scope === "task") {
+    if (!item.taskId) throw new Error("This hold belongs to no task, so it keeps the whole goal.");
+    if (store.getMeta(changeKey(item.id)) === "outcome")
+      throw new Error("This would change what the owner gets, so it keeps the whole goal back.");
+    if (item.parts.length === 0)
+      throw new Error("This hold names no part, so it keeps the whole goal back.");
+    const lines = store.getGoal(item.goalId)?.doneWhen ?? [];
+    const shared = item.parts.find(
+      (part) =>
+        requirementIds(part).length > 0 ||
+        lines.some((c) => c.id === part.trim() || samePart(part, c.text)),
+    );
+    if (shared)
+      throw new Error(`${shared} is a requirement of the whole goal, so its hold stays goal-wide.`);
+  }
+  store.setHoldScope(item.id, scope);
+}
+
 /** What the owner decided after approving the goal. */
 function decisionsSince(store: GoalStore, goalId: string) {
   const versions = store.listAgreed(goalId);
@@ -455,7 +496,7 @@ export function agreedText(store: GoalStore, goalId: string): readonly string[] 
   );
   return [
     [
-      `The agreed result is version ${now.version}. If a part can't or shouldn't be made as agreed, ask first with goal_report "question" and \`parts\`; "done" takes the version and \`deviations\`.`,
+      `The agreed result is version ${now.version}. If a part can't or shouldn't be made as agreed, ask first with goal_report "question", \`parts\` and \`change\`; "done" takes the version and \`deviations\`.`,
       ...(decided.length > 0
         ? [`The owner decided since the approval:\n${decided.join("\n")}`]
         : []),

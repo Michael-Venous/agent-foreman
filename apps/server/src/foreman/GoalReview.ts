@@ -89,12 +89,39 @@ const PUBLISHES = [
 /** A title that starts a render or bake, not one that names the render PC or its settings. */
 const RENDERS = /(^|\band |, )(re-?)?(render|bake)\b/i;
 const LONG_HOURS = 2;
+/** A kept file, or a part of one, that says what a film tells. */
+const STORY =
+  /(?:^|[\s_.#-])(?:story(?:board)?|script|screenplay|treatment|plot|shot[ _-]?list)s?(?=$|[\s_.#-])/i;
+const PROSE = /\.(?:md|txt|fountain|rst|html?|pdf|docx)(?:#|$)/i;
+export const isStory = ({ path }: { readonly path: string }) =>
+  PROSE.test(path) && STORY.test(path.slice(path.replace(/#.*$/, "").lastIndexOf("/") + 1));
+/** Work that turns the story into pictures, not the writing of it. */
+const PRODUCES =
+  /\b(?:(?:re-?)?(?:render|bake)|animat\w*|film|shoot|produc(?:e|tion)|scenes?|shots?|sequences?|composit\w*|final (?:cut|edit))\b/i;
+const WRITES = /^\W*(?:re-?)?(?:write|draft|outline|plan|review|research|storyboard)\b/i;
+const produces = (title: string) => PRODUCES.test(title) && !WRITES.test(title);
+const FILM = /\b(?:films?|movies?|cinematic|episodes?|short (?:film|animation)|animated short)\b/i;
+/** A film that is about to be made while the board keeps no story to compare it with. */
+export const lacksStory = (
+  goal: { readonly title: string; readonly result: string },
+  task: Pick<GoalTask, "kind" | "title">,
+  agreed: ReadonlyArray<{ readonly path: string }>,
+) =>
+  task.kind === "work" &&
+  produces(task.title) &&
+  FILM.test(`${goal.title} ${goal.result}`) &&
+  !agreed.some(isStory);
 
-export type Reason = "publishes" | "renders" | "long" | "unknown";
+export type Reason = "publishes" | "story" | "renders" | "long" | "unknown";
 /** Why a task is reviewed before it starts, or null for ordinary work. */
-export function needsReview(task: Pick<GoalTask, "kind" | "title" | "judge">): Reason | null {
+export function needsReview(
+  task: Pick<GoalTask, "kind" | "title" | "judge">,
+  /** The files kept of what the owner agreed. */
+  agreed: ReadonlyArray<{ readonly path: string }> = [],
+): Reason | null {
   if (task.kind === "check") return null;
   if (PUBLISHES.some((words) => words.test(task.title))) return "publishes";
+  if (produces(task.title) && agreed.some(isStory)) return "story";
   if (RENDERS.test(task.title)) return "renders";
   const hours = task.judge?.hours;
   if (hours === undefined) return "unknown";
@@ -103,6 +130,7 @@ export function needsReview(task: Pick<GoalTask, "kind" | "title" | "judge">): R
 
 const WHY: Record<Reason, string> = {
   publishes: `It hasn't started, and it publishes something. Also check the exact build, version and files it would put out against the owner's latest decision. "Go" needs both to match.`,
+  story: `It hasn't started, and it makes part of a film whose story the owner agreed. Open the agreed story files named below and compare them with what the session will be told: the story, the characters, the ending and the visual direction. If any of those would change, or a refusal or policy limit was worked around with something else, answer "ask owner" and name what would change.`,
   renders: "It hasn't started, and it holds a long render or bake.",
   long: "It hasn't started, and it is planned to take hours.",
   unknown: `It hasn't started, and nobody said how long it takes. If it is clearly under ${LONG_HOURS} hours of work, answer "go" at once without looking further.`,

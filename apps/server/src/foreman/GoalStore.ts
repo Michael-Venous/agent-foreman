@@ -268,6 +268,15 @@ export interface GoalTask {
   readonly updatedAt: number;
 }
 
+/** A choice for the owner in parts, so that a card needn't read them out of its text. */
+export interface GoalDecision {
+  readonly question: string;
+  readonly recommend: "yes" | "no";
+  readonly yesMeans: string;
+  readonly noMeans: string;
+  readonly reason: string;
+}
+
 export interface GoalItem {
   readonly id: string;
   readonly goalId: string;
@@ -293,6 +302,9 @@ export interface GoalItem {
    * name. Only the owner settles it, part by part.
    */
   readonly parts: readonly string[] | null;
+  /** What an open hold on agreed parts keeps back: the whole goal, or its own task and what follows it. */
+  readonly holdScope: "goal" | "task";
+  readonly decision: GoalDecision | null;
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;
@@ -452,6 +464,8 @@ const toItem = (r: Row): GoalItem => ({
   build: nullable(r.build),
   holdUntil: r.hold_until === null ? null : Number(r.hold_until),
   parts: parse<string[] | null>(r.parts_json, null),
+  holdScope: r.hold_scope === "task" ? "task" : "goal",
+  decision: parse<GoalDecision | null>(r.decision_json, null),
   status: r.status as GoalItem["status"],
   answer: nullable(r.answer),
   createdAt: Number(r.created_at),
@@ -646,6 +660,8 @@ export class GoalStore {
     this.addColumn("goal_items", "parts_json", "TEXT");
     this.addColumn("goal_items", "caption", "TEXT");
     this.addColumn("goal_items", "closed_at", "INTEGER");
+    this.addColumn("goal_items", "hold_scope", "TEXT NOT NULL DEFAULT 'goal'");
+    this.addColumn("goal_items", "decision_json", "TEXT");
     this.addColumn("goal_proofs", "platform", "TEXT");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
@@ -1005,14 +1021,15 @@ export class GoalStore {
     readonly build?: string | null;
     readonly holdUntil?: number | null;
     readonly parts?: readonly string[] | null;
+    readonly decision?: GoalDecision | null | undefined;
     readonly createdAt?: number;
   }): GoalItem {
     const itemId = id("i-");
     this.db
       .prepare(
         `INSERT INTO goal_items (id, goal_id, task_id, kind, text, files_json, for_manager, status, created_at,
-           about, reference, build, hold_until, parts_json, caption)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           about, reference, build, hold_until, parts_json, caption, decision_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         itemId,
@@ -1030,6 +1047,7 @@ export class GoalStore {
         input.holdUntil ?? null,
         input.parts ? JSON.stringify(input.parts) : null,
         input.caption?.trim() || null,
+        input.decision ? JSON.stringify(input.decision) : null,
       );
     return this.getItem(itemId)!;
   }
@@ -1117,6 +1135,17 @@ export class GoalStore {
     this.db
       .prepare("UPDATE goal_items SET parts_json = ? WHERE id = ?")
       .run(JSON.stringify(parts), itemId);
+  }
+
+  setHoldScope(itemId: string, scope: GoalItem["holdScope"]): void {
+    this.db.prepare("UPDATE goal_items SET hold_scope = ? WHERE id = ?").run(scope, itemId);
+  }
+
+  /** The manager can't answer it any more, so it is the owner's. Agreed parts make it a hold. */
+  giveToOwner(itemId: string, parts: readonly string[] | null): void {
+    this.db
+      .prepare("UPDATE goal_items SET for_manager = 0, parts_json = ? WHERE id = ?")
+      .run(parts ? JSON.stringify(parts) : null, itemId);
   }
 
   /** Adds a version with the goal as it reads now. Files not named stay as they were kept. */

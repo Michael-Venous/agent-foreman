@@ -165,6 +165,8 @@ const goal = (title = "Launch", check = false): Goal => {
     check,
     doneWhen: [criterion("tests pass")],
   });
+  // Some goals here are films in name only, so the manager needn't hear that they have no story.
+  store.setMeta(`story-missing:${made.id}`, "told");
   approveGoal(store, made, "go", "manager");
   return store.getGoal(made.id)!;
 };
@@ -400,7 +402,7 @@ describe("goal engine", () => {
     await tick();
     expect(store.getTask(t.id)!.wait).toBe("Usage limit");
 
-    applyReport(store, "a", { state: "question", text: "A or B?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "A or B?" }, now);
     end("a");
     now += 30 * MINUTE;
     await tick();
@@ -509,7 +511,12 @@ describe("goal engine", () => {
     const g = goal();
     task(g, "test", { threadId: "a" });
     await tick();
-    const q = { state: "question" as const, text: "Which picture?", files: ["one.png"] };
+    const q = {
+      state: "question" as const,
+      ask: "owner" as "owner" | "manager",
+      text: "Which picture?",
+      files: ["one.png"],
+    };
     for (const report of [q, q, { ...q, files: ["two.png"] }, { ...q, ask: "manager" as const }])
       applyReport(store, "a", report, now);
     expect(store.listItems(g.id).filter((i) => i.kind === "question")).toHaveLength(3);
@@ -519,7 +526,12 @@ describe("goal engine", () => {
     const g = goal();
     const blocked = task(g, "Final build", { threadId: "a" });
     await tick();
-    applyReport(store, "a", { state: "question", text: "Trails crash", ask: "manager" }, now);
+    applyReport(
+      store,
+      "a",
+      { state: "question", text: "Trails crash", ask: "manager" },
+      now,
+    );
     end("a");
     const question = store.listItems(g.id).find((i) => i.kind === "question")!;
     const fix = task(g, "Fix trails", { threadId: "b" });
@@ -549,7 +561,12 @@ describe("goal engine", () => {
     const g = goal();
     task(g, "Final build", { threadId: "a" });
     await tick();
-    applyReport(store, "a", { state: "question", text: "Trails crash", ask: "manager" }, now);
+    applyReport(
+      store,
+      "a",
+      { state: "question", text: "Trails crash", ask: "manager" },
+      now,
+    );
     end("a");
     const question = store.listItems(g.id).find((i) => i.kind === "question")!;
     store.setFix(question.id, "t-gone");
@@ -616,7 +633,7 @@ describe("a paused goal", () => {
     const g = goal("Cars");
     const film = task(g, "ten videos", { threadId: "a", brief: "make ten videos" });
     await tick();
-    applyReport(store, "a", { state: "question", text: "May I rent the box?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "May I rent the box?" }, now);
     await act({ action: "pause", goalId: g.id }, "manager");
     expect(stopped).toEqual([["a", "“Cars” was paused"]]);
     chat("a");
@@ -752,7 +769,7 @@ describe("a paused goal, found in review", () => {
     const g = goal();
     const film = task(g, "film", { threadId: "a" });
     await tick();
-    applyReport(store, "a", { state: "question", text: "Which card?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "Which card?" }, now);
     store.updateTask(film.id, { status: "stuck", wait: "It ended" });
     await act({ action: "pause", goalId: g.id });
     expect(stopped).toHaveLength(1);
@@ -791,7 +808,7 @@ describe("a paused goal, found in review", () => {
     const g = goal();
     const film = task(g, "film", { threadId: "a", brief: "old plan" });
     await tick();
-    applyReport(store, "a", { state: "question", text: "Which card?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "Which card?" }, now);
     await act({ action: "pause", goalId: g.id });
     await act({ action: "resume", goalId: g.id });
     const [question] = store.listItems(g.id);
@@ -858,7 +875,12 @@ describe("a question and the session's own chat", () => {
     const g = goal();
     task(g, "film", { threadId: "a" });
     await tick();
-    const said = applyReport(store, "a", { state: "question", text: "May I rent it?" }, now);
+    const said = applyReport(
+      store,
+      "a",
+      { state: "question", ask: "owner", text: "May I rent it?" },
+      now,
+    );
     const { id } = store.listItems(g.id)[0]!;
     expect(said).toContain(id);
     end("a");
@@ -880,7 +902,7 @@ describe("a question and the session's own chat", () => {
     chat("a");
     await minutes(11);
     expect(told("a")).toHaveLength(3);
-    applyReport(store, "a", { state: "question", text: "Which song?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "Which song?" }, now);
     says("Yes, up to $5");
     says("The slow one");
     const answered = { state: "answered", text: "Yes, up to $5" } as const;
@@ -965,7 +987,7 @@ describe("the owner's approval", () => {
     const film = task(g, "film", { threadId: "a" });
     const next = task(g, "next", { threadId: "b", after: [film.id] });
     await tick();
-    applyReport(store, "a", { state: "question", text: "Which card?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "Which card?" }, now);
     await act({ action: "finish", goalId: g.id });
     await minutes(3);
     expect([status(film.id), status(next.id)]).toEqual(["done", "cancelled"]);
@@ -2066,7 +2088,7 @@ describe("hardware", () => {
     // Sixty minutes in a turn without a job, then its question to the owner is open.
     await minutes(60);
     expect(wakes()).toEqual([]);
-    applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "Which?" }, now);
     end("a");
     await minutes(4);
     expect(wakes()).toEqual([]);
@@ -2098,7 +2120,7 @@ describe("hardware", () => {
     task(goal("Next"), "release", { threadId: "c", ...all });
     await tick();
     for (const id of ["a", "b"]) {
-      applyReport(store, id, { state: "question", text: "Which?" }, now);
+      applyReport(store, id, { state: "question", ask: "owner", text: "Which?" }, now);
       end(id);
     }
     devices.get("mac")!.held = true;
@@ -2115,11 +2137,16 @@ describe("hardware", () => {
     task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
     task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
     await tick();
-    applyReport(store, "a", { state: "question", text: "More time?", ask: "manager" }, now);
+    applyReport(
+      store,
+      "a",
+      { state: "question", text: "More time?", ask: "manager" },
+      now,
+    );
     end("a");
     await minutes(20);
     expect(wakes().filter((w) => w.includes("3090"))).toEqual([]);
-    applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "Which?" }, now);
     devices.get("3090")!.queue = ["a"];
     await minutes(20);
     expect(wakes().filter((w) => w.includes("3090"))).toEqual([]);
@@ -2131,7 +2158,7 @@ describe("hardware", () => {
     task(goal("Next"), "render", { threadId: "b", devices: ["colab"] });
     await tick();
     devices.set("colab", { ...devices.get("colab")!, notebook: "active" });
-    const reply = applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    const reply = applyReport(store, "a", { state: "question", ask: "owner", text: "Which?" }, now);
     expect(reply).toMatch(/still have the Colab.*gpu notebook closed.*gpu drop colab/);
     // An announced wait doesn't hide it, because only the owner can end the pause.
     applyReport(store, "a", { state: "waiting", text: "the owner", minutes: 600 }, now);
@@ -2326,7 +2353,7 @@ describe("measured rounds", () => {
     await begin({ judge: { ...judge, hours: 2 }, devices: ["3090"] });
     // Neither an idle session nor one queueing for a device works.
     const working = sessions.get("a")!;
-    applyReport(store, "a", { state: "question", text: "Which?" }, now);
+    applyReport(store, "a", { state: "question", ask: "owner", text: "Which?" }, now);
     end("a");
     for (let i = 0; i < 180; i++) {
       now += MINUTE;
@@ -3680,7 +3707,12 @@ describe("approved follow-up batches", () => {
     const other = task(goal("Other"), "film", { threadId: "b", devices: [] });
     await tick();
     report(store, "b", { state: "question", text: "Day or night?", parts: ["Film"] }, now);
-    report(store, "b", { state: "question", text: "Which cut?", ask: "manager" }, now);
+    report(
+      store,
+      "b",
+      { state: "question", text: "Which cut?", ask: "manager" },
+      now,
+    );
     expect(store.listItems(other.goalId).filter((i) => i.status === "open")).toHaveLength(2);
     expect(ready()).toContain("Queued");
     await tick();
@@ -4003,7 +4035,12 @@ describe("work that nothing will move", () => {
     task(other, "busy", { threadId: "c" });
     const run = task(g, "run", { threadId: "b" });
     await tick();
-    report(store, "b", { state: "question", text: "Which cut?", ask: "manager" }, now);
+    report(
+      store,
+      "b",
+      { state: "question", text: "Which cut?", ask: "manager" },
+      now,
+    );
     const [question] = store.listItems(g.id);
     const job = "0123456789abcdef";
     liveJobs.add(job);
@@ -4024,7 +4061,7 @@ describe("work that nothing will move", () => {
     await tick();
     expect(ended()).toBe(3);
     now += MINUTE;
-    report(store, "b", { state: "question", text: "Day or night?" }, now);
+    report(store, "b", { state: "question", ask: "owner", text: "Day or night?" }, now);
     const asked = store.listItems(g.id).find((i) => i.text === "Day or night?")!;
     await act({ action: "answer", itemId: asked.id, text: "Night" });
     await tick();

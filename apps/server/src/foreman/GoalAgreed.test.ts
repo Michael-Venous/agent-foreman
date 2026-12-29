@@ -426,7 +426,7 @@ describe("found by the reviewer", () => {
   });
 
   it("a plain question about a film doesn't let it differ", () => {
-    report({ state: "question", text: "Film 18: is a tree crash okay?" });
+    report({ state: "question", ask: "owner", text: "Film 18: is a tree crash okay?" });
     says("yes, ok?");
     report({ state: "answered", text: `"yes, ok?"` });
     expect(open()).toEqual([]);
@@ -480,7 +480,7 @@ describe("found by the reviewer", () => {
       "can you use the blue one",
       "option 2",
     ]) {
-      report({ state: "question", text: "Which one?" });
+      report({ state: "question", ask: "owner", text: "Which one?" });
       says(words);
       expect(report({ state: "answered", text: `The owner: "${words}"` })).toContain("Recorded");
     }

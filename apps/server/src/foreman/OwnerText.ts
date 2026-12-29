@@ -6,6 +6,19 @@ export const OWNER_TEXT =
 export const YES_ALLOWS =
   "Ask it so that yes allows the change and no keeps the original plan, because the card's buttons say that.";
 
+/** The same choice as text, for cards and messages that show only that. */
+export const decisionText = (d: {
+  readonly question: string;
+  readonly recommend: "yes" | "no";
+  readonly yesMeans: string;
+  readonly noMeans: string;
+  readonly reason: string;
+}) => {
+  const end = (line: string) => line.trim().replace(/[.\s]*$/, ".");
+  const question = d.question.trim();
+  return `${question}${question.includes("?") ? "" : "?"} Yes: ${end(d.yesMeans)} No: ${end(d.noMeans)} I recommend ${d.recommend}: ${end(d.reason)}`;
+};
+
 export const CAPTION_TEXT =
   "One plain sentence for the owner on what the first picture or clip in files shows and what to look at, such as which side is new. Without it, a question's picture stays in the details.";
 

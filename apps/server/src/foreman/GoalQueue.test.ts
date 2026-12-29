@@ -307,7 +307,7 @@ live(
   "takes hardware back once the task is done, and leaves answers alone",
   Effect.gen(function* () {
     const { store, engine, goal, task, plan, board } = yield* setup();
-    applyReport(store, "session", { state: "question", text: "Red or blue?" }, Date.now());
+    applyReport(store, "session", { state: "question", ask: "owner", text: "Red or blue?" }, Date.now());
     yield* engine.answer(store.listItems(goal.id)[0]!.id, "Blue");
     yield* plan(["3090"]);
     assert.lengthOf(yield* board, 2);

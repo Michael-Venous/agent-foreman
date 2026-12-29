@@ -339,7 +339,7 @@ export const makeRuntime = Effect.gen(function* () {
         { discard: true },
       ),
     hardware: () => Effect.promise(() => hardwareState().catch(() => unknownHardware)),
-    needsReview: (task) => goalRules.needsReview(task),
+    needsReview: (task) => goalRules.needsReview(task, store.listAgreed(task.goalId).at(-1)?.files),
     review: async ({ sheet, threadId, manager }) => {
       const folder = goalRules.folderFor(config.stateDir, threadId, sheet);
       const chats = [...new Set([threadId, manager].filter((id) => id !== null))];
@@ -531,7 +531,30 @@ export const goalActionFields = {
       "On hold, required: what ends it. A task, goal or item id, job:<id> of a gpu submit job, or owner for their next word on this goal. You are woken once when it happens; the hold stays until release.",
   }),
   askOwner: Schema.optional(Schema.Boolean).annotate({
-    description: `On answer to a session's work that isn't as agreed: put it to the owner in text, in your own words instead of the session's. ${OWNER_TEXT} ${YES_ALLOWS} Only their words can allow it.`,
+    description: `On answer to a session's open question to you: put it to the owner in text, in your own words instead of the session's. ${OWNER_TEXT} About agreed parts: ${YES_ALLOWS} Only their words can allow it.`,
+  }),
+  decision: Schema.optional(
+    Schema.Struct({
+      question: Schema.String,
+      recommend: Schema.Literals(["yes", "no"]),
+      yesMeans: Schema.String,
+      noMeans: Schema.String,
+      reason: Schema.String,
+    }),
+  ).annotate({
+    description:
+      "With askOwner, for a yes or no: the same choice in parts, which the card shows. One short plain sentence each: the question, what yes and no lead to, and why you recommend it. Can replace text.",
+  }),
+  covers: texts.annotate({
+    description:
+      "With askOwner: ids of the same task's other open questions that this one card settles too.",
+  }),
+  holdScope: Schema.optional(Schema.Literals(["task", "goal"])).annotate({
+    description:
+      "On hold with itemId, a question the owner still decides: task keeps back only its task and what follows it, so other tasks can go on; goal undoes that. Not for a changed outcome or a requirement of the goal.",
+  }),
+  shownParts: texts.annotate({
+    description: "From the board UI: the parts the card showed, so a changed card isn't answered.",
   }),
   picture: text.annotate({
     description:
@@ -1240,6 +1263,18 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
     }
     case "hold":
     case "release": {
+      if (input.action === "hold" && input.itemId) {
+        const item = store.getItem(input.itemId);
+        if (!item || (target && item.goalId !== target.id)) return yield* refuse("No such item.");
+        if (!input.holdScope) return yield* refuse("Say holdScope: task or goal.");
+        yield* attempt(() => goalRules.scopeHold(store, item, input.holdScope!));
+        touched = store.getGoal(item.goalId);
+        note =
+          input.holdScope === "task"
+            ? `${item.id} keeps back only its task and what follows it. Publishing, acceptance and finishing still wait for the owner.`
+            : `${item.id} keeps the whole goal back again.`;
+        break;
+      }
       if (!task) return yield* refuse("Choose a task. To stop a whole goal, pause it.");
       if (task.status !== "waiting") return yield* refuse("It already started.");
       const reason = input.text?.trim();
@@ -1355,6 +1390,14 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         break;
       }
       const reply = input.text?.trim() ?? "";
+      if (
+        input.shownParts &&
+        item.status === "open" &&
+        JSON.stringify(input.shownParts) !== JSON.stringify(item.parts ?? [])
+      )
+        return yield* refuse(
+          "This question changed since you opened it, so nothing was saved. Look at it again.",
+        );
       if (input.askOwner) {
         note = yield* attempt(() => askOwner(store, item, reply, input));
         break;

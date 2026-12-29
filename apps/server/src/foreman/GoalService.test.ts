@@ -656,7 +656,7 @@ describe("goal actions", () => {
     store.updateTask(taskId, { status: "working", startedAt: 1 });
     applyReport(store, "worker", { state: "look", text: "Old still", about: "still", hold: true });
     const lookItem = only().items.findLast((i) => i.kind === "look" && i.status === "open")!;
-    applyReport(store, "worker", { state: "question", text: "Any color preference?" });
+    applyReport(store, "worker", { state: "question", ask: "owner", text: "Any color preference?" });
     const plainQuestion = only().items.findLast(
       (i) => i.kind === "question" && i.status === "open",
     )!;
@@ -695,7 +695,7 @@ describe("goal actions", () => {
     await act({ action: "save_task", goalId: only().id, title: "one", sessionId: "worker" });
     const taskId = only().tasks[0]!.id;
     store.updateTask(taskId, { status: "working", startedAt: 1 });
-    applyReport(store, "worker", { state: "question", text: "Which paint finish?" });
+    applyReport(store, "worker", { state: "question", ask: "owner", text: "Which paint finish?" });
     const item = only().items.findLast((i) => i.kind === "question" && i.status === "open")!;
     sent = [];
     sentAttachments = [];

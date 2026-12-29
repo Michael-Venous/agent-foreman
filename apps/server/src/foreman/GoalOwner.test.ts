@@ -79,7 +79,13 @@ const task = (g: Goal, title: string, more: GoalTaskPatch = {}) =>
   store.createTask(g.id, { title, brief: title, ...more });
 const ask = (threadId: string, text: string, about?: string) => {
   now += MINUTE;
-  applyReport(store, threadId, { state: "question", text, ...(about ? { about } : {}) }, now, said);
+  applyReport(
+    store,
+    threadId,
+    { state: "question", ask: "owner", text, ...(about ? { about } : {}) },
+    now,
+    said,
+  );
   end(threadId);
   return store.questionsOfThread(threadId).at(-1)!.id;
 };

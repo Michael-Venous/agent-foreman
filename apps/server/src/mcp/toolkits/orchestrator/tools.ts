@@ -608,7 +608,7 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "With a manager batch grant, use ready after preparation with minutes and eligible devices to queue one approved phase. Report unavailable only after confirming Colab is closed and releasing its lock. Use diagnostic:true for rejected or incomparable measurements. Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `withdraw`: retire your superseded proposal by its id in about and explain what replaces it in text. This grants no exception. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences. This counts most for `look`, `question`, `idea` and `done`, which the owner sees. " +
+    "With a manager batch grant, use ready after preparation with minutes and eligible devices to queue one approved phase. Report unavailable only after confirming Colab is closed and releasing its lock. Use diagnostic:true for rejected or incomparable measurements. Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts` and `change`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. A model refusal or policy limit on agreed content is a `question` with change outcome; stop there and never replace the content yourself. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `withdraw`: retire your superseded proposal by its id in about and explain what replaces it in text. This grants no exception. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences. This counts most for `look`, `question`, `idea` and `done`, which the owner sees. " +
     OWNER_TEXT +
     " A `look` or `done` without a choice needs only what happened and what it means.",
   parameters: Schema.Struct({
@@ -713,7 +713,11 @@ const GoalReportTool = Tool.make("goal_report", {
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])).annotate({
       description:
-        "Choose manager without parts for scheduling, devices and extra time on unchanged work. Use owner for owner decisions, including explicit deadlines, spending, publishing and changes to agreed results.",
+        "Questions go to the manager unless you say owner. Use owner for what only they can decide, including explicit deadlines, spending, publishing, prices, contacting people and changes to agreed results.",
+    }),
+    change: Schema.optional(Schema.Literals(["unmet", "method", "outcome"])).annotate({
+      description:
+        "On `question` about agreed `parts`. unmet: not met yet; fix it first, the manager hears it when the same part fails again. method: another way to the same agreed result, for the manager, who can't waive it. outcome: the result itself would change, such as the story, characters, ending, look, features or quality; only the owner decides, and the part stops until then. Left out counts as outcome.",
     }),
     minutes: Schema.optional(Schema.Finite),
   }),

@@ -10,7 +10,8 @@ export const NEEDS_MORE =
 /** A worker may label its own time estimate as a deliverable. Routing only asks
  * the manager; it does not extend the estimate or authorize an exception. */
 export function isTaskTimer(task: GoalTask, report: GoalReport): boolean {
-  if (!task.judge?.hours || report.ask === "owner" || report.parts?.length !== 1) return false;
+  if (report.change || !task.judge?.hours || report.ask === "owner" || report.parts?.length !== 1)
+    return false;
   const part = report.parts[0]!.trim();
   if (!part.startsWith(task.id + " ")) return false;
   const label = part.slice(task.id.length).trim();
@@ -24,6 +25,41 @@ export function isTaskTimer(task: GoalTask, report: GoalReport): boolean {
       question,
     )
   );
+}
+
+/** Everyday words of the work itself that only look like publishing or spending. */
+const HARMLESS =
+  /\b(?:contact[ -](?:sheets?|points?|forces?|shadows?|pairs?|patch(?:es)?|areas?|solver)|release[ -](?:builds?|candidates?|branch(?:es)?|mode|notes?)|post[ -]?process\w*|pay(?:s|ing)? attention|launch(?:es|ed|ing)? (?:the |a )?(?:apps?|blender|browser|window|process|script|tests?))\b/gi;
+const outward = (text: string) => {
+  const rest = text.replace(HARMLESS, " ");
+  return PUBLISHES.test(rest) || NEEDS_MORE.test(rest);
+};
+
+/** It keeps failing, so another try on its own won't settle it. */
+const STALLED =
+  /\b(?:stall(?:s|ed)?|stuck|out of ideas|no (?:further |more )?(?:progress|gain)|gave up)\b/i;
+export const isStalled = (text: string) => STALLED.test(text);
+
+/**
+ * Who a session's question goes to. `fix` is nobody: what was agreed stands, and the session goes on.
+ * The manager settles methods and never what was agreed. What the owner gets in the end, and
+ * anything about agreed parts that doesn't say what it changes, is the owner's.
+ */
+export function routeQuestion(
+  report: Pick<GoalReport, "text" | "ask" | "parts" | "change">,
+  { managed, again }: { readonly managed: boolean; readonly again: boolean },
+): "fix" | "manager" | "owner" {
+  const manager = managed ? "manager" : "owner";
+  switch (report.change) {
+    case "outcome":
+      return "owner";
+    case "unmet":
+      return again || isStalled(report.text) ? manager : "fix";
+    case "method":
+      return outward(report.text) ? "owner" : manager;
+  }
+  if (report.parts || report.ask === "owner") return "owner";
+  return report.ask === "manager" || !outward(report.text) ? manager : "owner";
 }
 
 const UNMET =
