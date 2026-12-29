@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   shells: [] as ReadonlyArray<never>,
   listeners: new Set<() => void>(),
   readGraph: vi.fn(),
+  goals: [] as ReadonlyArray<unknown>,
 }));
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
@@ -36,7 +37,7 @@ vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("./nodeGraphApi", async (original) => ({
   ...(await original<typeof import("./nodeGraphApi")>()),
   nodeGraphApi: { get: mocks.readGraph },
-  requestJson: vi.fn(async () => ({ goals: [] })),
+  requestJson: vi.fn(async () => ({ goals: mocks.goals })),
 }));
 
 import { NodeGraphPage } from "./NodeGraphPage";
@@ -79,6 +80,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  mocks.goals = [];
   localStorage.removeItem(viewKey());
   frames = [];
 });
@@ -170,4 +172,37 @@ it("keeps every wheel step when session updates arrive between them", async () =
   // The zoom commits once the wheel rests.
   await vi.waitFor(() => expect(document.body.textContent).toContain("157%"));
   expect(view()).toEqual(zoomed);
+});
+
+it("names a goal's session by its task and goal while its live record is missing", async () => {
+  const id = "goal-session:goal:t-1:0:spawn:0";
+  const session = { temporary: true, after: [], ownerGate: false, wait: null, summary: null };
+  mocks.goals = [
+    {
+      ...{ id: "g", title: "Launch the shop", result: "Live", doneWhen: [], boundaries: "" },
+      ...{ approach: "", check: true, after: [], place: null, managerId: null, rank: 1 },
+      ...{ status: "active", summary: null, finishedAt: null, items: [], proofs: [] },
+      tasks: [
+        {
+          ...{ ...session, id: "t-1", kind: "work", title: "Build the checkout", brief: "" },
+          ...{ threadId: id, status: "working", files: [], startedAt: 1 },
+        },
+      ],
+    },
+  ];
+  const workspaceId = `map-${map}`;
+  mocks.readGraph.mockResolvedValue({
+    ...graph,
+    ...{ activeWorkspaceId: workspaceId, workspaceId },
+    nodes: [{ nodeId: id, x: 0, y: 0, addedAt: 1 }],
+  });
+  await openMap();
+  const card = await vi.waitFor(() => {
+    const name = document.querySelector("[data-session-name]");
+    if (name?.textContent !== "Build the checkout") throw new Error(`shows ${name?.textContent}`);
+    return name.parentElement!.parentElement!;
+  });
+  expect(card.textContent).toContain("Launch the shop");
+  expect(card.textContent).toContain("Working");
+  expect(card.textContent).not.toContain("Saved");
 });

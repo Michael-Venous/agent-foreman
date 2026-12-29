@@ -10,6 +10,7 @@ import {
   pausedTasks,
   pausedToCheck,
   taskOfSession,
+  unloadedSession,
   goalsBefore,
   goalStatus,
   looseEnds,
@@ -441,4 +442,31 @@ it("hides manager handoffs without hiding actual questions or work needing appro
   ]);
   expect(ownerNeeds({ ...audit, managerReview: false })).toHaveLength(1);
   expect(ownerNeeds({ ...audit, status: "done", seen: false })).toHaveLength(0);
+});
+
+describe("unloadedSession", () => {
+  const named = (patch: Partial<GoalTask>, goalPatch: Partial<Goal> = {}) =>
+    unloadedSession([goal({ tasks: [task(patch)], ...goalPatch })], "s");
+  const pause = {
+    kind: "pause",
+    words: "x",
+    at: 1,
+    by: "owner",
+    thread: null,
+    link: null,
+  } as const;
+
+  it("names a session by its task and goal, with the task's state", () => {
+    expect(named({})).toEqual({ title: "Build", goal: "Launch", label: "Working" });
+    expect(named({ pause })?.label).toBe("Paused");
+    expect(named({ status: "done" })?.label).toBe("Done");
+    expect(named({ threadId: "other" })).toBeNull();
+  });
+
+  it("prefers what it works on now, then what it did last", () => {
+    const old = task({ id: "o", title: "Old", status: "done", startedAt: 5 });
+    const older = task({ id: "p", title: "Older", status: "done", startedAt: 2 });
+    expect(unloadedSession([goal({ tasks: [older, old, task()] })], "s")?.title).toBe("Build");
+    expect(unloadedSession([goal({ tasks: [older, old] })], "s")?.title).toBe("Old");
+  });
 });

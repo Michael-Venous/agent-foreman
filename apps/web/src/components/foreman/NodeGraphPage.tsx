@@ -1,9 +1,9 @@
 import { GoalsButton, TaskPause, useTaskLayout } from "./Goals";
 import { goalAction, pickGoal, useGraphFrames, useLiveGoals } from "./goalsStore";
-import { taskOfSession } from "./goalStatus";
+import { taskOfSession, unloadedSession } from "./goalStatus";
 import { shortWait } from "./checkSummary";
 import { SessionCardText } from "./SessionCardText";
-import { goalTree, threadNodes } from "./goalFolders";
+import { goalTree } from "./goalFolders";
 import { layoutGoals } from "./goalMap";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
 import { SystemsButton } from "./Systems";
@@ -75,6 +75,7 @@ import {
 import { ANNOTATION_HEX, GraphAnnotationLayer } from "./GraphAnnotations";
 import { NewGraphSessionModal } from "./NewGraphSessionModal";
 import {
+  threadNodes,
   DEFAULT_NODE_GRID_SIZE,
   NODE_INSET,
   NODE_SIZE,
@@ -2723,7 +2724,10 @@ export function NodeGraphPage() {
   };
 
   const nodeTitle = (nodeId: string) =>
-    shellById.get(threadOfNode(nodeId))?.title ?? snapshot?.legacyMeta[nodeId]?.title ?? "session";
+    shellById.get(threadOfNode(nodeId))?.title ??
+    snapshot?.legacyMeta[nodeId]?.title ??
+    unloadedSession(goals, threadOfNode(nodeId))?.title ??
+    "session";
   const goalTitle = (goalId: string) => goals.find((g) => g.id === goalId)?.title ?? "goal";
   const goalHint = goalDrag?.over
     ? {
@@ -3614,7 +3618,11 @@ export function NodeGraphPage() {
                 (goalDrag?.over?.kind === "card" && goalDrag.over.id === node.nodeId);
               const status = getShellStatus(liveShell, isFrozen);
               const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
-              const title = liveShell?.title ?? legacy?.title ?? node.nodeId.slice(0, 8);
+              const unloaded = liveShell
+                ? null
+                : unloadedSession(goals, legacy?.threadId ?? node.nodeId);
+              const title =
+                liveShell?.title ?? legacy?.title ?? unloaded?.title ?? node.nodeId.slice(0, 8);
               const recency =
                 (liveShell && deviceMap.get(liveShell.id)) ||
                 formatCompactRelativeTime(liveShell?.updatedAt ?? liveShell?.createdAt);
@@ -3631,7 +3639,11 @@ export function NodeGraphPage() {
                 !resting && (status.kind === "idle" || status.kind === "saved")
                   ? (work?.task.wait ?? null)
                   : null;
-              const nodeLabel = resting ? "Paused" : waits ? shortWait(waits) : status.label;
+              const nodeLabel = resting
+                ? "Paused"
+                : waits
+                  ? shortWait(waits)
+                  : ((status.kind === "saved" ? unloaded?.label : null) ?? status.label);
 
               return (
                 <div
@@ -3693,6 +3705,7 @@ export function NodeGraphPage() {
 
                   <SessionCardText
                     title={title}
+                    detail={unloaded?.goal}
                     className={status.kind === "frozen" ? "text-slate-300" : "text-slate-100"}
                   />
 

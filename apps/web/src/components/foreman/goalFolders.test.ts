@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { NodeAnnotation } from "@t3tools/shared/nodeFrames";
-import { folderPath, folderText, goalTree, threadNodes, waitsElsewhere } from "./goalFolders";
+import { folderPath, folderText, goalTree, waitsElsewhere } from "./goalFolders";
+import { threadNodes } from "@t3tools/shared/nodeFrames";
 import type { Goal, GoalItem, GoalTask } from "./goalsStore";
 
 const task = (id: string, threadId: string, patch: Partial<GoalTask> = {}) =>

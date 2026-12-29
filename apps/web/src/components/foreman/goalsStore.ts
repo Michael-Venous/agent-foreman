@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
-import { folderPath, goalTree, threadNodes, type GoalTree } from "./goalFolders";
+import { folderPath, goalTree, type GoalTree } from "./goalFolders";
+import { threadNodes } from "@t3tools/shared/nodeFrames";
 import { nodeGraphApi, requestJson, type NodeGraphSnapshot } from "./nodeGraphApi";
 
 export type GoalStatus = "draft" | "active" | "paused" | "review" | "done";

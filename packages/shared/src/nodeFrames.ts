@@ -300,3 +300,51 @@ export function translateFrame(
     junctions: nextJunctions,
   };
 }
+
+/** The frame that directly holds a card (its node id) or another frame ("frame:<id>"). */
+export function holders(annotations: readonly NodeAnnotation[]): (member: string) => string | null {
+  const held = new Map<string, NodeAnnotation>();
+  for (const frame of annotations) {
+    if (frame.kind !== "frame") continue;
+    for (const member of frame.members ?? []) {
+      const other = held.get(member);
+      if (!other || frame.width * frame.height < other.width * other.height)
+        held.set(member, frame);
+    }
+  }
+  return (member) => held.get(member)?.id ?? null;
+}
+
+/** The node that shows a session: its own, or an older one it was linked to. */
+export function threadNodes(
+  nodes: ReadonlySet<string>,
+  legacyMeta: Readonly<Record<string, { readonly threadId: string | null }>>,
+): (threadId: string) => string {
+  const linked = new Map<string, string>();
+  for (const [nodeId, { threadId }] of Object.entries(legacyMeta))
+    if (threadId && nodes.has(nodeId) && !nodes.has(threadId)) linked.set(threadId, nodeId);
+  return (threadId) => linked.get(threadId) ?? threadId;
+}
+
+/** The frame most of a goal's work is in, by the nodes of its sessions. */
+export function homeFrame(
+  tasks: readonly {
+    readonly kind: "work" | "check";
+    readonly status: string;
+    readonly threadId: string | null;
+  }[],
+  nodeOf: (threadId: string) => string,
+  holder: (member: string) => string | null,
+): string | null {
+  const live = tasks.filter((t) => t.status !== "cancelled");
+  const work = live.filter((t) => t.kind === "work");
+  const counts = new Map<string, number>();
+  for (const task of work.length > 0 ? work : live) {
+    const frame = task.threadId ? holder(nodeOf(task.threadId)) : null;
+    if (frame) counts.set(frame, (counts.get(frame) ?? 0) + 1);
+  }
+  // A map keeps the order it was filled in, so the first task breaks a tie.
+  let home: string | null = null;
+  for (const [frame, count] of counts) if (!home || count > counts.get(home)!) home = frame;
+  return home;
+}

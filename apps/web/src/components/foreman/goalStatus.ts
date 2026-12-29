@@ -358,6 +358,36 @@ export const ORDER: Record<GoalTone, number> = {
   done: 6,
 };
 
+/** What an unloaded session's card says about its task, because no live record can. */
+const UNLOADED: Record<GoalTone, string> = {
+  attention: "Needs you",
+  working: "Working",
+  waiting: "Waiting",
+  paused: "Paused",
+  draft: "Draft",
+  done: "Done",
+  problem: "Needs help",
+};
+/** The task and goal to name a session by while its live record is missing: its job, or its last one. */
+export function unloadedSession(
+  goals: readonly Goal[],
+  threadId: string,
+): { readonly title: string; readonly goal: string; readonly label: string } | null {
+  const work =
+    taskOfSession(goals, threadId) ??
+    goals
+      .flatMap((goal) => liveTasks(goal).map((task) => ({ goal, task })))
+      .filter(({ task }) => task.threadId === threadId)
+      .toSorted((a, b) => (b.task.startedAt ?? 0) - (a.task.startedAt ?? 0))[0];
+  return work
+    ? {
+        title: work.task.title,
+        goal: work.goal.title,
+        label: UNLOADED[taskTone(work.goal, work.task)],
+      }
+    : null;
+}
+
 /** What a session is working on now, or was paused in, or waits to start, for its node. */
 export function taskOfSession(
   goals: readonly Goal[],

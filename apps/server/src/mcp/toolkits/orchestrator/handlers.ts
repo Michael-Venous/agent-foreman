@@ -27,6 +27,7 @@ import {
 import { goalRules } from "../../../foreman/GoalLive.ts";
 import { STARTED, applyReport } from "../../../foreman/GoalEngine.ts";
 import { isJob } from "../../../foreman/SubmittedJobs.ts";
+import { deviceSession } from "../../../foreman/DeviceLineage.ts";
 import { hardwareLine } from "../../../foreman/GoalHardware.ts";
 import {
   describeChange,
@@ -161,7 +162,13 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_resources");
       const id = caller.thread.threadId;
-      const task = getPrimaryGoals()?.store.taskForThread(id);
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const owner = yield* deviceSession(id, (threadId) =>
+        threads
+          .getThreadShell(ThreadId.make(threadId))
+          .pipe(Effect.map((shell) => shell?.lineage ?? null)),
+      ).pipe(Effect.orElseSucceed(() => id));
+      const task = getPrimaryGoals()?.store.taskForThread(owner);
       const running = task && STARTED.has(task.status) ? task : null;
       const planned = running && hardwareLine(running);
       const report = yield* Effect.promise(() => resourceReport(id, planned !== null));

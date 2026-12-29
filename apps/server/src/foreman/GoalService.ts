@@ -54,6 +54,7 @@ import {
   wants,
   type GoalDevice,
 } from "./GoalHardware.ts";
+import { pruneTemporaryNodes } from "./ArchivedNodes.ts";
 import { coverageLine, platformStates, setPlatforms } from "./GoalPlatforms.ts";
 import {
   editRequirements,
@@ -1813,6 +1814,18 @@ export const layer = Layer.effect(
             );
         }),
         Effect.andThen(Effect.sleep("10 minutes")),
+      ),
+      { disableYield: true },
+    ).pipe(Effect.forkScoped);
+    yield* Effect.forever(
+      Effect.sleep("1 minute").pipe(
+        Effect.andThen(turn.withPermits(1)(Effect.sync(() => pruneTemporaryNodes(graph, store)))),
+        Effect.tap((removed) =>
+          removed.length > 0
+            ? Effect.logInfo("foreman.goals.temporaryNodesRemoved", { removed })
+            : Effect.void,
+        ),
+        Effect.catchCause((cause) => Effect.logWarning("foreman.goals.pruneFailed", { cause })),
       ),
       { disableYield: true },
     ).pipe(Effect.forkScoped);

@@ -1,10 +1,11 @@
 import type { Goal } from "./goalsStore";
 import { goalStatus, liveTasks, ORDER, taskTone, type GoalTone } from "./goalStatus";
-import { frameName, holders, type GoalFolder, type GoalTree } from "./goalFolders";
+import { frameName, type GoalFolder, type GoalTree } from "./goalFolders";
 import {
   FRAME_TOP_PADDING,
   NODE_INSET,
   NODE_SIZE,
+  holders,
   type GraphPoint,
   type NodeAnnotation,
   type NodeJunction,

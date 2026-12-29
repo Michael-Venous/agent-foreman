@@ -2,7 +2,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { GoalStore } from "./GoalStore.ts";
+import { holders, homeFrame, threadNodes } from "@t3tools/shared/nodeFrames";
+
+import type { Goal, GoalStore } from "./GoalStore.ts";
 import type { T3NodeGraphStore } from "./NodeGraphStore.ts";
 import { getActiveRunThreadIds, listArchivedThreadIds } from "./SessionPruneService.ts";
 
@@ -80,4 +82,46 @@ export function removeArchivedNodes(
   const removedIds = archived.flatMap((n) => (n.keptBecause === null ? [n.nodeId] : []));
   if (removedIds.length > 0) graph.removeNodes(removedIds, input.workspaceId);
   return { archived, removedIds };
+}
+
+/**
+ * Takes archived sessions that the board made for one task off every graph once nothing needs them.
+ * A session that got more work by name is a lasting one, so it stays. So does a node with a wire, a
+ * manager, and one whose frame would lose an open goal: that is how the owner arranged them.
+ */
+export function pruneTemporaryNodes(graph: T3NodeGraphStore, goals: GoalStore): readonly string[] {
+  const temporary = (id: string) => {
+    const tasks = goals.tasksOfThread(id);
+    return tasks.length > 0 && tasks.every((t) => t.temporary);
+  };
+  const removed = new Set<string>();
+  for (const { id: workspaceId } of graph.getSnapshot().workspaces) {
+    const { nodes, edges, annotations, legacyMeta } = graph.getSnapshot(workspaceId);
+    const ours = new Set(nodes.map((n) => n.nodeId).filter(temporary));
+    if (ours.size === 0) continue;
+    const all = goals.listGoals();
+    const lasting = new Set([
+      ...edges.flatMap((e) => [e.owner, e.child]),
+      ...all.map((g) => g.managerId),
+      goals.getMeta("manager"),
+    ]);
+    const nodeOf = threadNodes(new Set(nodes.map((n) => n.nodeId)), legacyMeta);
+    const holder = holders(annotations);
+    const gone = new Set<string>();
+    const home = (goal: Goal) =>
+      homeFrame(goals.listTasks(goal.id), nodeOf, (id) => (gone.has(id) ? null : holder(id)));
+    for (const { nodeId, keptBecause } of archivedNodes(graph, goals, workspaceId)) {
+      if (keptBecause !== null || !ours.has(nodeId) || lasting.has(nodeId)) continue;
+      const mine = new Set(goals.tasksOfThread(nodeId).map((t) => t.goalId));
+      const open = all.filter((g) => mine.has(g.id) && g.status !== "done");
+      const before = open.map(home);
+      gone.add(nodeId);
+      if (open.some((goal, i) => home(goal) !== before[i])) gone.delete(nodeId);
+    }
+    if (gone.size === 0) continue;
+    for (const id of removeArchivedNodes(graph, goals, { workspaceId, nodeIds: [...gone] })
+      .removedIds)
+      removed.add(id);
+  }
+  return [...removed];
 }

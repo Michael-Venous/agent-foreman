@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 
-import { archivedNodes, removeArchivedNodes } from "./ArchivedNodes.ts";
+import { archivedNodes, pruneTemporaryNodes, removeArchivedNodes } from "./ArchivedNodes.ts";
 import { GoalStore } from "./GoalStore.ts";
 import { T3NodeGraphStore } from "./NodeGraphStore.ts";
 
@@ -101,4 +101,62 @@ it("removes nothing when the goal board can't be read", () => {
   session("old");
   const input = { workspaceId: null, nodeIds: ["old"] };
   expect(removeArchivedNodes(graph, null, input).removedIds).toEqual([]);
+});
+
+const spawned = (goalId: string, id: string, status: "done" | "working" = "done") => {
+  const task = goals.createTask(goalId, { title: id, threadId: id, temporary: true });
+  goals.updateTask(task.id, { status });
+  return task;
+};
+
+it("takes only finished sessions the board made off every graph, and keeps their threads", () => {
+  const goal = goals.createGoal({ title: "Film", result: "x" });
+  const main = graph.getSnapshot().workspaceId;
+  const other = graph.createWorkspace("Other").workspaceId;
+  graph.activateWorkspace(main);
+  const ids = ["done", "reused", "frozen", "working", "asks", "wired", "manager", "planned"];
+  for (const id of ids) session(id);
+  session("live", false);
+  session("stranger");
+  graph.addNode("done", { workspaceId: other });
+  for (const id of ["done", "reused", "frozen", "asks", "wired", "manager", "live"])
+    spawned(goal.id, id);
+  spawned(goal.id, "working", "working");
+  // More work by name makes it a lasting session.
+  for (const id of ["reused", "planned"])
+    goals.updateTask(goals.createTask(goal.id, { title: id, threadId: id }).id, { status: "done" });
+  graph.setFrozen("frozen", true, "keep");
+  goals.addItem({
+    ...{ goalId: goal.id, taskId: goals.tasksOfThread("asks")[0]!.id },
+    ...{ kind: "question", text: "Which?" },
+  });
+  graph.connectEdge("stranger", "wired");
+  goals.setMeta("manager", "manager");
+
+  expect(pruneTemporaryNodes(graph, goals)).toEqual(["done"]);
+  expect(onGraph().toSorted()).toEqual([...ids.slice(1), "live", "stranger"].toSorted());
+  expect(graph.getSnapshot(other).nodes).toEqual([]);
+  expect(
+    sessions.prepare("SELECT count(*) AS n FROM orchestration_v2_projection_threads").get(),
+  ).toEqual({ n: 10 });
+  expect(pruneTemporaryNodes(graph, goals)).toEqual([]);
+});
+
+it("keeps the node that holds an open goal in its frame until the goal is done", () => {
+  const goal = goals.createGoal({ title: "Film", result: "x" });
+  for (const id of ["one", "two"]) {
+    session(id);
+    spawned(goal.id, id);
+  }
+  graph.upsertAnnotation({
+    ...{ id: "f", kind: "frame", text: "Films", color: "slate" },
+    ...{ x: 0, y: 0, width: 600, height: 400, members: ["one", "two"] },
+  });
+  // One of the two is enough to keep the goal where the owner put it.
+  expect(pruneTemporaryNodes(graph, goals)).toHaveLength(1);
+  expect(pruneTemporaryNodes(graph, goals)).toEqual([]);
+  expect(onGraph()).toHaveLength(1);
+  goals.updateGoal(goal.id, { status: "done" });
+  expect(pruneTemporaryNodes(graph, goals)).toHaveLength(1);
+  expect(onGraph()).toEqual([]);
 });
