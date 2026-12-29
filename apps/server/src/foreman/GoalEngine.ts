@@ -1320,7 +1320,9 @@ function record(
         );
       if (item.parts !== null) {
         const soleHold = goalRules.openHolds(store, goal.id, task.id).length === 1;
-        const decision = goalRules.answerTo(said, report.text, item, { threadId, soleHold });
+        const decision =
+          goalRules.answerTo(said, report.text, item, { threadId, soleHold }) ??
+          goalRules.listedYes(said, report.text, item, goalRules.askedOwner(store));
         if (!decision)
           throw new Error(
             `${NOT_FOUND} since ${item.id} was asked that you quote and that decides ${goalRules.partsText(item)}. Quote their exact words in text, or wait for their answer on the board.`,

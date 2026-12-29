@@ -288,6 +288,8 @@ export interface GoalItem {
   readonly status: "open" | "closed";
   readonly answer: string | null;
   readonly createdAt: number;
+  /** Null while it is open, and for items closed before this was kept. */
+  readonly closedAt: number | null;
 }
 
 export interface AgreedFile {
@@ -444,6 +446,7 @@ const toItem = (r: Row): GoalItem => ({
   status: r.status as GoalItem["status"],
   answer: nullable(r.answer),
   createdAt: Number(r.created_at),
+  closedAt: r.closed_at === null ? null : Number(r.closed_at),
 });
 
 const toProof = (r: Row): GoalProof => ({
@@ -631,6 +634,7 @@ export class GoalStore {
     this.addColumn("goal_items", "hold_until", "INTEGER");
     this.addColumn("goal_items", "parts_json", "TEXT");
     this.addColumn("goal_items", "caption", "TEXT");
+    this.addColumn("goal_items", "closed_at", "INTEGER");
     this.addColumn("goal_proofs", "platform", "TEXT");
     // `has_json` replaced a single `device`; sessions at work keep the one they had.
     if (this.addColumn("goal_tasks", "has_json", "TEXT NOT NULL DEFAULT '[]'"))
@@ -1153,8 +1157,8 @@ export class GoalStore {
 
   closeItem(itemId: string, answer: string | null): void {
     this.db
-      .prepare("UPDATE goal_items SET status = 'closed', answer = ? WHERE id = ?")
-      .run(answer, itemId);
+      .prepare("UPDATE goal_items SET status = 'closed', answer = ?, closed_at = ? WHERE id = ?")
+      .run(answer, Date.now(), itemId);
   }
 
   /** `about` names the items to settle and stuck tasks it lists. Once all are settled it is dropped. */

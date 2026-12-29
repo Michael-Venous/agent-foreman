@@ -94,11 +94,47 @@ export interface CheckSummary {
   readonly recommendation: string | null;
 }
 
+/** What a card sends when the owner approves all of its changes. */
+export const APPROVES_CHANGES = "Yes to all of it, do this instead.";
+
 const RECOMMENDS =
   /\b(?:I(?:['’]d| would)? (?:strongly )?recommend|as I recommend|my (?:pick|recommendation) is|the manager recommends)\b|^(?:my |the manager['’]s )?recommend(?:ation|ed):/i;
 /** The card says "Recommended:" itself. */
 const RECOMMENDS_LEAD =
   /^(?:I(?:['’]d| would)? (?:strongly )?recommend|the manager recommends|(?:my |the manager['’]s )?recommend(?:ation|ed):)\s+/i;
+
+const YES_LEAD =
+  /^(?:(?:I|we|the (?:manager|session))(?: would|['’]d)?(?: strongly)? recommends?|recommend(?:s|ed|ation)?(?: is)?)[^\w]{1,3}(?:yes|allow|accept|approv)(?:e|ing)?\b(.*)$/i;
+const DEPENDS =
+  /\b(?:if|once|unless|until|after|when|but|except|provided|assuming|depending|only (?:if|after|once|when|for|the))\b/i;
+/** A yes to "keep it as agreed?" allows no change. */
+const KEEPS =
+  /^(?:(?:should|shall|do|may|can) (?:I|we|you) (?:want (?:me |us )?to )?)?(?:keep|stick|stay|leave)\b.*\?$/i;
+
+/** Publishing, spending and writing to someone take a tap of their own. */
+const OUTWARD =
+  /\$\s?\d|\b(?:publish|upload|releas|launch|submit|deploy|announc|tweet|post(?!er|pone|-?process)|go(?:es)? live|buy|purchas|pay|paid|spend|rent|subscri|order|hir(?:e|ing)|e-?mail|contact|invit|messag|send|repl(?:y|ies))\w*/i;
+
+/** The whole answer that a card itself recommends, or null when that isn't a plain one. */
+export function recommendedAnswer(need: OwnerNeed): Readonly<Record<string, unknown>> | null {
+  const { item, kind } = need;
+  if (kind !== "question" || !item) return null;
+  if (!item.parts) {
+    const { recommendation } = checkSummary(need);
+    return recommendation && !OUTWARD.test(item.text)
+      ? {
+          action: "answer",
+          itemId: item.id,
+          text: `Go with your recommendation: “${recommendation}”`,
+        }
+      : null;
+  }
+  const all = sentences(item.text);
+  const about = all.filter((line) => /\brecommend/i.test(line));
+  const yes = about.length === 1 ? YES_LEAD.exec(about[0]!) : null;
+  if (!yes || DEPENDS.test(yes[1]!) || all.some((line) => KEEPS.test(line))) return null;
+  return { action: "answer", itemId: item.id, text: APPROVES_CHANGES, allParts: true };
+}
 
 const ID = /\b[rtgi]-[a-f0-9]{4,}\b/gi;
 

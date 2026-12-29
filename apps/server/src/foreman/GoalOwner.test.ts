@@ -305,6 +305,59 @@ describe("words passed on by the manager", () => {
   });
 });
 
+describe("a yes to the manager's list", () => {
+  const LISTED =
+    "1. **Windows laptop:** switch it on.\n2. **Aquaris card:** accept it? I recommend yes.";
+  const hold = async () => {
+    const g = goal("Aquaris");
+    const water = task(g, "Settle the stream", { threadId: "a" });
+    await tick();
+    applyReport(
+      store,
+      "a",
+      {
+        state: "question",
+        text: "Allow less liquid? I recommend yes.",
+        parts: ["Droplet streams"],
+      },
+      now,
+      said,
+    );
+    end("a");
+    now += MINUTE;
+    return store.questionsOfThread(water.threadId!).at(-1)!.id;
+  };
+  const answer = async (thread: string, words: string, before?: string) => {
+    const at = new Date(now).toISOString();
+    await owner(thread, words);
+    if (before) said[said.length - 1] = { ...said.at(-1)!, before: { at, text: before } };
+  };
+
+  it("closes the card, also from a chat that passed it on", async () => {
+    const id = await hold();
+    const pass = () =>
+      act({ action: "answer", itemId: id, text: 'The owner: "1. not home 2. allow"' }, "manager");
+    await answer("check", "1. not home\n2. allow", LISTED);
+    await expect(pass()).rejects.toThrow("Recommend Yes");
+    Object.assign(goals, { sendersTo: () => ["check"] });
+    await pass();
+    expect(item(id)).toMatchObject({ status: "closed" });
+    expect(item(id).answer).toContain("“allow”");
+    expect(told("a").at(-1)).toContain("The owner decided on Droplet streams");
+  });
+
+  it("stays open when the reply didn't follow the list", async () => {
+    const id = await hold();
+    await answer("manager", "proceed with recommendations");
+    const pass = act(
+      { action: "answer", itemId: id, text: '"proceed with recommendations"' },
+      "manager",
+    );
+    await expect(pass).rejects.toThrow("Only the owner decides this");
+    expect(item(id).status).toBe("open");
+  });
+});
+
 describe("a pause in a session's chat", () => {
   it("rests only that task until the owner says go, and nothing nudges it", async () => {
     const g = goal("Cars");

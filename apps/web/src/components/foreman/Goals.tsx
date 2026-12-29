@@ -49,6 +49,7 @@ import {
 } from "./checkAttachments";
 import { parseDeviationMessage } from "./checkFormat";
 import {
+  APPROVES_CHANGES,
   changeText,
   checkSummary,
   firstWords,
@@ -58,6 +59,7 @@ import {
   outcomeOf,
   partName,
   plain,
+  recommendedAnswer,
   scoreText,
   withoutIds,
   type CheckLabel,
@@ -743,6 +745,61 @@ function DoneWhen({ goal }: { goal: Goal }) {
 }
 
 /** One claim with its proof, the build it is about, and the owner's answer. */
+/** One tap for every card whose session recommends a plain answer. The others stay. */
+function AcceptRecommended({ needs }: { needs: readonly OwnerNeed[] }) {
+  const { busy, error, run } = useAction();
+  const [sent, setSent] = useState<string | null>(null);
+  const ready = needs.flatMap((need) => {
+    const answer = recommendedAnswer(need);
+    return answer ? [{ answer, title: need.task?.title ?? need.goal.title }] : [];
+  });
+  const rest = needs.length - ready.length;
+  const accept = () => {
+    setSent(null);
+    // The cards on screen at the tap, not one that arrives while they are sent.
+    const chosen = ready;
+    void run(async () => {
+      const failed: string[] = [];
+      for (const { answer, title } of chosen)
+        try {
+          await goalAction(answer);
+        } catch (cause) {
+          failed.push(`${title}: ${message(cause)}`);
+        }
+      const done = chosen.length - failed.length;
+      if (done > 0) setSent(`${done} ${done === 1 ? "answer" : "answers"} sent.`);
+      if (failed.length > 0) throw new Error(`Not sent. ${failed.join(" ")}`);
+    });
+  };
+  if (ready.length < 2 && !busy && !sent && !error) return null;
+  return (
+    <div className="space-y-1.5 rounded-xl border border-border bg-muted/20 p-3">
+      {ready.length >= 2 || busy ? (
+        <>
+          <Button size="sm" className="w-full" disabled={busy} onClick={accept}>
+            <CheckIcon />
+            {busy ? "Sending…" : `Yes to all ${ready.length} recommended`}
+          </Button>
+          <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            {ready.map(({ title }) => title).join(" · ")}
+          </p>
+          {rest > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {rest} other {rest === 1 ? "card needs its" : "cards need their"} own answer.
+            </p>
+          ) : null}
+        </>
+      ) : null}
+      {sent ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {sent}
+        </p>
+      ) : null}
+      <Failure text={error} />
+    </div>
+  );
+}
+
 function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const { busy, error, run, act } = useAction();
   const environmentId = usePrimaryEnvironmentId();
@@ -1021,7 +1078,7 @@ function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
                             ? "Approve both changes"
                             : "Approve this change",
                       hint: "The work goes on as described here.",
-                      text: "Yes to all of it, do this instead.",
+                      text: APPROVES_CHANGES,
                     },
                   ].map(({ label, hint, text }) => (
                     <Button
@@ -2525,6 +2582,7 @@ function TasksPanelContent({
                     {checks.length}
                   </span>
                 </button>
+                {checksOpen ? <AcceptRecommended needs={checks} /> : null}
                 {checksOpen ? (
                   <ul className="space-y-2">
                     {checks.map((need) => (

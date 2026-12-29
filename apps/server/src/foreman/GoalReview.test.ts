@@ -11,6 +11,7 @@ import {
   logReview,
   needsReview,
   ownerWords,
+  sendersTo,
   runReview,
   verdictOf,
   withoutVerdict,
@@ -160,7 +161,7 @@ it("says why the reviewer failed instead of repeating its command", async () => 
 
 it("reads the owner's own words and starts in the project the task names", () => {
   const db = new DatabaseSync(join(dir, "statev2.sqlite"));
-  db.exec(`CREATE TABLE orchestration_v2_projection_messages (message_id, thread_id, role, created_at, payload_json);
+  db.exec(`CREATE TABLE orchestration_v2_projection_messages (message_id, thread_id, role, created_at, payload_json, updated_at, streaming);
     CREATE TABLE orchestration_v2_projection_threads (thread_id, project_id, payload_json);
     CREATE TABLE projection_projects (project_id, workspace_root);`);
   const code = join(dir, "Documents/code");
@@ -172,15 +173,42 @@ it("reads the owner's own words and starts in the project the task names", () =>
   const thread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)");
   thread.run("a", "home", '{"title":"film"}');
   thread.run("w", "water", '{"title":"sea"}');
+  thread.run("l", "home", '{"title":"list"}');
   const say = (id: string, at: string, text: string, more: object = {}) =>
     db
-      .prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?)")
-      .run(at, id, at, JSON.stringify({ text, createdBy: "user", ...more }));
+      .prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?, ?, 0)")
+      .run(at, id, at, JSON.stringify({ text, createdBy: "user", ...more }), at);
+  const reply = (id: string, at: string, text: string, written = at, streaming = 0) =>
+    db
+      .prepare(
+        "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'assistant', ?, ?, ?, ?)",
+      )
+      .run(at, id, at, JSON.stringify({ text, createdBy: "agent" }), written, streaming);
   say("a", "2026-12-24T10:00:00Z", "make it blue");
   say("a", "2026-12-24T11:00:00Z", "[Goals] carry on", { createdBy: "agent" });
   say("a", "2026-12-24T12:00:00Z", "from a session", { senderThreadId: "b" });
   say("m", "2026-12-24T09:00:00Z", "elsewhere");
+  // Below a list, below a list with board news in between, and three that don't follow one.
+  reply("l", "2026-12-24T10:00:00Z", "1. A");
+  say("l", "2026-12-24T10:01:00Z", "first");
+  say("l", "2026-12-24T10:02:00Z", "second");
+  reply("l", "2026-12-24T11:00:00Z", "2. B");
+  say("l", "2026-12-24T11:01:00Z", "[Goals] news", {
+    createdBy: "agent",
+    creationSource: "server",
+  });
+  say("l", "2026-12-24T11:02:00Z", "third");
+  reply("l", "2026-12-24T12:00:00Z", "3. C", "2026-12-24T12:05:00Z");
+  say("l", "2026-12-24T12:01:00Z", "while it was written");
+  reply("l", "2026-12-24T13:00:00Z", "4. D");
+  say("l", "2026-12-24T13:01:00Z", `long ${"x".repeat(400)}`);
+  say("m", "2026-12-24T08:00:00Z", "passed on", { senderThreadId: "a", createdBy: "agent" });
   db.close();
+  expect(ownerWords(dir, ["l"]).map((s) => s.before?.text)).toEqual([
+    ...["1. A", undefined, "2. B", undefined, undefined],
+  ]);
+  expect(sendersTo(dir, "m", Date.parse("2026-12-24T07:00:00Z"))).toEqual(["a"]);
+  expect(sendersTo(dir, "m", Date.parse("2026-12-24T08:30:00Z"))).toEqual([]);
   expect(ownerWords(dir, ["a"]).map((s) => [s.where, s.text])).toEqual([["film", "make it blue"]]);
   expect(ownerWords(dir, ["a", "m"], 9, Date.parse("2026-12-24T09:30:00Z"))).toMatchObject([
     { id: "2026-12-24T10:00:00Z", thread: "a", text: "make it blue" },

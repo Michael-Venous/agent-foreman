@@ -687,6 +687,7 @@ describe("Terraris revamp, i-21c279f9 and i-532f8afa", () => {
     expect(store.getItem(old.id)).toEqual({
       ...old,
       status: "closed",
+      closedAt: expect.any(Number),
       answer: expect.stringContaining(text),
     });
     expect(store.listAgreed(goalId)).toEqual(before);

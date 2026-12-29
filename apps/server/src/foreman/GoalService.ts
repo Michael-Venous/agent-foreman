@@ -365,6 +365,8 @@ export interface Goals {
   readonly sessionNames: Effect.Effect<ReadonlyMap<string, string>>;
   /** What the owner wrote in these chats, oldest first. */
   readonly said: (threads: readonly string[], since?: number) => readonly Said[];
+  /** The sessions that wrote to this chat since then. */
+  readonly sendersTo?: (threadId: string, since: number) => readonly string[];
   /** Finds a session by ID or title, so agents can name one the way the owner does. */
   readonly findSession: (reference: string) => Effect.Effect<string, Error>;
   /** Deletes the finished sessions on a list the owner approved, and repeats daily from then on. */
@@ -1310,17 +1312,28 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       if (touched?.status === "paused")
         note = "Its goal is paused, so its session gets this when it goes on.";
       if (item.parts !== null && !owner) {
-        const found = yield* said(item.goalId);
+        // They may have answered in a chat that passed it on, such as the one that watches the board.
+        const found = yield* attempt(() =>
+          goals.said([
+            ...new Set([
+              actor.threadId!,
+              ...store.listTasks(item.goalId).flatMap((t) => t.threadId ?? []),
+              ...(goals.sendersTo?.(actor.threadId!, item.createdAt) ?? []),
+            ]),
+          ]),
+        );
         const asker = (item.taskId ? store.getTask(item.taskId)?.threadId : null) ?? null;
         const soleHold = item.taskId
           ? goalRules.openHolds(store, item.goalId, item.taskId).length === 1
           : goalRules.openHolds(store, item.goalId).length === 1;
-        const decision = yield* attempt(() =>
-          goalRules.answerTo(found, reply, item, { threadId: asker, soleHold }),
+        const decision = yield* attempt(
+          () =>
+            goalRules.answerTo(found, reply, item, { threadId: asker, soleHold }) ??
+            goalRules.listedYes(found, reply, item, goalRules.askedOwner(store)),
         );
         if (!decision)
           return yield* refuse(
-            `Only the owner decides this, on the board or in chat. Code finds no message of theirs since ${item.id} was asked that you quote and that decides ${goalRules.partsText(item)}.`,
+            `Only the owner decides this, on the board or in chat. Code finds no message of theirs since ${item.id} was asked that you quote and that decides ${goalRules.partsText(item)}. One reply such as “proceed with recommendations” or “2. allow” counts when your message right before it lists each question as its own point, with its id and “Recommend Yes”.`,
           );
         yield* engine.answer(item.id, decision.words, undefined, "manager", decision.parts);
         break;
@@ -1717,6 +1730,7 @@ export const layer = Layer.effect(
         Effect.catch(() => Effect.succeed(new Map<string, string>())),
       ),
       said: yield* makeSaid,
+      sendersTo: (threadId, since) => goalRules.sendersTo(config.stateDir, threadId, since),
       findSession: (reference) =>
         threads.listProjectThreads({ includeSubagents: false }).pipe(
           Effect.mapError((cause) => new Error(String(cause))),

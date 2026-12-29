@@ -102,7 +102,11 @@ export interface Said {
   readonly at: string;
   readonly where: string;
   readonly text: string;
+  /** What the session wrote right before it, when this is short enough to be a reply to that. */
+  readonly before?: { readonly at: string; readonly text: string };
 }
+/** A longer message says itself what it is about. */
+const REPLY_LENGTH = 400;
 const cut = (line: string, length: number) =>
   line.length > length ? `${line.slice(0, length).trimEnd()}…` : line;
 
@@ -131,13 +135,55 @@ export function ownerWords(
         .all(id, new Date(since).toISOString(), count)
         .map((r) => ({ ...r, thread: id })),
     );
+    // The last thing the session wrote before it. Not when it was still being written, because the
+    // owner can't have read all of it, and not when another message of theirs came in between.
+    const above = db.prepare(
+      `SELECT a.created_at AS at, a.updated_at AS written, a.streaming AS streaming,
+          json_extract(a.payload_json,'$.text') AS body,
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages o
+            WHERE o.thread_id = a.thread_id AND o.role = 'user' AND o.message_id != ?2
+              AND o.created_at >= a.created_at AND o.created_at <= ?3
+              AND json_extract(o.payload_json,'$.createdBy') = 'user'
+              AND json_extract(o.payload_json,'$.senderThreadId') IS NULL
+          ) AS spoken
+        FROM orchestration_v2_projection_messages a
+        WHERE a.thread_id = ?1 AND a.role = 'assistant' AND a.created_at < ?3
+          AND trim(coalesce(json_extract(a.payload_json,'$.text'), '')) != ''
+        ORDER BY a.created_at DESC LIMIT 1`,
+    );
+    const before = (said: Said): Pick<Said, "before"> => {
+      if (said.text.length > REPLY_LENGTH) return {};
+      const row = above.get(said.thread!, said.id!, said.at);
+      return !row || row.streaming || row.spoken || String(row.written) > said.at
+        ? {}
+        : { before: { at: String(row.at), text: String(row.body) } };
+    };
     return rows
       .map((r: Record<string, unknown>) => ({
         ...{ id: String(r.id), thread: String(r.thread) },
         ...{ at: String(r.at), where: String(r.place), text: String(r.body) },
       }))
       .toSorted((a, b) => a.at.localeCompare(b.at))
-      .slice(-count);
+      .slice(-count)
+      .map((said) => ({ ...said, ...before(said) }));
+  } finally {
+    db.close();
+  }
+}
+
+/** The sessions that wrote to this one, which may pass on what the owner told them. */
+export function sendersTo(stateDir: string, thread: string, since: number): readonly string[] {
+  const db = new DatabaseSync(join(stateDir, "statev2.sqlite"), { readOnly: true });
+  try {
+    return db
+      .prepare(
+        `SELECT DISTINCT json_extract(payload_json,'$.senderThreadId') AS sender
+        FROM orchestration_v2_projection_messages
+        WHERE thread_id = ? AND role = 'user' AND created_at > ? AND sender IS NOT NULL`,
+      )
+      .all(thread, new Date(since).toISOString())
+      .map((r) => String(r.sender));
   } finally {
     db.close();
   }

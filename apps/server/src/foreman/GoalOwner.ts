@@ -6,6 +6,7 @@ import {
   names,
   numbersIn,
   plain,
+  quotedFrom,
   sentences,
   shared,
   wordsIn,
@@ -288,6 +289,189 @@ export function wholeWords({ message, quotes }: Quoted): string {
     });
   }
   return lines.filter((_, i) => kept.has(i)).join("\n");
+}
+
+// A reply to a list of open questions ------------------------------------------------------------
+
+const RECOMMENDED = "(?:recommendations?|recommended(?: (?:ones|answers?|options?))?)";
+const WHOLE = "(?:all|both|everything|them|these|those|each)";
+/** "Proceed with recommendation on all" or "approve all", and nothing else. "Ok" alone is neither. */
+const TAKES_ALL = new RegExp(
+  `^(?:(?:ok|okay|yes|yeah|yep|sure|please|great|perfect|good|then|and|just) )*(?:${[
+    `(?:(?:proceed|go|go ahead|continue|agreed?|do|use|follow)(?: with)?|approved?|accept|allow|yes to)(?: (?:all|both))?(?: of)?(?: (?:your|my|the|these|those))? ${RECOMMENDED}`,
+    `(?:approved?|accept|allow|yes to|yes on) (?:all|both|everything)(?: of)?(?: (?:them|these|those))?`,
+    `(?:all|both) (?:approved|allowed|accepted)`,
+  ].join(
+    "|",
+  )})(?: (?:on|for|to) ${WHOLE}(?: of)?(?: (?:them|these|those))?)?(?: (?:cards|items|questions))?(?: (?:please|now|thanks|thank you))*$`,
+);
+const TAKES_ONE =
+  /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|fine|please|allow(?:ed)?|approved?|accept(?:ed)?|go|go ahead|go for it|do it|proceed|agreed?|(?:as |with )?(?:your |the )?recommend(?:ed|ation)|it|this|that)(?: |$))+$/;
+/** "Recommend Yes", but not "recommend yes if the tests pass". */
+const FOR_IT =
+  /\brecommend(?:s|ed|ing|ation)?\b(?: is)?[^\w\n]{1,4}(?:(?:to|a|you|we) )*(?:yes|allow|accept|approv)(?:e|ing)?\b([^.!?\n]*)/gi;
+const AGAINST =
+  /\b(?:not|never|no longer|n['’]t|nobody|cannot) (?:\w+ )?recommend|\brecommend(?:s|ed|ing|ation)?\b(?: is)?[^\w\n]{1,4}(?:(?:to|a|you|we) )*(?:no|not|against|reject|declin|keep|wait|hold|stop|paus|den[yi]|refus)\w*/i;
+const DEPENDS =
+  /\b(?:if|once|unless|until|till|after|when|but|except|provided|assuming|depending|later|only (?:if|after|once|when|for|the))\b/i;
+const recommendsYes = (text: string) => {
+  const found = [...text.matchAll(FOR_IT)];
+  return found.length > 0 && !AGAINST.test(text) && !found.some((m) => DEPENDS.test(m[1]!));
+};
+/** A yes to "keep it as agreed?" allows no change. */
+const KEEPS =
+  /(?:^|[.!:,]\s+)\W*(?:(?:should|shall|do|may|can) (?:i|we|you) (?:want (?:me |us )?to )?)?(?:keep|stick|stay|leave)\b[^.!?\n]*\?/i;
+
+interface Listed {
+  readonly number: number | null;
+  readonly head: string;
+  readonly text: string;
+}
+/** The points of a list at its outer level, each with what is indented below it. */
+function listed(message: string): readonly Listed[] {
+  const points: Array<{ number: number | null; lines: string[] }> = [];
+  let open = false;
+  for (const raw of message.replace(/```[\s\S]*?(```|$)/g, "").split("\n")) {
+    const line = raw.replaceAll(/[*`]/g, "");
+    const point = /^ ?(?:(\d{1,2})[.)]|[-•])\s+(\S.*)$/.exec(
+      // "* point" lost its mark above.
+      /^ ?\*\s/.test(raw) ? `- ${line.trim()}` : line,
+    );
+    if (point) {
+      points.push({ number: point[1] ? Number(point[1]) : null, lines: [point[2]!] });
+      open = true;
+    } else if (open && /^\s+\S/.test(raw)) points.at(-1)!.lines.push(line.trim());
+    else if (line.trim() !== "") open = false;
+  }
+  return points.map(({ number, lines }) => ({ number, head: lines[0]!, text: lines.join("\n") }));
+}
+
+export interface Asked {
+  readonly id: string;
+  /** Its goal, its task and its text, for a list that calls it by name. */
+  readonly name: string;
+  readonly from: number;
+  readonly until: number;
+}
+/** What the owner was asked and when, so that a list is read as it was when they answered it. */
+export const askedOwner = (store: GoalStore): readonly Asked[] =>
+  store.listGoals().flatMap((goal) =>
+    goal.items
+      .filter((i) => i.kind === "question" && !i.forManager)
+      .map((i) => ({
+        id: i.id,
+        name: `${goal.title} ${goal.tasks.find((t) => t.id === i.taskId)?.title ?? ""} ${i.text}`,
+        from: i.createdAt,
+        until: i.status === "open" ? Infinity : (i.closedAt ?? 0),
+      })),
+  );
+
+const ITEM = /\bi-[a-z0-9]{4,}\b/gi;
+const idsIn = (text: string) => new Set((text.match(ITEM) ?? []).map((id) => id.toLowerCase()));
+/** Whether this point asks about that item: by its id, or by a name that fits no other one of that time. */
+function presents(point: Listed, id: string, asked: readonly Asked[]): boolean {
+  const ids = idsIn(point.head).size > 0 ? idsIn(point.head) : idsIn(point.text);
+  if (ids.size > 0) return ids.has(id) && (ids.size === 1 || idsIn(point.head).size > 0);
+  const label = wordsIn(point.head.split(/[:(]|\s[–—-]\s/)[0]!);
+  for (const word of ["card", "question", "decision", "check"]) label.delete(word);
+  if (label.size === 0 || label.size > 6) return false;
+  const fits = asked.filter((a) => shared(label, wordsIn(a.name)).length === label.size);
+  return fits.length === 1 && fits[0]!.id === id;
+}
+
+/** The numbered lines of a reply such as "1. not home 2. allow". Null when anything else is in it. */
+function numbered(text: string): ReadonlyMap<number, string> | null {
+  const lines = text
+    .split(/\n+|\s+(?=\d{1,2}[.)]\s)/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const found = new Map<number, string>();
+  for (const line of lines) {
+    const [, number, words] = /^#?(\d{1,2})\s*(?:[.):–-]\s*|\s)(\D.*)$/.exec(line) ?? [];
+    if (!number || found.has(Number(number))) return null;
+    found.set(Number(number), words!);
+  }
+  return found.size > 0 ? found : null;
+}
+
+const TAKES_BACK =
+  /^\W*(?:no|nope|wait|stop|hold|cancel|undo|don['’]?t|do not|not|never ?mind|actually|scratch that|except)\b/i;
+
+/**
+ * The owner's yes to a list that a session had just given them: "proceed with recommendations", or
+ * "2. allow" under its numbers. The list says what the yes is about, so it has to name the item,
+ * recommend yes without a condition, and stand right above the reply. It never covers more than the
+ * item's own parts.
+ */
+export function listedYes(
+  said: readonly Said[],
+  /** What passes the reply on. It has to quote it, as any other words of the owner. */
+  text: string,
+  item: Pick<GoalItem, "id" | "text" | "parts" | "createdAt" | "forManager">,
+  asked: readonly Asked[],
+): { readonly parts: readonly string[]; readonly words: string } | null {
+  if (!item.parts?.length || item.forManager) return null;
+  const question = sentences(item.text).filter((line) => line.endsWith("?"));
+  if (KEEPS.test(item.text)) return null;
+  const replies = said.flatMap((message) => {
+    const { before } = message;
+    // It was asked, then listed, then answered.
+    if (!before || !(Date.parse(before.at) > item.createdAt) || !(message.at > before.at))
+      return [];
+    const all = TAKES_ALL.test(plain(message.text));
+    const lines = all ? null : numbered(message.text);
+    if (!all && !lines) return [];
+    const at = Date.parse(before.at);
+    const then = asked.filter((a) => a.from < at && a.until > at);
+    const points = listed(before.text);
+    const about = points.filter((point) => presents(point, item.id, then));
+    return about.length > 0 ? [{ message, lines, points, about }] : [];
+  });
+  // Their newest reply about it counts, whatever it says.
+  const last = replies.at(-1);
+  if (!last || last.about.length !== 1) return null;
+  const { message, lines, points } = last;
+  const point = last.about[0]!;
+  if (quotedFrom([message], text, item.createdAt, true).length === 0) return null;
+  if (!recommendsYes(point.text) || KEEPS.test(point.text)) return null;
+  const line = lines && point.number !== null ? lines.get(point.number) : undefined;
+  if (lines) {
+    if (!line || !TAKES_ONE.test(plain(line))) return null;
+    // Two lists with the same numbers don't say which one is meant.
+    if (points.filter((p) => p.number === point.number).length !== 1) return null;
+  } else if (
+    /\bboth\b/i.test(message.text) &&
+    points.filter((p) => recommendsYes(p.text)).length !== 2
+  )
+    return null;
+  // A part or a price to pay, publish or send has to be in the list in the same words.
+  const named = (asks: string) =>
+    STRICT.every((action) => {
+      const steps = new Set(stems(asks, action));
+      return steps.size === 0 || shared(steps, new Set(stems(point.text, action))).length > 0;
+    });
+  const costs = question.filter((q) => CONTACTS.test(q) || SPENDS.test(q));
+  if (![...item.parts, ...costs].every(named)) return null;
+  const later = said.findLast(
+    (m) =>
+      m.at > message.at &&
+      ((m.thread === message.thread && TAKES_BACK.test(m.text)) ||
+        m.text.toLowerCase().includes(item.id) ||
+        sentences(m.text).some(
+          (line) => !ASKS.test(line) && item.parts!.some((part) => names(part, line)),
+        )),
+  );
+  if (later)
+    throw new Error(
+      `Nothing was saved. The owner wrote again after that list: “${cut(later.text, 300)}”. Quote what they decided on ${item.id} there, or ask them.`,
+    );
+  // Kept as the decision, so it has to read as a yes without the list.
+  return {
+    parts: item.parts,
+    words: `Yes to all of it: “${line ?? message.text.trim()}”, to ${item.id} in the list right above it.${
+      question.some((q) => PUBLISHES.test(q)) ? " Publishing still waits for its own yes." : ""
+    }`,
+  };
 }
 
 const placeOf = (at: number, link: string | null | undefined) =>

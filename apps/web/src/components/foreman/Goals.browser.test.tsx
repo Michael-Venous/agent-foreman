@@ -1252,3 +1252,92 @@ it("shows the manager's question on a phone as what happened, the question, both
   await expect.element(screen.getByText("Seconds per frame")).toBeVisible();
   await page.viewport(1280, 800);
 });
+
+describe("Yes to all recommended", () => {
+  const card = (id: string, text: string, patch: Partial<GoalItem> = {}) =>
+    makeGoal(`g-${id}`, {
+      title: `Goal ${id}`,
+      status: "active",
+      tasks: [makeTask(`t-${id}`, `Task ${id}`, { status: "working" })],
+      items: [
+        makeItem(id, {
+          taskId: `t-${id}`,
+          kind: "question",
+          files: [],
+          text,
+          parts: ["P"],
+          ...patch,
+        }),
+      ],
+    });
+  const show = async (...goals: readonly Goal[]) => {
+    mocks.goalAction.mockReset().mockResolvedValue(undefined);
+    mocks.board = { ...mocks.board, goals };
+    await page.viewport(390, 844);
+    return render(<GoalsDrawer overGraph />);
+  };
+  const all = /^Yes to all \d+ recommended$/;
+  const approve = (itemId: string) => ({
+    ...{ action: "answer", itemId, allParts: true },
+    text: "Yes to all of it, do this instead.",
+  });
+
+  it("answers each recommended card once and leaves the others", async () => {
+    await using screen = await show(
+      card(
+        "a",
+        "Two shots lose 1–3% detail. Allow these limits, or require a wider fix? Recommend yes.",
+      ),
+      card(
+        "b",
+        "May it keep less liquid? No means more work. I recommend yes, because matching would copy an error.",
+      ),
+      card("c", "It is slower. I recommend the short cut.", { parts: null }),
+      card("d", "Which preset should ship?", { parts: null }),
+      card("e", "Drop the haze? I recommend no."),
+      card("f", "Release it? I recommend yes if the last test passes."),
+      card("g", "Keep the length as agreed? I recommend yes."),
+      card("i", "I recommend publishing the reel today.", { parts: null }),
+      card("h", "Made differently from what you agreed: P: shorter. Is that what you want?"),
+    );
+    const button = screen.getByRole("button", { name: all });
+    await expect.element(button).toHaveTextContent("Yes to all 3 recommended");
+    await expect.element(screen.getByText("Task a · Task b · Task c")).toBeVisible();
+    await expect.element(screen.getByText("6 other cards need their own answer.")).toBeVisible();
+    expect(mocks.goalAction).not.toHaveBeenCalled();
+    await button.click();
+    await expect.element(screen.getByText("3 answers sent.")).toBeVisible();
+    expect(mocks.goalAction.mock.calls.map(([body]) => body)).toEqual([
+      approve("a"),
+      approve("b"),
+      {
+        ...{ action: "answer", itemId: "c" },
+        text: "Go with your recommendation: “I recommend the short cut.”",
+      },
+    ]);
+    await page.viewport(1280, 800);
+  });
+
+  it("isn't there for one recommendation or for a paused goal", async () => {
+    await using screen = await show(card("a", "Allow it? Recommend yes."), {
+      ...card("b", "Allow it? Recommend yes."),
+      status: "paused",
+    });
+    await expect.element(screen.getByText("Task a")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: all })).not.toBeInTheDocument();
+    await page.viewport(1280, 800);
+  });
+
+  it("sends the rest when one fails, and says which", async () => {
+    await using screen = await show(
+      card("a", "Allow it? Recommend yes."),
+      card("b", "Allow it? Recommend yes."),
+    );
+    mocks.goalAction.mockRejectedValueOnce(new Error("Session not found"));
+    await screen.getByRole("button", { name: all }).click();
+    await expect.element(screen.getByText("1 answer sent.")).toBeVisible();
+    await expect.element(screen.getByText("Not sent. Task a: Session not found")).toBeVisible();
+    expect(mocks.goalAction).toHaveBeenCalledTimes(2);
+    await page.viewport(1280, 800);
+  });
+});
