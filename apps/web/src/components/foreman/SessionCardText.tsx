@@ -16,13 +16,14 @@ export function SessionCardText({
       <span
         data-session-name
         className={cn(
-          detail ? "line-clamp-2" : "line-clamp-3",
+          detail
+            ? "line-clamp-2 text-[12px] leading-[13px]"
+            : title.length <= 34
+              ? "line-clamp-2 text-[15px] leading-[17px]"
+              : title.length <= 44
+                ? "line-clamp-2 text-[13px] leading-[16px]"
+                : "line-clamp-3 text-[11px] leading-[12px]",
           "w-full font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]",
-          title.length <= 34
-            ? "text-[15px] leading-[1.2]"
-            : title.length <= 44
-              ? "text-[13px] leading-[1.2]"
-              : "text-[11px] leading-[1.08]",
           className,
         )}
         title={title}
@@ -30,7 +31,10 @@ export function SessionCardText({
         {title}
       </span>
       {detail ? (
-        <span className="truncate text-[10.5px] leading-[1.3] text-slate-400" title={detail}>
+        <span
+          className="truncate shrink-0 text-[10.5px] leading-[12px] text-slate-400"
+          title={detail}
+        >
           {detail}
         </span>
       ) : null}

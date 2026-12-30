@@ -359,3 +359,30 @@ describe("goal map", () => {
     expect([start0("busy"), start0("quiet")]).toEqual([true, false]);
   });
 });
+
+it("keeps folder trunks and draws the whole selected branch in the quieter view", () => {
+  const quiet = layout(some, [], { allWires: false });
+  expect(keys(quiet)).toEqual(["folder:dev", "folder:left", "folder:right"]);
+  const focused = layout(some, [], { allWires: false, picked: "one" });
+  expect(keys(focused)).toEqual([...keys(quiet), "goal:one", "one:b"]);
+  const start = focused.folders.find((f) => f.folder.id === "left")!;
+  expect(focused.lines.find((l) => l.key === "goal:one")!.d).toMatch(
+    new RegExp(`^M${start.x} ${start.y}`),
+  );
+});
+
+it("shares a narrow title bar with saved goals and keeps worker controls reachable", () => {
+  const placed = goal("saved", [task("e")], { place: { dx: 100, dy: -10 } });
+  const other = goal("other", [task("f")]);
+  const map = layout([placed, other], [], {
+    badges: new Map([
+      ["saved", "2 · 1/5"],
+      ["other", "3 · 2/12"],
+    ]),
+  });
+  const [a, b] = map.dots.toSorted((a, b) => a.x - b.x);
+  expect(a!.badge).toBeGreaterThan(0);
+  expect(b!.badge).toBeGreaterThan(0);
+  expect(a!.x + 11 + a!.badge + a!.labelWidth).toBeLessThan(b!.x - 7);
+  expect(b!.x + 11 + b!.badge + b!.labelWidth).toBeLessThan(right.x + right.width);
+});

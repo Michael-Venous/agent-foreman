@@ -7,11 +7,11 @@ import { Button } from "../ui/button";
 import { GoalDetails, GoalForm, TONES } from "./Goals";
 import { nextStep } from "./checkSummary";
 import { folderText, waitsElsewhere, type GoalFolder, type GoalTree } from "./goalFolders";
-import { fitName, GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
+import { COMPACT_BADGE, fitName, GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
 import { goalAction, toggleFolder, toggleWorkers, type Goal } from "./goalsStore";
 import { goalsBefore, openNeeds, type GoalTone } from "./goalStatus";
 import type { GoalWorkers } from "./goalWorkers";
-import type { GraphPoint } from "@t3tools/shared/nodeFrames";
+import { NODE_SIZE, NODE_INSET, type GraphPoint } from "@t3tools/shared/nodeFrames";
 
 const DASH: Partial<Record<GoalTone, string>> = {
   working: "8 6",
@@ -71,6 +71,7 @@ const GOAL_SIZE = { scale: "calc(0.5 + var(--port-scale, 1) / 2)" } as CSSProper
 /** The folders' junctions, the goals, and the lines in the gaps between cards. */
 export const GoalDots = memo(function GoalDots(props: {
   readonly map: GoalMapLayout;
+  readonly positions?: Readonly<Record<string, GraphPoint>>;
   readonly tree: GoalTree;
   readonly goals: readonly Goal[];
   readonly names: boolean;
@@ -157,7 +158,7 @@ export const GoalDots = memo(function GoalDots(props: {
               <span
                 aria-hidden
                 data-paused-glyph
-                className="absolute -right-0.5 -bottom-0.5 flex size-2.5 items-center justify-center gap-[1.5px] rounded-[2px] bg-[#0a0d12] ring-1 ring-(--goal)"
+                className="absolute -right-[2px] -bottom-[2px] flex size-[9px] items-center justify-center gap-[1.5px] rounded-[2px] bg-[#0a0d12] ring-1 ring-(--goal)"
               >
                 <span className="h-1.5 w-[1.5px] rounded-full bg-(--goal)" />
                 <span className="h-1.5 w-[1.5px] rounded-full bg-(--goal)" />
@@ -217,8 +218,8 @@ export const GoalDots = memo(function GoalDots(props: {
             <span
               style={GOAL_SIZE}
               className={cn(
-                "relative flex size-3.5 items-center justify-center border-(--goal) bg-[#0a0d12] shadow-[0_0_0_2px_#0a0d12] transition-transform group-hover/goal:scale-125 group-focus-visible/goal:ring-2 group-focus-visible/goal:ring-blue-400",
-                paused ? "rounded-[4px] border-2" : "rounded-full border-[3px]",
+                "relative flex size-[13px] items-center justify-center border-(--goal) bg-[#0a0d12] shadow-[0_0_0_2px_#0a0d12] transition-transform group-hover/goal:scale-125 group-focus-visible/goal:ring-2 group-focus-visible/goal:ring-blue-400",
+                paused ? "rounded-[4px] border-2" : "rounded-full border-2",
                 dot.tone === "draft" ? "border-2 border-dashed" : null,
                 on ? "scale-125 bg-(--goal)" : null,
               )}
@@ -243,7 +244,7 @@ export const GoalDots = memo(function GoalDots(props: {
                 <span className={cn(NEEDS, "-top-1.5 -right-1.5 bg-slate-400")} />
               ) : null}
             </span>
-            {props.names && dot.labelWidth > 0 ? (
+            {props.names ? (
               <span
                 style={
                   {
@@ -252,7 +253,8 @@ export const GoalDots = memo(function GoalDots(props: {
                   } as CSSProperties
                 }
                 className={cn(
-                  "absolute left-(--name-at) max-w-(--room) overflow-hidden whitespace-nowrap rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-4 font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
+                  !dot.labelWidth && "hidden group-hover/goal:block group-focus-visible/goal:block",
+                  "absolute left-(--name-at) max-w-(--room) overflow-hidden whitespace-nowrap rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-[16px] font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
                   on
                     ? "text-white underline decoration-(--goal) underline-offset-2"
                     : paused
@@ -271,6 +273,44 @@ export const GoalDots = memo(function GoalDots(props: {
           </div>
         );
       })}
+      {/* When a crowded header cannot name the goal, use its first folded slot
+          for the name and a direct way to show those sessions. */}
+      {props.names &&
+        dots.map((dot) => {
+          const workers = props.workers?.get(dot.goal.id);
+          if (!workers || dot.labelWidth >= 60 || props.shownWorkers?.has(dot.goal.id)) return null;
+          const at = workers.nodes
+            .flatMap((id) => props.positions?.[id] ?? [])
+            .toSorted((a, b) => a.y - b.y || a.x - b.x)[0];
+          if (!at) return null;
+          return (
+            <button
+              key={`summary:${dot.goal.id}`}
+              type="button"
+              data-graph-ui
+              title={`${dot.goal.title}. ${workers.title}. Show sessions`}
+              onClick={() => toggleWorkers(dot.goal.id)}
+              style={{
+                left: at.x + NODE_INSET,
+                top: at.y + NODE_INSET,
+                width: NODE_SIZE.width - 2 * NODE_INSET,
+                height: NODE_SIZE.height - 2 * NODE_INSET,
+              }}
+              className="absolute z-[1] flex cursor-pointer flex-col justify-center gap-[5px] rounded-[9px] border border-dashed border-slate-600/70 bg-slate-800/40 px-[10px] text-left text-slate-300 hover:bg-slate-700/60 focus-visible:ring-2 focus-visible:ring-blue-400"
+            >
+              <span className="line-clamp-2 text-[13px] leading-[15px] font-medium">
+                {dot.name}
+              </span>
+              <span
+                className="flex items-center gap-[3px] text-[11px] leading-[14px]"
+                style={{ color: GOAL_COLOR[workers.tone] }}
+              >
+                <ChevronRightIcon className="size-[12px]" />
+                Show {workers.nodes.length} {workers.nodes.length === 1 ? "session" : "sessions"}
+              </span>
+            </button>
+          );
+        })}
       {props.names
         ? dots.map((dot) => {
             const workers = dot.badge > 0 ? props.workers?.get(dot.goal.id) : undefined;
@@ -297,15 +337,15 @@ export const GoalDots = memo(function GoalDots(props: {
                   } as CSSProperties
                 }
                 className={cn(
-                  "absolute z-[6] flex h-4 cursor-pointer items-center justify-center gap-0.5 rounded-full border border-(--goal) text-[10px] leading-none font-medium whitespace-nowrap tabular-nums outline-none hover:brightness-125 focus-visible:ring-2 focus-visible:ring-blue-400",
+                  "absolute z-[6] flex h-[16px] cursor-pointer items-center justify-center gap-0.5 rounded-full border border-(--goal) text-[10px] leading-none font-medium whitespace-nowrap tabular-nums outline-none hover:brightness-125 focus-visible:ring-2 focus-visible:ring-blue-400",
                   stands ? "bg-(--goal) text-[#0a0d12]" : "bg-[#0a0d12] text-slate-200",
                 )}
               >
                 <ChevronRightIcon
                   aria-hidden
-                  className={cn("size-2.5 shrink-0 transition-transform", shown && "rotate-90")}
+                  className={cn("size-[10px] shrink-0 transition-transform", shown && "rotate-90")}
                 />
-                {workers.text}
+                {dot.badge === COMPACT_BADGE ? workers.nodes.length : workers.text}
               </button>
             );
           })

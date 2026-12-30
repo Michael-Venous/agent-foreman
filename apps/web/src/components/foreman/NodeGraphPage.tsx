@@ -6,6 +6,7 @@ import { taskOfSession, unloadedSession } from "./goalStatus";
 import { shortWait } from "./checkSummary";
 import { SessionCardText } from "./SessionCardText";
 import { folderPath, goalTree } from "./goalFolders";
+import { tidyGraph } from "./tidyGraph";
 import { layoutGoals } from "./goalMap";
 import { goalWorkers } from "./goalWorkers";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
@@ -159,12 +160,14 @@ function writeSavedViewport(workspaceId: string, view: ViewportState): void {
 interface NodeGridSettings {
   readonly enabled: boolean;
   readonly visible: boolean;
+  readonly allWires: boolean;
   readonly size: number;
 }
 
 const DEFAULT_GRID: NodeGridSettings = {
   enabled: true,
   visible: true,
+  allWires: false,
   size: DEFAULT_NODE_GRID_SIZE,
 };
 
@@ -183,6 +186,7 @@ function readNodeGrid(): NodeGridSettings {
       return {
         enabled: raw.enabled,
         visible: raw.visible,
+        allWires: raw.allWires === true,
         size: Math.max(4, Math.min(200, Math.round(raw.size))),
       };
     }
@@ -534,6 +538,7 @@ export function NodeGraphPage() {
     const clean: NodeGridSettings = {
       enabled: next.enabled,
       visible: next.visible,
+      allWires: next.allWires,
       size: Math.max(4, Math.min(200, Math.round(next.size) || DEFAULT_NODE_GRID_SIZE)),
     };
     setGridState(clean);
@@ -936,6 +941,7 @@ export function NodeGraphPage() {
         folded,
         badges,
         moving: goalDrag,
+        allWires: grid.allWires,
       }),
     [
       annotations,
@@ -944,6 +950,7 @@ export function NodeGraphPage() {
       folded,
       folders,
       goalDrag,
+      grid.allWires,
       junctions,
       managerId,
       nodeOfThread,
@@ -2980,7 +2987,15 @@ export function NodeGraphPage() {
   const handleAutoLayout = async () => {
     const before = captureVisualSnapshot();
     try {
-      const next = await nodeGraphApi.autoLayout(selectedWorkspaceId);
+      // The server's tree layout is for free-standing sessions. It knows nothing about
+      // folded workers or the space taken by notes and nested frames.
+      const next = before.annotations.length
+        ? await nodeGraphApi.applyVisualEdit(
+            before,
+            tidyGraph(before, managerNode, new Set(folders.folders.map((f) => f.id)), folded),
+            selectedWorkspaceId,
+          )
+        : await nodeGraphApi.autoLayout(selectedWorkspaceId);
       pushUndo(before, {
         positions: Object.fromEntries(
           next.nodes.flatMap(({ nodeId, x, y }) =>
@@ -3182,7 +3197,7 @@ export function NodeGraphPage() {
         onClick={(e) => e.stopPropagation()}
         className={cn(
           "relative flex h-full w-full flex-col overflow-hidden bg-background text-foreground",
-          !isPopout && "max-w-[1440px] rounded-2xl border border-border/90 shadow-2xl",
+          !isPopout && "rounded-2xl border border-border/90 shadow-2xl",
         )}
       >
         {/* Interactive Infinite Canvas (edge-to-edge, HAPI-style floating controls overlaid) */}
@@ -3229,7 +3244,7 @@ export function NodeGraphPage() {
             grid.visible
               ? {
                   backgroundImage:
-                    "radial-gradient(circle, rgba(148,163,184,0.22) 1px, transparent 1px)",
+                    "radial-gradient(circle, rgba(148,163,184,0.12) 1px, transparent 1px)",
                   backgroundSize: `${grid.size * viewport.scale}px ${grid.size * viewport.scale}px`,
                   backgroundPosition: `${viewport.x}px ${viewport.y}px`,
                 }
@@ -3393,6 +3408,14 @@ export function NodeGraphPage() {
                       />
                       <span>Show grid</span>
                     </label>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={grid.allWires}
+                        onChange={(e) => setGrid({ ...grid, allWires: e.target.checked })}
+                      />
+                      <span>Show all goal wires</span>
+                    </label>
                     <label className="flex items-center justify-between gap-2">
                       <span>Grid size</span>
                       <input
@@ -3423,7 +3446,7 @@ export function NodeGraphPage() {
               <button
                 type="button"
                 onClick={() => void handleAutoLayout()}
-                title="Auto-arrange nodes (hierarchy + grid)"
+                title="Tidy nodes and frames · Undo with Ctrl+Z"
                 aria-label="Auto-arrange nodes"
                 className="hidden h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:flex"
               >
@@ -3792,7 +3815,7 @@ export function NodeGraphPage() {
                     openNodeContextMenu(node.nodeId, e.clientX, e.clientY);
                   }}
                   className={cn(
-                    "group absolute flex cursor-pointer flex-col justify-between gap-1 rounded-xl border px-2.5 pt-1.5 pb-2 shadow-xs",
+                    "group absolute flex cursor-pointer flex-col justify-between gap-[2px] rounded-[10px] border px-[10px] py-[6px] shadow-xs",
                     status.cardClass,
                     isLinkTarget
                       ? "border-blue-400 ring-2 ring-blue-400"
@@ -3832,9 +3855,9 @@ export function NodeGraphPage() {
                     className={status.kind === "frozen" ? "text-slate-300" : "text-slate-100"}
                   />
 
-                  {/* Simplified Footer: Status dot/icon + label + recency | Provider pill */}
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-none">
+                  {/* Fixed footer height keeps all three title lines clear at larger UI text sizes. */}
+                  <div className="flex h-[18px] shrink-0 items-center justify-between gap-[4px]">
+                    <div className="flex min-w-0 items-center gap-[5px] text-[11.5px] leading-none">
                       {status.kind === "frozen" ? (
                         <SnowflakeIcon
                           className="size-3 shrink-0 text-slate-100"
@@ -3842,20 +3865,20 @@ export function NodeGraphPage() {
                         />
                       ) : (
                         <span
-                          className="relative flex size-2 shrink-0 items-center justify-center"
+                          className="relative flex size-[7px] shrink-0 items-center justify-center"
                           title={nodeLabel}
                         >
                           {status.pingClass ? (
                             <span
                               className={cn(
-                                "absolute inline-flex size-full animate-ping rounded-full opacity-75",
+                                "absolute inline-flex size-full rounded-full motion-safe:animate-ping opacity-50",
                                 status.pingClass,
                               )}
                             />
                           ) : null}
                           <span
                             className={cn(
-                              "relative inline-flex size-2 rounded-full",
+                              "relative inline-flex size-full rounded-full",
                               status.dotClass,
                             )}
                           />
@@ -3871,43 +3894,54 @@ export function NodeGraphPage() {
                       {recency && !work ? (
                         <>
                           <span className="shrink-0 text-slate-600">·</span>
-                          <span className="shrink-0 tabular-nums text-[10.5px] text-slate-500">
+                          <span className="shrink-0 tabular-nums text-[11px] text-slate-400">
                             {recency}
                           </span>
                         </>
                       ) : null}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {/* On waiting work its symbol would look like the state. The goal has the button. */}
-                      {work && (work.paused || work.task.status !== "waiting") ? (
-                        <TaskPause goal={work.goal} task={work.task} onCard />
-                      ) : null}
-                      {goalForNode ? (
-                        <button
-                          type="button"
-                          data-graph-ui
-                          title={`Goal: ${goalForNode.title}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleGoal(goalForNode.id);
-                          }}
-                          aria-label={`Goal: ${goalForNode.title}`}
-                          className="rounded border border-violet-500/40 bg-violet-500/15 p-[2px] text-violet-300 hover:bg-violet-500/30"
-                        >
-                          <TargetIcon className="size-3" />
-                        </button>
-                      ) : activeAssignmentForNode ? (
-                        <span
-                          title={`Active manager assignment (${activeAssignmentForNode.id})`}
-                          className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-[2px] text-[9.5px] font-medium leading-none text-emerald-300"
-                        >
-                          Assigned
-                        </span>
-                      ) : null}
+                    <div className="flex shrink-0 items-center gap-[4px]">
+                      {/* Swap the provider for actions on hover. Keep the buttons in the tab
+                          order and always visible to touch users. */}
+                      <div
+                        className={cn(
+                          "flex items-center gap-[4px]",
+                          goalForNode &&
+                            "min-w-[44px] justify-end [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+                        )}
+                      >
+                        {/* On waiting work its symbol would look like the state. The goal has the button. */}
+                        {work && (work.paused || work.task.status !== "waiting") ? (
+                          <TaskPause goal={work.goal} task={work.task} onCard />
+                        ) : null}
+                        {goalForNode ? (
+                          <button
+                            type="button"
+                            data-graph-ui
+                            title={`Goal: ${goalForNode.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleGoal(goalForNode.id);
+                            }}
+                            aria-label={`Goal: ${goalForNode.title}`}
+                            className="rounded border border-violet-500/40 bg-violet-500/15 p-[2px] text-violet-300 hover:bg-violet-500/30"
+                          >
+                            <TargetIcon className="size-3" />
+                          </button>
+                        ) : activeAssignmentForNode ? (
+                          <span
+                            title={`Active manager assignment (${activeAssignmentForNode.id})`}
+                            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-[2px] text-[9.5px] font-medium leading-none text-emerald-300"
+                          >
+                            Assigned
+                          </span>
+                        ) : null}
+                      </div>
                       <span
                         className={cn(
-                          "shrink-0 rounded border px-1.5 py-[2px] text-[9.5px] font-medium leading-none",
-                          badge.className,
+                          "shrink-0 text-[11px] leading-none font-medium text-slate-400",
+                          goalForNode &&
+                            "absolute right-[10px] hidden [@media(hover:hover)]:block group-hover:invisible group-focus-within:invisible",
                         )}
                       >
                         {badge.label}
@@ -3934,6 +3968,7 @@ export function NodeGraphPage() {
 
             <GoalDots
               map={goalMap}
+              positions={positions}
               tree={folders}
               goals={goals}
               names={viewport.scale >= 0.45}

@@ -38,6 +38,7 @@ const RISE = 8;
 const JUNCTION = 9;
 /** Lines keep this far from what they pass. */
 const CLEAR = 8;
+export const COMPACT_BADGE = 30;
 const LABEL = { gap: 13, char: 6.3, max: 240, min: 34 };
 /** The strip under the goals' names, for lines that run side by side. */
 const STRIP = [23, 25, 27];
@@ -337,6 +338,8 @@ export interface GoalMapInput {
   readonly closed?: ReadonlySet<string>;
   /** The goal being read. Its lines to other frames show. */
   readonly picked?: string | null;
+  /** Otherwise draw the links inside a folder only for the goal being read or moved. */
+  readonly allWires?: boolean;
   readonly managerId: string | null;
   /** Every card on the graph, by node. */
   readonly positions: Readonly<Record<string, GraphPoint>>;
@@ -509,7 +512,9 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
       .map((e) => ({
         goal: e.goal,
         name: e.name,
-        x: enter(e.goal.id, e.anchor, top).x,
+        x: e.goal.place
+          ? positions[e.anchor]!.x + e.goal.place.dx
+          : enter(e.goal.id, e.anchor, top).x,
         y: positions[e.anchor]!.y,
       }))
       .toSorted((a, b) => a.x - b.x || b.y - a.y || a.goal.id.localeCompare(b.goal.id));
@@ -520,8 +525,11 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
     const wanted = wants.map(({ goal }) => badgeOf(goal));
     const used = wanted.reduce((sum, w) => sum + w, 0);
     // Without room for all badges, each goal's panel still opens its sessions.
-    const badges = slots + used <= room ? wanted : wanted.map(() => 0);
-    const labelOverhead = slots + (badges === wanted ? used : 0);
+    const compact = wanted.map((w) => (w ? COMPACT_BADGE : 0));
+    const compactUsed = compact.reduce<number>((sum, w) => sum + w, 0);
+    const badges =
+      slots + used <= room ? wanted : slots + compactUsed <= room ? compact : wanted.map(() => 0);
+    const labelOverhead = slots + badges.reduce<number>((sum, w) => sum + w, 0);
     const labels = fitLabels(
       wants.map(({ name }) => width(name)),
       Math.max(0, room - labelOverhead),
@@ -543,7 +551,11 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
       return { goal, x: xs[i]! + 9, y, labelWidth, badge: badges[i]! };
     });
   };
-  const place = (entries: readonly Entry[], auto: (rest: readonly Entry[]) => void) => {
+  const place = (
+    entries: readonly Entry[],
+    auto: (rest: readonly Entry[]) => void,
+    frame?: NodeAnnotation,
+  ) => {
     const rest = entries.filter(({ goal, name, anchor }) => {
       const at = positions[anchor]!;
       const spot =
@@ -552,6 +564,18 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
           : goal.place
             ? { x: at.x + goal.place.dx, y: at.y + goal.place.dy }
             : null;
+      // A saved dot in the title bar must share space with new neighbours and badges.
+      // Preserve free placements elsewhere and always follow a drag.
+      if (
+        frame &&
+        spot &&
+        spot !== input.moving &&
+        spot.y >= frame.y &&
+        spot.y <= frame.y + TITLE &&
+        spot.x >= frame.x &&
+        spot.x <= frame.x + frame.width
+      )
+        return true;
       if (spot)
         spots.set(goal.id, { x: spot.x, y: spot.y, labelWidth: width(name), badge: badgeOf(goal) });
       return !spot;
@@ -669,39 +693,51 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
     const mine = shown.filter((e) => e.home === folder.id);
     if (mine.length > 0) {
       const y = frame.y + TITLE / 2;
-      place(mine, (rest) => {
-        // Where the title bar is free, strictly after the title and inside the frame border.
-        const startX = (inTitle ? at.x + JUNCTION : titleEnd(frame)) + 4;
-        const endX = frame.x + frame.width - 6;
-        const band = { x: startX, y: y - 9, width: Math.max(0, endX - startX), height: 18 };
-        const around = above(`frame:${folder.id}`).add(folder.id);
-        const taken = [
-          ...solid.filter((other) => !("frameId" in other && other.frameId === folder.id)),
-          ...[...frames.values()].filter((f) => !around.has(f.id)),
-          ...children.map((c) => ({
-            ...{ x: c.at.x - JUNCTION, y: c.at.y - JUNCTION },
-            ...{ width: JUNCTION * 2, height: JUNCTION * 2 },
-          })),
-        ]
-          .filter((other) => hits(band, other))
-          .toSorted((a, b) => a.x - b.x);
-        const starts = [startX];
-        const ends: number[] = [];
-        for (const other of taken) {
-          ends.push(Math.max(starts.at(-1)!, other.x - 4));
-          starts.push(Math.max(starts.at(-1)!, other.x + other.width + 4));
-        }
-        ends.push(Math.max(starts.at(-1)!, endX));
-        const best = starts
-          .map((from, i) => ({ from, to: ends[i]! }))
-          .reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a));
-        for (const { goal, ...spot } of row(rest, best.from, best.to, y, frame.y + STRIP[0]!))
-          spots.set(goal.id, spot);
-      });
+      place(
+        mine,
+        (rest) => {
+          // Where the title bar is free, strictly after the title and inside the frame border.
+          const startX = (inTitle ? at.x + JUNCTION : titleEnd(frame)) + 4;
+          const endX = frame.x + frame.width - 6;
+          const band = { x: startX, y: y - 9, width: Math.max(0, endX - startX), height: 18 };
+          const around = above(`frame:${folder.id}`).add(folder.id);
+          const taken = [
+            ...solid.filter((other) => !("frameId" in other && other.frameId === folder.id)),
+            ...[...frames.values()].filter((f) => !around.has(f.id)),
+            ...children.map((c) => ({
+              ...{ x: c.at.x - JUNCTION, y: c.at.y - JUNCTION },
+              ...{ width: JUNCTION * 2, height: JUNCTION * 2 },
+            })),
+          ]
+            .filter((other) => hits(band, other))
+            .toSorted((a, b) => a.x - b.x);
+          const starts = [startX];
+          const ends: number[] = [];
+          for (const other of taken) {
+            ends.push(Math.max(starts.at(-1)!, other.x - 4));
+            starts.push(Math.max(starts.at(-1)!, other.x + other.width + 4));
+          }
+          ends.push(Math.max(starts.at(-1)!, endX));
+          const best = starts
+            .map((from, i) => ({ from, to: ends[i]! }))
+            .reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a));
+          for (const { goal, ...spot } of row(rest, best.from, best.to, y, frame.y + STRIP[0]!))
+            spots.set(goal.id, spot);
+        },
+        frame,
+      );
+      // Select before branching so the visible paths always include their shared stems.
+      const wired = mine.filter(
+        ({ goal }) =>
+          input.allWires !== false ||
+          goal.id === input.picked ||
+          goal.id === input.moving?.goalId ||
+          spots.get(goal.id)!.y !== y,
+      );
       const bus = inTitle ? frame.y + 4 : at.y;
       lines.push(
         ...branchOut(
-          mine.map(({ goal }) => {
+          wired.map(({ goal }) => {
             const spot = spots.get(goal.id)!;
             return {
               key: `goal:${goal.id}`,
@@ -712,7 +748,7 @@ export function layoutGoals(input: GoalMapInput): GoalMapLayout {
         ),
       );
       reach(
-        mine,
+        wired,
         folder.id,
         STRIP.map((h) => frame.y + h),
       );

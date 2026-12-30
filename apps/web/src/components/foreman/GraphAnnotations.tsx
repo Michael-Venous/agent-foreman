@@ -95,9 +95,9 @@ export const GraphAnnotationLayer = memo(function GraphAnnotationLayer({
               width: a.width,
               height: a.height,
               zIndex: a.kind === "frame" ? "auto" : 3,
-              borderColor: hex,
+              borderColor: isSelected ? hex : hex + (a.kind === "frame" ? "66" : "80"),
               borderWidth: isSelected ? 2 : 1,
-              background: `color-mix(in srgb, ${hex} ${a.kind === "frame" ? 8 : 14}%, #0a0d12)`,
+              background: `color-mix(in srgb, ${hex} ${a.kind === "frame" ? 6 : 10}%, #0a0d12)`,
             }}
           >
             {a.kind === "frame" ? (
@@ -157,24 +157,24 @@ export const GraphAnnotationLayer = memo(function GraphAnnotationLayer({
                 if (event.detail === 0) onSelect(a.id);
               }}
               onKeyDown={(event) => handleKeyDown(event, a)}
-              className={`pointer-events-auto absolute inset-x-0 top-0 min-w-0 cursor-move rounded-t-xl px-2 text-left focus-visible:outline-2 focus-visible:outline-blue-400 ${
+              className={`pointer-events-auto absolute inset-x-0 top-0 min-w-0 cursor-move rounded-t-xl px-[9px] text-left focus-visible:outline-2 focus-visible:outline-blue-400 ${
                 a.kind === "frame"
-                  ? "min-h-6 py-0.5 text-xs font-semibold"
-                  : "h-full min-h-10 overflow-hidden rounded-b-xl py-1.5 text-sm"
+                  ? "h-[26px] text-[13px] leading-[18px] font-semibold"
+                  : "h-full min-h-10 overflow-hidden rounded-b-xl py-[10px] text-[15px]"
               }`}
             >
               {a.kind === "frame" ? (
                 <span
                   data-annotation-label={a.id}
                   className="inline-block max-w-full truncate align-middle"
-                  style={{ color: hex }}
+                  style={{ color: `color-mix(in srgb, ${hex} 55%, white)` }}
                 >
                   {annotationLabel(a)}
                 </span>
               ) : (
                 <span
                   data-annotation-label={a.id}
-                  className="block h-full whitespace-pre-wrap break-words leading-relaxed text-slate-200"
+                  className="block h-full whitespace-pre-wrap break-words leading-[1.5] text-slate-200"
                 >
                   {a.text || "Text box"}
                 </span>

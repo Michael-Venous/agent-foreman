@@ -221,3 +221,27 @@ it("names a goal's session by its task and goal while its live record is missing
   badge.click();
   await vi.waitFor(() => expect(document.querySelector("[data-session-name]")).toBeNull());
 });
+
+it("remembers the wire preference across other grid changes", async () => {
+  const key = "foreman-node-grid-v1";
+  localStorage.setItem(key, JSON.stringify({ size: 20, enabled: true, visible: true }));
+  try {
+    const { screen } = await openMap();
+    await using _ = screen;
+    vi.mocked(window.requestAnimationFrame).mockRestore();
+    document.querySelector<HTMLButtonElement>('[aria-label="Grid settings"]')!.click();
+    const option = (name: string) =>
+      Array.from(document.querySelectorAll("label"))
+        .find((label) => label.textContent === name)
+        ?.querySelector("input");
+    await vi.waitFor(() => expect(option("Show all goal wires")?.checked).toBe(false));
+    flushSync(() => option("Show all goal wires")!.click());
+    flushSync(() => option("Show grid")!.click());
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      visible: false,
+      allWires: true,
+    });
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
