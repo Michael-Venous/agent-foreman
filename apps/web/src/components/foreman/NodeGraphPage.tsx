@@ -7,8 +7,7 @@ import { shortWait } from "./checkSummary";
 import { SessionCardText } from "./SessionCardText";
 import { folderPath, goalTree } from "./goalFolders";
 import { tidyGraph } from "./tidyGraph";
-import { layoutGoals } from "./goalMap";
-import { goalWorkers } from "./goalWorkers";
+import { GOAL_COLOR, layoutGoals } from "./goalMap";
 import { GoalDots, GoalHint, GoalLines, GoalPanel, type GoalPanelState } from "./GoalMap";
 import { SystemsButton } from "./Systems";
 import { useNavigate } from "@tanstack/react-router";
@@ -617,14 +616,7 @@ export function NodeGraphPage() {
   );
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const hoveredNodeIdRef = useRef<string | null>(null);
-  const {
-    board: goalBoard,
-    open: goalsOpen,
-    tab,
-    picked,
-    graphOpened,
-    shownWorkers,
-  } = useLiveGoals();
+  const { board: goalBoard, open: goalsOpen, tab, picked, graphOpened } = useLiveGoals();
   const [taskLayout] = useTaskLayout();
   const inDrawer = goalsOpen && tab === "goals" && taskLayout !== "queue";
   const { closedFolders } = graphOpened;
@@ -894,77 +886,53 @@ export function NodeGraphPage() {
     () => goalTree(goals, annotations, nodeOfThread),
     [annotations, goals, nodeOfThread],
   );
-  // Temporary sessions fold into their goal. Only their cards do: their places, their frames and
-  // the goals in those frames stay as they are.
-  const workers = useMemo(() => {
-    const keep = new Set([
-      ...edges.flatMap((e) => [e.owner, e.child]),
-      ...(snapshot?.assignments ?? []).flatMap((a) =>
-        a.status === "active" ? [a.ownerId, a.childId] : [],
-      ),
-      ...Object.keys(snapshot?.frozen ?? {}),
-      ...[managerId, ...goals.map((g) => g.managerId)].flatMap((id) =>
-        id ? [nodeOfThread(id)] : [],
-      ),
-      ...shells.flatMap((s) => (s.pinnedAt ? [nodeOfThread(s.id)] : [])),
-    ]);
-    const onGraph = new Set(snapshot?.nodes.map((n) => n.nodeId));
-    return goalWorkers(goals, nodeOfThread, onGraph, keep);
-  }, [edges, goals, managerId, nodeOfThread, shells, snapshot]);
-  const badges = useMemo(() => new Map([...workers].map(([id, w]) => [id, w.text])), [workers]);
-  const folded = useMemo(
-    () => new Set([...workers].flatMap(([id, w]) => (shownWorkers.has(id) ? [] : w.nodes))),
-    [shownWorkers, workers],
-  );
-  const foldedRef = useRef(folded);
-  foldedRef.current = folded;
-  // Nothing can happen to a card that isn't there, such as Delete on an old selection.
-  useEffect(() => {
-    if (hoveredNodeIdRef.current && folded.has(hoveredNodeIdRef.current))
-      hoveredNodeIdRef.current = null;
-    setSelectedNodes((old) =>
-      old.some((id) => folded.has(id)) ? old.filter((id) => !folded.has(id)) : old,
-    );
-    setContextMenu((old) => (old?.nodeId && folded.has(old.nodeId) ? null : old));
-  }, [folded]);
+  const [inspectedThread, setInspectedThread] = useState<string | null>(null);
+  const [previewGoal, setPreviewGoal] = useState<string | null>(null);
+  // A hover traces the path without opening a panel or changing saved selection.
+  const tracedGoal = goalDrag?.goalId ?? previewGoal ?? pickedGoal;
   const goalMap = useMemo(
     () =>
       layoutGoals({
         tree: folders,
         closed: closedFolders,
-        picked: pickedGoal,
+        picked: tracedGoal,
         managerId,
         positions,
         annotations,
         junctions,
         nodeOf: nodeOfThread,
-        folded,
-        badges,
         moving: goalDrag,
         allWires: grid.allWires,
       }),
     [
       annotations,
-      badges,
       closedFolders,
-      folded,
       folders,
       goalDrag,
       grid.allWires,
       junctions,
       managerId,
       nodeOfThread,
-      pickedGoal,
+      tracedGoal,
       positions,
     ],
   );
   const goalDots = goalMap.dots;
+  const trace = goalDots.find((dot) => dot.goal.id === tracedGoal);
+  const bySession = useMemo(() => {
+    const links = new Map<string, typeof goalDots>();
+    for (const dot of goalDots) {
+      for (const node of dot.sessions) links.set(node, [...(links.get(node) ?? []), dot]);
+    }
+    return links;
+  }, [goalDots]);
   // The goals panel shows a picked goal itself when it is open.
   const goalPanel: GoalPanelState | null =
     goalForm ?? (pickedGoal && !inDrawer ? { goalId: pickedGoal } : null);
   const openDot = goalPanel?.goalId ? goalDots.find((d) => d.goal.id === goalPanel.goalId) : null;
   const goalPanelAt = openDot ?? (goalPanel?.goalId === null ? goalPanel.at : null);
   const goalPanelShown = Boolean(goalPanelAt);
+  useEffect(() => setInspectedThread(null), [openDot?.goal.id]);
   const activeGoals = useMemo(
     () =>
       [pickedGoal, goalDrag?.goalId, goalDrag?.over?.kind === "goal" && goalDrag.over.id].filter(
@@ -974,6 +942,7 @@ export function NodeGraphPage() {
   );
   const toggleGoal = useCallback(
     (goalId: string) => {
+      setPreviewGoal(null);
       setGoalForm(null);
       selectGoal(goalId === pickedGoal ? null : goalId);
     },
@@ -1766,7 +1735,6 @@ export function NodeGraphPage() {
   const nodeAtPoint = useCallback((point: GraphPoint): string | null => {
     const entries = Object.entries(positionsRef.current).reverse();
     for (const [id, p] of entries) {
-      if (foldedRef.current.has(id)) continue;
       if (point.x >= p.x && point.x <= p.x + CARD_W && point.y >= p.y && point.y <= p.y + CARD_H) {
         return id;
       }
@@ -1779,7 +1747,7 @@ export function NodeGraphPage() {
       const k = viewportRef.current.scale;
       const radius = Math.max(20, 14 / k);
       for (const [id] of Object.entries(positionsRef.current).reverse()) {
-        const pp = foldedRef.current.has(id) ? null : portPoint(id, direction);
+        const pp = portPoint(id, direction);
         if (pp && Math.hypot(point.x - pp.x, point.y - pp.y) <= radius) return id;
       }
       // Also accept dropping directly onto a node card body for connecting
@@ -2287,7 +2255,6 @@ export function NodeGraphPage() {
       const hits = Object.keys(positionsRef.current).filter((id) => {
         const p = positionsRef.current[id]!;
         return (
-          !foldedRef.current.has(id) &&
           p.x <= rect.x + rect.width &&
           p.x + CARD_W >= rect.x &&
           p.y <= rect.y + rect.height &&
@@ -2988,11 +2955,11 @@ export function NodeGraphPage() {
     const before = captureVisualSnapshot();
     try {
       // The server's tree layout is for free-standing sessions. It knows nothing about
-      // folded workers or the space taken by notes and nested frames.
+      // the space taken by notes and nested frames.
       const next = before.annotations.length
         ? await nodeGraphApi.applyVisualEdit(
             before,
-            tidyGraph(before, managerNode, new Set(folders.folders.map((f) => f.id)), folded),
+            tidyGraph(before, managerNode, new Set(folders.folders.map((f) => f.id))),
             selectedWorkspaceId,
           )
         : await nodeGraphApi.autoLayout(selectedWorkspaceId);
@@ -3748,7 +3715,6 @@ export function NodeGraphPage() {
 
             {/* Thread / Session Cards, just inside their 200x80 (10x4) grid cells */}
             {(snapshot?.nodes ?? []).map((node) => {
-              if (folded.has(node.nodeId)) return null;
               const pos = positions[node.nodeId] ?? { x: 0, y: 0 };
               const legacy = snapshot?.legacyMeta[node.nodeId];
               const liveShell =
@@ -3776,8 +3742,13 @@ export function NodeGraphPage() {
               const activeAssignmentForNode = (snapshot?.assignments ?? []).find(
                 (a) => a.childId === node.nodeId && a.status === "active",
               );
-              const work = taskOfSession(goals, node.nodeId);
-              const goalForNode = work?.goal ?? null;
+              const work = taskOfSession(goals, threadOfNode(node.nodeId));
+              const links = bySession.get(node.nodeId) ?? [];
+              const related =
+                inspectedThread && openDot
+                  ? nodeOfThread(inspectedThread) === node.nodeId
+                  : trace?.sessions.includes(node.nodeId);
+              const primary = links.find((dot) => dot.goal.id === work?.goal.id) ?? links[0];
               // A running turn or a frozen session says more than its paused task.
               const resting = work?.paused && !status.pingClass && !isFrozen;
               // A quiet session says what its task waits for.
@@ -3795,6 +3766,7 @@ export function NodeGraphPage() {
                 <div
                   key={node.nodeId}
                   data-node-id={node.nodeId}
+                  data-traced-goal={related ? tracedGoal : undefined}
                   style={{
                     left: pos.x + NODE_INSET,
                     top: pos.y + NODE_INSET,
@@ -3802,11 +3774,17 @@ export function NodeGraphPage() {
                     height: CARD_H - NODE_INSET * 2,
                     zIndex: 2,
                     contain: "layout style",
+                    ...(trace && related && !isSelected && !isOwnerActive && !isLinkTarget
+                      ? { outline: `2px solid ${GOAL_COLOR[trace.tone]}`, outlineOffset: 1 }
+                      : {}),
                   }}
-                  onPointerEnter={() => {
+                  onPointerEnter={(event) => {
                     hoveredNodeIdRef.current = node.nodeId;
+                    if (primary && event.pointerType === "mouse" && !event.buttons && !pickedGoal)
+                      setPreviewGoal(primary.goal.id);
                   }}
                   onPointerLeave={() => {
+                    setPreviewGoal(null);
                     if (hoveredNodeIdRef.current === node.nodeId) hoveredNodeIdRef.current = null;
                   }}
                   onContextMenu={(e) => {
@@ -3851,11 +3829,55 @@ export function NodeGraphPage() {
 
                   <SessionCardText
                     title={title}
-                    detail={unloaded?.goal}
+                    detail={links.length ? undefined : unloaded?.goal}
+                    compact={links.length > 0}
                     className={status.kind === "frozen" ? "text-slate-300" : "text-slate-100"}
                   />
 
-                  {/* Fixed footer height keeps all three title lines clear at larger UI text sizes. */}
+                  {links.length > 0 ? (
+                    <div className="flex h-[14px] shrink-0 items-center gap-[6px]">
+                      {links.map((dot) => {
+                        const tasks = dot.goal.tasks.filter(
+                          (t) =>
+                            t.status !== "cancelled" &&
+                            t.threadId &&
+                            nodeOfThread(t.threadId) === node.nodeId,
+                        );
+                        const description = [
+                          dot.goal.title,
+                          ...tasks.filter((t) => t.status !== "done").map((t) => t.title),
+                        ].join("\n");
+                        return (
+                          <button
+                            key={dot.goal.id}
+                            type="button"
+                            data-graph-ui
+                            data-session-goal={dot.goal.id}
+                            title={description}
+                            aria-label={`Goal: ${dot.goal.title}`}
+                            aria-expanded={pickedGoal === dot.goal.id}
+                            onPointerEnter={(event) => {
+                              if (event.pointerType === "mouse" && !event.buttons)
+                                setPreviewGoal(dot.goal.id);
+                            }}
+                            onFocus={() => setPreviewGoal(dot.goal.id)}
+                            onBlur={() => setPreviewGoal(null)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setPreviewGoal(null);
+                              toggleGoal(dot.goal.id);
+                            }}
+                            style={{ color: GOAL_COLOR[dot.tone] }}
+                            className="flex min-w-0 items-center gap-[4px] rounded-sm text-left text-[11px] leading-[14px] font-medium hover:underline focus-visible:ring-1"
+                          >
+                            <TargetIcon className="size-[11px] shrink-0" />
+                            <span className="truncate">{dot.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  {/* Footer */}
                   <div className="flex h-[18px] shrink-0 items-center justify-between gap-[4px]">
                     <div className="flex min-w-0 items-center gap-[5px] text-[11.5px] leading-none">
                       {status.kind === "frozen" ? (
@@ -3900,50 +3922,19 @@ export function NodeGraphPage() {
                         </>
                       ) : null}
                     </div>
-                    <div className="flex shrink-0 items-center gap-[4px]">
-                      {/* Swap the provider for actions on hover. Keep the buttons in the tab
-                          order and always visible to touch users. */}
-                      <div
-                        className={cn(
-                          "flex items-center gap-[4px]",
-                          goalForNode &&
-                            "min-w-[44px] justify-end [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
-                        )}
-                      >
-                        {/* On waiting work its symbol would look like the state. The goal has the button. */}
-                        {work && (work.paused || work.task.status !== "waiting") ? (
-                          <TaskPause goal={work.goal} task={work.task} onCard />
-                        ) : null}
-                        {goalForNode ? (
-                          <button
-                            type="button"
-                            data-graph-ui
-                            title={`Goal: ${goalForNode.title}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleGoal(goalForNode.id);
-                            }}
-                            aria-label={`Goal: ${goalForNode.title}`}
-                            className="rounded border border-violet-500/40 bg-violet-500/15 p-[2px] text-violet-300 hover:bg-violet-500/30"
-                          >
-                            <TargetIcon className="size-3" />
-                          </button>
-                        ) : activeAssignmentForNode ? (
-                          <span
-                            title={`Active manager assignment (${activeAssignmentForNode.id})`}
-                            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-[2px] text-[9.5px] font-medium leading-none text-emerald-300"
-                          >
-                            Assigned
-                          </span>
-                        ) : null}
-                      </div>
-                      <span
-                        className={cn(
-                          "shrink-0 text-[11px] leading-none font-medium text-slate-400",
-                          goalForNode &&
-                            "absolute right-[10px] hidden [@media(hover:hover)]:block group-hover:invisible group-focus-within:invisible",
-                        )}
-                      >
+                    <div className="flex shrink-0 items-center gap-[5px]">
+                      {work && (work.paused || work.task.status !== "waiting") ? (
+                        <TaskPause goal={work.goal} task={work.task} onCard />
+                      ) : null}
+                      {activeAssignmentForNode ? (
+                        <span
+                          title={`Active manager assignment (${activeAssignmentForNode.id})`}
+                          className="text-[10px] font-medium text-emerald-300"
+                        >
+                          Assigned
+                        </span>
+                      ) : null}
+                      <span className="text-[11px] leading-none font-medium text-slate-400">
                         {badge.label}
                       </span>
                     </div>
@@ -3968,13 +3959,12 @@ export function NodeGraphPage() {
 
             <GoalDots
               map={goalMap}
-              positions={positions}
               tree={folders}
               goals={goals}
               names={viewport.scale >= 0.45}
-              workers={workers}
-              shownWorkers={shownWorkers}
               active={activeGoals}
+              preview={previewGoal}
+              onPreview={setPreviewGoal}
               onToggle={toggleGoal}
             />
             {goalHint ? <GoalHint {...goalHint} scale={viewport.scale} /> : null}
@@ -3984,12 +3974,14 @@ export function NodeGraphPage() {
             <GoalPanel
               key={goalPanel.goalId ?? `new:${goalPanel.session}`}
               panel={goalPanel}
+              sessionMap={{
+                name: (id) => nodeTitle(nodeOfThread(id)),
+                highlight: setInspectedThread,
+              }}
               goal={openDot?.goal ?? null}
               goals={goals}
               tone={openDot?.tone ?? "draft"}
               label={openDot?.label ?? "Draft"}
-              workers={goalPanel.goalId ? workers.get(goalPanel.goalId) : undefined}
-              workersShown={goalPanel.goalId !== null && shownWorkers.has(goalPanel.goalId)}
               at={{
                 x: viewport.x + goalPanelAt.x * viewport.scale,
                 y: viewport.y + goalPanelAt.y * viewport.scale,

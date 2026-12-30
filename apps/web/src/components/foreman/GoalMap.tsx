@@ -1,17 +1,16 @@
-import { ChevronRightIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, FolderIcon, FolderOpenIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 import { cn } from "~/lib/utils";
 
 import { Button } from "../ui/button";
-import { GoalDetails, GoalForm, TONES } from "./Goals";
+import { GoalDetails, GoalForm, type SessionMap, TONES } from "./Goals";
 import { nextStep } from "./checkSummary";
-import { folderText, waitsElsewhere, type GoalFolder, type GoalTree } from "./goalFolders";
-import { COMPACT_BADGE, fitName, GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
-import { goalAction, toggleFolder, toggleWorkers, type Goal } from "./goalsStore";
+import { folderText, waitsElsewhere, type GoalTree } from "./goalFolders";
+import { fitName, GOAL_COLOR, type GoalLine, type GoalMapLayout } from "./goalMap";
+import { goalAction, toggleFolder, type Goal } from "./goalsStore";
 import { goalsBefore, openNeeds, type GoalTone } from "./goalStatus";
-import type { GoalWorkers } from "./goalWorkers";
-import { NODE_SIZE, NODE_INSET, type GraphPoint } from "@t3tools/shared/nodeFrames";
+import type { GraphPoint } from "@t3tools/shared/nodeFrames";
 
 const DASH: Partial<Record<GoalTone, string>> = {
   working: "8 6",
@@ -53,15 +52,6 @@ export const GoalLines = memo(function GoalLines({ lines }: { lines: readonly Go
   );
 });
 
-/** "3 temporary sessions": a closed folder has no goals on screen to say so. */
-function foldedIn(folder: GoalFolder, workers?: ReadonlyMap<string, GoalWorkers>): string | null {
-  const count = (f: GoalFolder): number =>
-    f.goals.reduce((sum, g) => sum + (workers?.get(g.id)?.nodes.length ?? 0), 0) +
-    f.folders.reduce((sum, inner) => sum + count(inner), 0);
-  const all = count(folder);
-  return all > 0 ? `${all} temporary ${all === 1 ? "session" : "sessions"}` : null;
-}
-
 /** The dot on what holds something the owner has to check. It is amber when that holds work up. */
 const NEEDS = "absolute size-2 rounded-full shadow-[0_0_0_2px_#0a0d12]";
 /** Zoomed out, junctions grow away from the goals below them, and goals grow half as much. */
@@ -71,15 +61,13 @@ const GOAL_SIZE = { scale: "calc(0.5 + var(--port-scale, 1) / 2)" } as CSSProper
 /** The folders' junctions, the goals, and the lines in the gaps between cards. */
 export const GoalDots = memo(function GoalDots(props: {
   readonly map: GoalMapLayout;
-  readonly positions?: Readonly<Record<string, GraphPoint>>;
   readonly tree: GoalTree;
   readonly goals: readonly Goal[];
   readonly names: boolean;
-  /** Temporary sessions by goal, and the goals that show their cards. */
-  readonly workers?: ReadonlyMap<string, GoalWorkers>;
-  readonly shownWorkers?: ReadonlySet<string>;
   /** The goal that is open, dragged or a drop target. */
   readonly active: readonly string[];
+  readonly preview?: string | null;
+  readonly onPreview?: (id: string | null) => void;
   readonly onToggle: (goalId: string) => void;
 }) {
   const { map, tree, goals, active } = props;
@@ -114,7 +102,6 @@ export const GoalDots = memo(function GoalDots(props: {
         const text = [
           folderText(folder),
           folder.blockers > 0 ? `${folder.blockers} holding work up` : null,
-          open ? null : foldedIn(folder, props.workers),
         ]
           .filter(Boolean)
           .join(", ");
@@ -126,7 +113,7 @@ export const GoalDots = memo(function GoalDots(props: {
             data-goal-tone={folder.tone}
             aria-expanded={open}
             aria-label={`${folder.name}, ${text}`}
-            title={`${folder.name}: ${text}`}
+            title={`${folder.name}: ${text}. ${open ? "Hide" : "Show"} goals`}
             onClick={() => toggleFolder(folder.id, "graph")}
             style={
               {
@@ -152,7 +139,11 @@ export const GoalDots = memo(function GoalDots(props: {
                     : "bg-[#0a0d12] text-slate-200",
               )}
             >
-              {folder.count}
+              {open ? (
+                <FolderOpenIcon aria-hidden className="size-[12px]" />
+              ) : (
+                <FolderIcon aria-hidden className="size-[12px]" />
+              )}
             </span>
             {paused ? (
               <span
@@ -186,7 +177,7 @@ export const GoalDots = memo(function GoalDots(props: {
         );
       })}
       {dots.map((dot) => {
-        const on = active.includes(dot.goal.id);
+        const on = active.includes(dot.goal.id) || props.preview === dot.goal.id;
         const paused = dot.tone === "paused";
         const waits = waitsElsewhere(tree, dot.goal, goals).map((w) => w.text);
         const name = [`${dot.goal.title}: ${dot.label}`, ...waits].join(". ");
@@ -197,7 +188,13 @@ export const GoalDots = memo(function GoalDots(props: {
             data-goal-tone={dot.tone}
             role="button"
             tabIndex={0}
-            aria-expanded={on}
+            aria-expanded={active.includes(dot.goal.id)}
+            onPointerEnter={(event) => {
+              if (event.pointerType === "mouse" && !event.buttons) props.onPreview?.(dot.goal.id);
+            }}
+            onPointerLeave={() => props.onPreview?.(null)}
+            onFocus={() => props.onPreview?.(dot.goal.id)}
+            onBlur={() => props.onPreview?.(null)}
             aria-label={`Goal, ${name}`}
             title={name}
             onKeyDown={(event) => {
@@ -249,12 +246,11 @@ export const GoalDots = memo(function GoalDots(props: {
                 style={
                   {
                     "--room": `${dot.labelWidth}px`,
-                    "--name-at": `${22 + dot.badge}px`,
                   } as CSSProperties
                 }
                 className={cn(
                   !dot.labelWidth && "hidden group-hover/goal:block group-focus-visible/goal:block",
-                  "absolute left-(--name-at) max-w-(--room) overflow-hidden whitespace-nowrap rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-[16px] font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
+                  "absolute left-[22px] max-w-(--room) overflow-hidden whitespace-nowrap rounded bg-[#0a0d12]/90 px-1 text-[11px] leading-[16px] font-medium group-hover/goal:max-w-none group-hover/goal:bg-[#0a0d12] group-focus-visible/goal:max-w-none",
                   on
                     ? "text-white underline decoration-(--goal) underline-offset-2"
                     : paused
@@ -273,83 +269,6 @@ export const GoalDots = memo(function GoalDots(props: {
           </div>
         );
       })}
-      {/* When a crowded header cannot name the goal, use its first folded slot
-          for the name and a direct way to show those sessions. */}
-      {props.names &&
-        dots.map((dot) => {
-          const workers = props.workers?.get(dot.goal.id);
-          if (!workers || dot.labelWidth >= 60 || props.shownWorkers?.has(dot.goal.id)) return null;
-          const at = workers.nodes
-            .flatMap((id) => props.positions?.[id] ?? [])
-            .toSorted((a, b) => a.y - b.y || a.x - b.x)[0];
-          if (!at) return null;
-          return (
-            <button
-              key={`summary:${dot.goal.id}`}
-              type="button"
-              data-graph-ui
-              title={`${dot.goal.title}. ${workers.title}. Show sessions`}
-              onClick={() => toggleWorkers(dot.goal.id)}
-              style={{
-                left: at.x + NODE_INSET,
-                top: at.y + NODE_INSET,
-                width: NODE_SIZE.width - 2 * NODE_INSET,
-                height: NODE_SIZE.height - 2 * NODE_INSET,
-              }}
-              className="absolute z-[1] flex cursor-pointer flex-col justify-center gap-[5px] rounded-[9px] border border-dashed border-slate-600/70 bg-slate-800/40 px-[10px] text-left text-slate-300 hover:bg-slate-700/60 focus-visible:ring-2 focus-visible:ring-blue-400"
-            >
-              <span className="line-clamp-2 text-[13px] leading-[15px] font-medium">
-                {dot.name}
-              </span>
-              <span
-                className="flex items-center gap-[3px] text-[11px] leading-[14px]"
-                style={{ color: GOAL_COLOR[workers.tone] }}
-              >
-                <ChevronRightIcon className="size-[12px]" />
-                Show {workers.nodes.length} {workers.nodes.length === 1 ? "session" : "sessions"}
-              </span>
-            </button>
-          );
-        })}
-      {props.names
-        ? dots.map((dot) => {
-            const workers = dot.badge > 0 ? props.workers?.get(dot.goal.id) : undefined;
-            if (!workers) return null;
-            const shown = props.shownWorkers?.has(dot.goal.id) ?? false;
-            const stands = workers.tone === "attention" || workers.tone === "problem";
-            return (
-              <button
-                key={`workers:${dot.goal.id}`}
-                type="button"
-                // The canvas leaves its clicks alone, so it neither drags nor opens the goal.
-                data-graph-ui
-                data-goal-workers={dot.goal.id}
-                aria-expanded={shown}
-                aria-label={`${dot.goal.title}: ${workers.title}`}
-                title={`${workers.title}. Click to ${shown ? "fold them into the goal" : "show their cards"}`}
-                onClick={() => toggleWorkers(dot.goal.id)}
-                style={
-                  {
-                    left: dot.x + 11,
-                    top: dot.y - 8,
-                    width: dot.badge - 2,
-                    "--goal": GOAL_COLOR[workers.tone],
-                  } as CSSProperties
-                }
-                className={cn(
-                  "absolute z-[6] flex h-[16px] cursor-pointer items-center justify-center gap-0.5 rounded-full border border-(--goal) text-[10px] leading-none font-medium whitespace-nowrap tabular-nums outline-none hover:brightness-125 focus-visible:ring-2 focus-visible:ring-blue-400",
-                  stands ? "bg-(--goal) text-[#0a0d12]" : "bg-[#0a0d12] text-slate-200",
-                )}
-              >
-                <ChevronRightIcon
-                  aria-hidden
-                  className={cn("size-[10px] shrink-0 transition-transform", shown && "rotate-90")}
-                />
-                {dot.badge === COMPACT_BADGE ? workers.nodes.length : workers.text}
-              </button>
-            );
-          })
-        : null}
     </>
   );
 });
@@ -385,12 +304,10 @@ export function GoalPanel(props: {
   /** The dot, in canvas pixels. */
   readonly at: GraphPoint;
   readonly canvas: { readonly width: number; readonly height: number };
-  /** Its temporary sessions on the graph, and whether they have their cards. */
-  readonly workers?: GoalWorkers | undefined;
-  readonly workersShown?: boolean;
+  readonly sessionMap?: SessionMap;
   readonly onClose: () => void;
 }) {
-  const { panel, goal, at, canvas, onClose, workers } = props;
+  const { panel, goal, at, canvas, onClose } = props;
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
   // Adding a session must always reveal its form, even after folding a goal.
@@ -400,17 +317,14 @@ export function GoalPanel(props: {
   useEffect(() => ref.current?.focus({ preventScroll: true }), []);
 
   const phone = canvas.width < 520;
-  const below = canvas.height - at.y - 30;
-  const above = at.y - 80;
+  // Keep the inspector across the canvas from the goal instead of covering its sessions.
   const style: CSSProperties = phone
     ? { left: 8, right: 8, bottom: 8, maxHeight: canvas.height * 0.66 }
     : {
         width: WIDTH,
-        left: Math.max(8, Math.min(at.x - 24, canvas.width - WIDTH - 8)),
-        ...(below >= 320 || below >= above
-          ? { top: Math.max(60, Math.min(at.y + 20, canvas.height - 260)) }
-          : { bottom: canvas.height - at.y + 20 }),
-        maxHeight: Math.min(560, Math.max(240, below >= 320 || below >= above ? below : above)),
+        left: at.x < canvas.width / 2 ? canvas.width - WIDTH - 12 : 12,
+        top: 76,
+        maxHeight: Math.max(160, canvas.height - 152),
       };
   return (
     <div
@@ -483,25 +397,12 @@ export function GoalPanel(props: {
         hidden={folded}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3"
       >
-        {goal && workers ? (
-          <button
-            type="button"
-            aria-expanded={props.workersShown ?? false}
-            onClick={() => toggleWorkers(goal.id)}
-            className="mb-3 flex w-full items-center gap-1.5 rounded-lg border border-border px-2 py-1.5 text-left text-xs hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span className={cn("size-2 shrink-0 rounded-full", TONES[workers.tone].dot)} />
-            <span className="min-w-0 flex-1">{workers.title}</span>
-            <span className="shrink-0 text-primary">
-              {props.workersShown ? "Hide cards" : "Show cards"}
-            </span>
-          </button>
-        ) : null}
         {goal ? (
           <GoalDetails
             key={`${goal.id}:${panel.session ?? ""}`}
             goal={goal}
             goals={props.goals}
+            sessionMap={props.sessionMap}
             {...(panel.session ? { addFor: panel.session } : {})}
           />
         ) : (

@@ -44,13 +44,10 @@ function columns(blocks: Block[], siblings = false): Block {
   };
 }
 
-/** Pack from the inside out. Only coordinates change. Even folded cards get a real,
- * unoccupied place, after the visible ones, so unfolding never covers another session. */
 export function tidyGraph(
   before: NodeVisualState,
   manager: string | null,
   projects: ReadonlySet<string>,
-  folded: ReadonlySet<string>,
 ): NodeVisualState {
   const { annotations, junctions } = before;
   const holder = holders(annotations);
@@ -71,13 +68,11 @@ export function tidyGraph(
   const sessions = (parent: string | null) =>
     Object.keys(before.positions)
       .filter((id) => holder(id) === parent && (parent !== null || id !== manager))
-      .toSorted(
-        (a, b) =>
-          Number(folded.has(a)) - Number(folded.has(b)) ||
-          (parent
-            ? before.positions[a]!.y - before.positions[b]!.y ||
-              before.positions[a]!.x - before.positions[b]!.x
-            : 0),
+      .toSorted((a, b) =>
+        parent
+          ? before.positions[a]!.y - before.positions[b]!.y ||
+            before.positions[a]!.x - before.positions[b]!.x
+          : 0,
       );
   const inside = (parent: string | null) =>
     annotations

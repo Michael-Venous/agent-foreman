@@ -371,18 +371,15 @@ it("keeps folder trunks and draws the whole selected branch in the quieter view"
   );
 });
 
-it("shares a narrow title bar with saved goals and keeps worker controls reachable", () => {
-  const placed = goal("saved", [task("e")], { place: { dx: 100, dy: -10 } });
-  const other = goal("other", [task("f")]);
-  const map = layout([placed, other], [], {
-    badges: new Map([
-      ["saved", "2 · 1/5"],
-      ["other", "3 · 2/12"],
-    ]),
+it("shares a narrow title bar with saved goals and keeps both names visible", () => {
+  const placed = goal("saved", [task("e")], {
+    place: { dx: 100, dy: -10 },
+    title: "Custom Blender builds",
   });
-  const [a, b] = map.dots.toSorted((a, b) => a.x - b.x);
-  expect(a!.badge).toBeGreaterThan(0);
-  expect(b!.badge).toBeGreaterThan(0);
-  expect(a!.x + 11 + a!.badge + a!.labelWidth).toBeLessThan(b!.x - 7);
-  expect(b!.x + 11 + b!.badge + b!.labelWidth).toBeLessThan(right.x + right.width);
+  const other = goal("other", [task("f")], { title: "Faster QA runs" });
+  const [a, b] = layout([placed, other]).dots.toSorted((a, b) => a.x - b.x);
+  expect(a!.labelWidth).toBeGreaterThan(0);
+  expect(b!.labelWidth).toBeGreaterThan(0);
+  expect(a!.x + 11 + a!.labelWidth).toBeLessThan(b!.x - 7);
+  expect(b!.x + 11 + b!.labelWidth).toBeLessThan(right.x + right.width);
 });

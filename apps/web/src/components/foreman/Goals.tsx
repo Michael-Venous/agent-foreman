@@ -324,7 +324,7 @@ export function TaskPause({
   );
 }
 
-function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
+function TaskRow({ goal, task, grouped }: { goal: Goal; task: GoalTask; grouped?: boolean }) {
   const { busy, error, act } = useAction();
   const working = task.status === "working" || task.status === "preparing";
   const paused = taskTone(goal, task) === "paused";
@@ -382,7 +382,7 @@ function TaskRow({ goal, task }: { goal: Goal; task: GoalTask }) {
             {summary ? <p className="whitespace-pre-wrap">{summary}</p> : null}
           </More>
         ) : null}
-        {task.threadId ? (
+        {grouped ? null : task.threadId ? (
           <SessionLink threadId={task.threadId} />
         ) : (
           <div className="text-xs text-muted-foreground">New session</div>
@@ -413,6 +413,59 @@ const TaskRows = ({ goal, tasks }: { goal: Goal; tasks: readonly GoalTask[] }) =
     ))}
   </ul>
 );
+
+export interface SessionMap {
+  readonly name: (threadId: string) => string;
+  readonly highlight: (threadId: string | null) => void;
+}
+
+/** A session's tasks stay together even if they belong to different phases. */
+function TasksBySession({
+  goal,
+  tasks,
+  sessionMap,
+}: {
+  goal: Goal;
+  tasks: readonly GoalTask[];
+  sessionMap: SessionMap;
+}) {
+  const groups = new Map<string | null, GoalTask[]>();
+  for (const task of tasks) {
+    const list = groups.get(task.threadId) ?? [];
+    list.push(task);
+    groups.set(task.threadId, list);
+  }
+  return (
+    <div className="space-y-2">
+      {[...groups].map(([id, assigned]) => (
+        <section
+          key={id ?? ""}
+          data-task-session={id ?? ""}
+          onPointerEnter={(event) => {
+            if (event.pointerType === "mouse") sessionMap.highlight(id);
+          }}
+          onPointerLeave={() => sessionMap.highlight(null)}
+          onFocus={() => sessionMap.highlight(id)}
+          onBlur={() => sessionMap.highlight(null)}
+          className="rounded-lg border border-border bg-muted/20 px-2 py-1.5 hover:border-primary/60 focus-within:border-primary/60"
+        >
+          {id ? (
+            <SessionLink threadId={id}>{sessionMap.name(id)}</SessionLink>
+          ) : (
+            <span className="text-xs font-medium text-muted-foreground">
+              No session assigned yet
+            </span>
+          )}
+          <ul className="mt-1 space-y-2">
+            {assigned.map((task) => (
+              <TaskRow key={task.id} goal={goal} task={task} grouped />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
 
 /** What moves or stands still is open. What is finished or still to come is one line. */
 const OPEN_PHASES: ReadonlySet<GoalTone> = new Set(["attention", "problem", "working"]);
@@ -810,9 +863,12 @@ export function GoalDetails({
   goal,
   goals,
   addFor,
+  sessionMap,
 }: {
   goal: Goal;
   goals: readonly Goal[];
+  /** The graph uses the same names as its session cards. */
+  sessionMap?: SessionMap | undefined;
   /** Opens with a new task for this session. */
   addFor?: string;
 }) {
@@ -824,7 +880,9 @@ export function GoalDetails({
   if (mode === "edit") return <GoalForm goal={goal} onDone={() => setMode("view")} />;
   const open = goal.status !== "done";
   const tasks = liveTasks(goal);
-  const phases = goalPhases(goal);
+  const phases = sessionMap ? null : goalPhases(goal);
+  const outstanding = tasks.filter((t) => t.status !== "done");
+  const completed = tasks.filter((t) => t.status === "done");
   const needs = ownerNeeds(goal);
   const peers = goals.filter((g) => g.status === goal.status).toSorted((a, b) => a.rank - b.rank);
   const index = peers.findIndex((g) => g.id === goal.id);
@@ -853,6 +911,20 @@ export function GoalDetails({
           <p className="text-sm whitespace-pre-wrap">{outcome}</p>
         </Field>
       ) : null}
+      {sessionMap && tasks.length > 0 ? (
+        <>
+          {outstanding.length > 0 ? (
+            <Field label="Tasks by session">
+              <TasksBySession goal={goal} tasks={outstanding} sessionMap={sessionMap} />
+            </Field>
+          ) : null}
+          {completed.length > 0 ? (
+            <DetailSection label="Completed tasks by session" count={completed.length}>
+              <TasksBySession goal={goal} tasks={completed} sessionMap={sessionMap} />
+            </DetailSection>
+          ) : null}
+        </>
+      ) : null}
       <Field label="Asked for">
         <p className="text-sm whitespace-pre-wrap">{goal.result}</p>
       </Field>
@@ -871,7 +943,7 @@ export function GoalDetails({
           <p className="text-sm whitespace-pre-wrap">{goal.approach}</p>
         </DetailSection>
       ) : null}
-      {tasks.length > 0 ? (
+      {!sessionMap && tasks.length > 0 ? (
         <DetailSection
           label={gt`Tasks and sessions`}
           count={[tasks.length, pausedTasks(goal)].filter(Boolean).join(" · ")}

@@ -1380,3 +1380,42 @@ describe("Yes to all recommended", () => {
     await page.viewport(1280, 800);
   });
 });
+
+it("shows all open tasks under their session on the graph, with completed work separate", async () => {
+  const goal = makeGoal("g-map", {
+    status: "active",
+    tasks: [
+      makeTask("a", "Build", { threadId: "s", status: "working", temporary: true }),
+      makeTask("b", "Verify", { threadId: "s", status: "waiting" }),
+      makeTask("c", "Package", { threadId: null, status: "waiting" }),
+      makeTask("d", "Plan", { threadId: "s" }),
+      makeTask("x", "Cancelled work", { threadId: "s", status: "cancelled" }),
+    ],
+  });
+  const highlight = vi.fn();
+  await using screen = await render(
+    <GoalPanel
+      goal={goal}
+      panel={{ goalId: goal.id }}
+      goals={[goal]}
+      label="Working"
+      tone="working"
+      at={{ x: 100, y: 100 }}
+      canvas={{ width: 960, height: 700 }}
+      sessionMap={{ name: () => "Release team", highlight }}
+      onClose={vi.fn()}
+    />,
+  );
+  const group = screen.container.querySelector("[data-task-session='s']")!;
+  expect(group.querySelectorAll("li")).toHaveLength(2);
+  expect(group.textContent).toContain("Build");
+  expect(group.textContent).toContain("Verify");
+  expect(group.textContent).not.toContain("Cancelled work");
+  expect(group.textContent).toContain("Release team");
+  await expect.element(screen.getByText("No session assigned yet")).toBeVisible();
+  expect(screen.getByText("Plan", { exact: true }).element().checkVisibility()).toBe(false);
+  group.querySelector("button")!.focus();
+  expect(highlight).toHaveBeenCalledWith("s");
+  await screen.getByText("Completed tasks by session").click();
+  await expect.element(screen.getByText("Plan", { exact: true })).toBeVisible();
+});

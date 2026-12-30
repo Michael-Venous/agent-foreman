@@ -218,8 +218,6 @@ interface Opened {
 
 interface State extends Opened {
   readonly graphOpened: Opened;
-  /** Goals whose temporary sessions have their own cards on the graph. */
-  readonly shownWorkers: ReadonlySet<string>;
   readonly open: boolean;
   readonly tab: TasksTab;
   /** The goals in the owner's frames. Null until the graph was read. */
@@ -252,19 +250,9 @@ const readOpened = (key: string): Opened => {
   }
 };
 
-const WORKERS_KEY = "t3:node-graph-workers";
-const readWorkers = (): ReadonlySet<string> => {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(WORKERS_KEY) ?? "[]") as string[]);
-  } catch {
-    return new Set();
-  }
-};
-
 let state: State = {
   ...readOpened(OPENED_KEY),
   graphOpened: readOpened(GRAPH_OPENED_KEY),
-  shownWorkers: readWorkers(),
   open: typeof window !== "undefined" && readOpen(),
   tab: "goals",
   tree: null,
@@ -363,18 +351,6 @@ export function toggleFolder(id: string, surface: Surface = "tasks") {
   setOpened({ closedFolders, picked: hidden ? null : current.picked }, surface);
 }
 
-/** Gives a goal's temporary sessions their cards on the graph, or folds them into the goal again. */
-export function toggleWorkers(goalId: string) {
-  const shownWorkers = new Set(state.shownWorkers);
-  if (!shownWorkers.delete(goalId)) shownWorkers.add(goalId);
-  try {
-    localStorage.setItem(WORKERS_KEY, JSON.stringify([...shownWorkers]));
-  } catch {
-    // They still show; it just won't be remembered.
-  }
-  set({ shownWorkers });
-}
-
 // A poll that started before a successful action must not put old checks back.
 let reading: Promise<void> | null = null;
 
@@ -431,7 +407,6 @@ const onVisible = () => {
 const onStorage = (event: StorageEvent) => {
   if (event.key === OPENED_KEY) set(readOpened(OPENED_KEY));
   if (event.key === GRAPH_OPENED_KEY) set({ graphOpened: readOpened(GRAPH_OPENED_KEY) });
-  if (event.key === WORKERS_KEY) set({ shownWorkers: readWorkers() });
 };
 
 function subscribe(listener: () => void) {

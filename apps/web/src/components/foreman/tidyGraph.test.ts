@@ -16,21 +16,20 @@ const frame = (id: string, members: string[]): NodeAnnotation => ({
 
 it("packs nested projects before other groups, keeping a slot for every session", () => {
   const positions = Object.fromEntries(
-    ["manager", "worker", "live", "solo", "other"].map((id) => [id, { x: 0, y: 0 }]),
+    ["manager", "live", "worker", "solo", "other"].map((id) => [id, { x: 0, y: 0 }]),
   );
   const before: NodeVisualState = {
     positions,
     annotations: [
       frame("outer", ["frame:inner", "frame:second"]),
-      frame("inner", ["worker", "live"]),
+      frame("inner", ["live", "worker"]),
       frame("second", ["other"]),
       frame("empty", []),
       { ...frame("notes", []), kind: "text", width: 400, height: 320 },
     ],
     junctions: [{ id: "pin", owner: "solo", x: 0, y: 0 }],
   };
-  const tidy = (v: NodeVisualState) =>
-    tidyGraph(v, "manager", new Set(["outer"]), new Set(["worker"]));
+  const tidy = (v: NodeVisualState) => tidyGraph(v, "manager", new Set(["outer"]));
   const after = tidy(before);
   const [outer, inner, second, empty, note] = after.annotations;
   expect(after.annotations.map((a) => a.members)).toEqual(before.annotations.map((a) => a.members));
@@ -53,7 +52,6 @@ it("keeps a framed manager with its team, even on a board with no active goals",
       junctions: [],
     },
     "boss",
-    new Set(),
     new Set(),
   );
   const box = after.annotations[0]!;

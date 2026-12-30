@@ -82,7 +82,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   mocks.goals = [];
   localStorage.removeItem(viewKey());
-  localStorage.removeItem("t3:node-graph-workers");
   frames = [];
 });
 
@@ -197,19 +196,9 @@ it("names a goal's session by its task and goal while its live record is missing
     ...{ activeWorkspaceId: workspaceId, workspaceId },
     nodes: [{ nodeId: id, x: 0, y: 0, addedAt: 1 }],
   });
-  await openMap();
-  // It is folded into its goal, which says how it is going.
-  const badge = await vi.waitFor(() => {
-    const found = document.querySelector<HTMLButtonElement>("[data-goal-workers='g']");
-    if (!found) throw new Error("no badge");
-    return found;
-  });
-  expect(document.querySelector("[data-session-name]")).toBeNull();
-  expect(badge.textContent).toBe("1 · 0/1");
-  expect(badge.title).toContain("1 temporary session (1 working). 0 of 1 tasks done");
-  expect(badge.getAttribute("aria-expanded")).toBe("false");
+  const { screen } = await openMap();
+  await using _ = screen;
   vi.mocked(window.requestAnimationFrame).mockRestore();
-  badge.click();
   const card = await vi.waitFor(() => {
     const name = document.querySelector("[data-session-name]");
     if (name?.textContent !== "Build the checkout") throw new Error(`shows ${name?.textContent}`);
@@ -218,8 +207,21 @@ it("names a goal's session by its task and goal while its live record is missing
   expect(card.textContent).toContain("Launch the shop");
   expect(card.textContent).toContain("Working");
   expect(card.textContent).not.toContain("Saved");
-  badge.click();
-  await vi.waitFor(() => expect(document.querySelector("[data-session-name]")).toBeNull());
+  expect(document.querySelector("[data-goal-workers]")).toBeNull();
+  const link = card.querySelector<HTMLButtonElement>("[data-session-goal='g']")!;
+  expect(link.title).toContain("Build the checkout");
+  link.focus();
+  await vi.waitFor(() => expect(card.dataset.tracedGoal).toBe("g"));
+  expect(document.querySelector("[data-goal-panel]")).toBeNull();
+  link.click();
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-task-session]")?.textContent).toContain(
+      "Build the checkout",
+    ),
+  );
+  document.querySelector<HTMLButtonElement>('[aria-label="Close goal"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector("[data-goal-panel]")).toBeNull());
+  expect(card.isConnected).toBe(true);
 });
 
 it("remembers the wire preference across other grid changes", async () => {
