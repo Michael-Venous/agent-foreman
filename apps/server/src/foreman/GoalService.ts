@@ -531,7 +531,7 @@ export const goalActionFields = {
   text,
   until: text.annotate({
     description:
-      "On hold, required: what ends it. A task, goal or item id, job:<id> of a gpu submit job, or owner for their next word on this goal. You are woken once when it happens; the hold stays until release.",
+      "On hold, required: what ends it. A task, goal or item id, job:<id> of a gpu submit job, or owner for their next word on this goal. You are woken once when it happens; the hold stays until release. On pause with taskId, optional and the same; you are also woken when that task or goal is paused itself. The pause stays until resume.",
   }),
   askOwner: Schema.optional(Schema.Boolean).annotate({
     description: `On answer to a session's open question to you: put it to the owner in text, in your own words instead of the session's. ${OWNER_TEXT} About agreed parts: ${YES_ALLOWS} Only their words can allow it.`,
@@ -1202,6 +1202,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           return yield* refuse("It has finished already.");
         if (pause === (task.pause !== null))
           return yield* refuse(pause ? "It is already paused." : "It isn't paused.");
+        const end = pause ? input.until?.trim() : "";
+        const until = end ? yield* attempt(() => engine.pauseEnd(task, end)) : null;
         const words = input.text?.trim() ?? "";
         const quoted = owner ? null : yield* quotes(task.goalId);
         // Only words that say so: "keep it paused until tomorrow" is no go.
@@ -1238,7 +1240,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
           pause
             ? engine.pauseTask(
                 task.id,
-                word,
+                until ? { ...word, until } : word,
                 input.letFinish !== true,
                 owner ? null : actor.threadId,
               )
@@ -1249,6 +1251,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       }
       if (!target) return yield* refuse("Choose a goal.");
       const pause = input.action === "pause";
+      if (pause && input.until?.trim())
+        return yield* refuse("until works on one task's pause. Give its taskId.");
       if (pause ? !["active", "draft"].includes(target.status) : target.status !== "paused")
         return yield* refuse(`This goal is ${target.status}, so it can't ${input.action}.`);
       // A draft put aside still needs the owner's approval afterwards.
@@ -1279,7 +1283,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         break;
       }
       if (!task) return yield* refuse("Choose a task. To stop a whole goal, pause it.");
-      if (task.status !== "waiting") return yield* refuse("It already started.");
+      if (task.status !== "waiting")
+        return yield* refuse("It already started. Use pause with taskId and until.");
       const reason = input.text?.trim();
       if (input.action === "hold" && !reason) return yield* refuse("Give the reason in text.");
       const until = input.until?.trim() || (owner ? "owner" : "");
@@ -1617,7 +1622,7 @@ function taskLine(task: GoalTask, names: Names, withId = false): string {
     ...(task.after.length > 0 ? [`after ${task.after.join(", ")}`] : []),
   ];
   const wait = task.pause
-    ? `Paused: ${goalRules.wordText(task.pause)}`
+    ? `Paused${task.pause.until ? ` until ${task.pause.until}` : ""}: ${goalRules.wordText(task.pause)}`
     : task.held !== null && !STARTED.has(task.status)
       ? `On hold${task.progress.hold ? ` until ${task.progress.hold.until}` : ""}: ${task.held}`
       : task.wait;

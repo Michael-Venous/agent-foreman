@@ -4072,6 +4072,113 @@ describe("work that nothing will move", () => {
     expect(status(run.id)).toBe("working");
   });
 
+  const pauseUntil = (taskId: string, until: string) =>
+    act({ action: "pause", taskId, text: "needs the cut", until }, "manager");
+  const heard = (what: string) => [...wakes(), ...told("manager")].filter((w) => w.includes(what));
+
+  it("wakes the manager once when what a pause waits for is done", async () => {
+    const g = goal();
+    const cut = task(g, "cut", { threadId: "b" });
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    expect(status(film.id)).toBe("working");
+    await pauseUntil(film.id, cut.id);
+    await tick();
+    expect(heard("is paused until")).toEqual([]);
+    applyReport(store, "b", { state: "done", text: "cut" });
+    for (let i = 0; i < 3; i++) await tick();
+    expect(heard(`paused until ${cut.id}, and “cut” (${cut.id}) is done`)).toHaveLength(1);
+    engine = makeGoalEngine(store, runtime);
+    await minutes(10);
+    expect(told("manager").filter((t) => t.includes("is paused until"))).toHaveLength(1);
+    // It stays paused until the manager resumes it.
+    expect(store.getTask(film.id)!.pause).not.toBeNull();
+    await act({ action: "resume", taskId: film.id }, "manager");
+    expect(store.getTask(film.id)!.pause).toBeNull();
+  });
+
+  it("wakes the manager when what a pause waits for is paused itself, and again at its end", async () => {
+    const g = goal();
+    const cut = task(g, "cut", { threadId: "b" });
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    await pauseUntil(film.id, cut.id);
+    const rest = () => act({ action: "pause", taskId: cut.id, text: "later" }, "manager");
+    await rest();
+    for (let i = 0; i < 3; i++) await tick();
+    expect(heard(`“cut” (${cut.id}) is paused itself`)).toHaveLength(1);
+    engine = makeGoalEngine(store, runtime);
+    await minutes(10);
+    expect(told("manager").filter((t) => t.includes("is paused itself"))).toHaveLength(1);
+    // Going on isn't news, but resting again is, and so is the end.
+    await act({ action: "resume", taskId: cut.id }, "manager");
+    await tick();
+    expect(store.getTask(film.id)!.pause!.told).toBeUndefined();
+    sessions.set("manager", idle);
+    await rest();
+    await minutes(10);
+    expect(told("manager").filter((t) => t.includes("is paused itself"))).toHaveLength(2);
+    store.updateTask(cut.id, { status: "done", pause: null });
+    sessions.set("manager", idle);
+    await minutes(10);
+    expect(told("manager").filter((t) => t.includes(`(${cut.id}) is done`))).toHaveLength(1);
+  });
+
+  it("hears a goal that a pause waits for, both paused and done", async () => {
+    const g = goal();
+    const other = goal("Other");
+    task(other, "busy", { threadId: "c" });
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    await pauseUntil(film.id, other.id);
+    await act({ action: "pause", goalId: other.id, text: "later" }, "manager");
+    await tick();
+    expect(heard(`“Other” (${other.id}) is paused itself`)).toHaveLength(1);
+    store.updateGoal(other.id, { status: "done" });
+    await tick();
+    expect(heard(`paused until ${other.id}`).some((w) => w.includes("is done"))).toBe(true);
+  });
+
+  it("drops the news of a pause that was lifted meanwhile", async () => {
+    const g = goal();
+    const cut = task(g, "cut", { threadId: "b" });
+    const film = task(g, "film", { threadId: "a" });
+    await tick();
+    await pauseUntil(film.id, cut.id);
+    applyReport(store, "b", { state: "done", text: "cut" });
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    await tick();
+    expect(heard("is paused until")).toHaveLength(1);
+    await act({ action: "resume", taskId: film.id }, "manager");
+    sessions.set("manager", idle);
+    await minutes(10);
+    expect(told("manager").filter((t) => t.includes("is paused until"))).toEqual([]);
+  });
+
+  it("refuses a pause until something that is over, rests, waits for it or can't be seen", async () => {
+    const g = goal();
+    const cut = task(g, "cut", { threadId: "b" });
+    const film = task(g, "film", { threadId: "a" });
+    const later = task(g, "later", { after: [film.id] });
+    await tick();
+    for (const end of [film.id, g.id, later.id])
+      await expect(pauseUntil(film.id, end)).rejects.toThrow("never end");
+    await expect(pauseUntil(film.id, "a good preview")).rejects.toThrow("can't see");
+    await pauseUntil(cut.id, "owner");
+    await expect(pauseUntil(film.id, cut.id)).rejects.toThrow("is paused itself");
+    store.updateTask(cut.id, { status: "done", pause: null });
+    await expect(pauseUntil(film.id, cut.id)).rejects.toThrow("already ended");
+    await expect(
+      act({ action: "pause", goalId: g.id, text: "x", until: "owner" }, "manager"),
+    ).rejects.toThrow("one task's pause");
+    expect(store.getTask(film.id)!.pause).toBeNull();
+    // Two pauses can't wait for each other.
+    const other = task(g, "other", { threadId: "c" });
+    await tick();
+    await pauseUntil(film.id, other.id);
+    await expect(pauseUntil(other.id, film.id)).rejects.toThrow("never end");
+  });
+
   it("refuses an end that code can't see, that is over, or that waits for the task", async () => {
     const g = goal();
     const first = task(g, "first", { threadId: "b" });

@@ -205,6 +205,10 @@ export interface OwnerWord {
   readonly link: string | null;
   /** On a pause: the owner wrote on without a go, so they are asked ("due"), were asked, or said no. */
   readonly asked?: string;
+  /** On a manager's pause: what ends it, see `GoalHolds.ts`. */
+  readonly until?: string;
+  /** What the manager heard about `until`: it is over, or it rests itself and so won't end alone. */
+  readonly told?: "ended" | "paused";
 }
 const WORDS_KEPT = 10;
 
@@ -1078,6 +1082,31 @@ export class GoalStore {
         verdict.by,
         verdict.text,
       );
+  }
+
+  /** The owner's own verdicts on a goal, these tasks and their looks, oldest first. */
+  ownerVerdicts(
+    goalId: string,
+    taskIds: readonly string[],
+  ): ReadonlyArray<GoalVerdict & { readonly at: number }> {
+    const rows = this.db
+      .prepare("SELECT * FROM goal_verdicts WHERE by_whom = 'owner' ORDER BY at, rowid")
+      .all() as unknown as ReadonlyArray<{
+      readonly at: number;
+      readonly subject: string;
+      readonly kind: GoalVerdict["kind"];
+      readonly accepted: number;
+      readonly text: string;
+    }>;
+    return rows
+      .filter(({ subject }) => {
+        const [id = ""] = subject.split(":", 1);
+        return id === goalId || taskIds.includes(id);
+      })
+      .map(({ at, subject, kind, accepted, text }) => ({
+        ...{ at, subject, kind, text },
+        ...{ accepted: accepted === 1, by: "owner" as const },
+      }));
   }
 
   /** One wait per session: a new one adds its jobs to those it already waits for. */

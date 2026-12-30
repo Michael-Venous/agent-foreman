@@ -13,8 +13,10 @@ import {
 } from "./GoalBatch.ts";
 import {
   checkedEnd,
+  checkedPauseEnd,
   endedHolds,
   ownerSpoke,
+  pauseEnds,
   stillNews,
   STUCK_WORK,
   unendedWork,
@@ -942,6 +944,8 @@ function reportDeviations(
   task: GoalTask,
   open: readonly Deviation[],
   files: readonly string[] = [],
+  /** Parts that the owner decided before, so nobody asks for them. */
+  settled: readonly string[] = [],
 ): string {
   const unmet = goalRules.isUnmet(open);
   const label = (d: Deviation) => {
@@ -971,7 +975,7 @@ function reportDeviations(
   wakeManager(
     store,
     goal,
-    `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}.${
+    `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${settled.length > 0 ? `Don't ask the owner again about ${settled.join("; ")}. ` : ""}${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}.${
       unmet
         ? ""
         : ` If only the owner can choose, answer it with askOwner: true and your own text for them, not this report. ${OWNER_TEXT} ${YES_ALLOWS} Your own answer approves nothing.`
@@ -1073,12 +1077,18 @@ function notAsAgreed(
       );
   }
   const deviations = (report.deviations ?? []).filter((d) => d.part.trim());
+  const settled: string[] = [];
   const open = deviations.flatMap(({ part, ...how }) =>
     goalRules.splitParts([part]).flatMap((one) => {
       const { text } = how;
       if (goalRules.allowed(store, task.goalId, one) !== null) return [];
       const words = goalRules.decisionOn(said, text, one, task.startedAt ?? 0);
-      if (words === null) return [{ part: one, ...how }];
+      if (words === null) {
+        const prior = goalRules.decidedBefore(store, task, { part: one, ...how }, said);
+        if (!prior) return [{ part: one, ...how }];
+        settled.push(`${one}, on ${prior.on}: “${prior.words}”`);
+        return [];
+      }
       goalRules.agree(store, { goalId: task.goalId, words, parts: [one] });
       return goalRules.allowed(store, task.goalId, one) === null ? [{ part: one, ...how }] : [];
     }),
@@ -1097,7 +1107,7 @@ function notAsAgreed(
       const asked = holds.filter((i) => i.text !== question);
       if (open.every((d) => asked.some((i) => i.parts!.includes(d.part))))
         return `Not done yet. The owner already decides this as ${asked.map((i) => i.id).join(", ")}. End your turn; the answer arrives as a message.`;
-      return reportDeviations(store, goal, task, open, report.files);
+      return reportDeviations(store, goal, task, open, report.files, settled);
     }
     return `Not done yet. ${hold(
       store,
@@ -1634,7 +1644,12 @@ function record(
     }
     case "done": {
       const differences = (report.deviations ?? []).map((d) => {
-        const words = goalRules.allowed(store, goal.id, goalRules.splitParts([d.part])[0]!);
+        const part = goalRules.splitParts([d.part])[0]!;
+        const words = goalRules.allowed(store, goal.id, part);
+        const prior =
+          words === null ? goalRules.decidedBefore(store, task, { ...d, part }, said) : null;
+        if (prior)
+          return `Not as first agreed, ${d.part}: ${d.text} The owner decided this on ${prior.on}: “${prior.words}”`;
         return words === null
           ? `Still missing, ${d.part}: ${d.text}`
           : `Not as first agreed, ${d.part}: ${d.text} The owner: “${words}”`;
@@ -2565,6 +2580,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const close = () => {
       if (parts !== null) goalRules.decide(store, item, parts, reply);
       else store.closeItem(item.id, reply || (accepted ? "Accepted" : null));
+      // Without `from` it was their own click, not words that the manager passes on.
+      if (by === "owner" && !from) store.setMeta(goalRules.ownerAnsweredKey(item.id), "yes");
       if (item.kind === "look" && item.taskId && by === "owner") {
         const answeredKey = normAbout(item.about);
         for (const other of store.listItems(item.goalId)) {
@@ -4266,6 +4283,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     ) {
       const [look] = looks;
       store.closeItem(look!.id, text);
+      store.setMeta(goalRules.ownerAnsweredKey(look!.id), "yes");
       store.addVerdict({
         ...{ kind: "look", subject: `${look!.taskId}:${look!.about ?? ""}` },
         ...{ accepted: true, by: "owner", text },
@@ -4473,7 +4491,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     }
   };
 
-  /** Wakes the manager once for each hold whose end has come, and for work that nothing will move. */
+  /** Wakes the manager once for each hold or pause whose end has come, and for work that nothing will move. */
   const findStuckWork = () => {
     const views = store.listGoals({ finished: 0 }).filter((v) => v.status === "active");
     for (const { task, text, about } of endedHolds(store, views, runtime.jobsEnded)) {
@@ -4481,6 +4499,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (!managerOf(store, goal)) continue;
       store.setProgress(task.id, { hold: { ...task.progress.hold!, told: true } });
       wakeManager(store, goal, text, [about]);
+    }
+    for (const { task, news, text, about } of pauseEnds(store, views, runtime.jobsEnded)) {
+      const goal = store.getGoal(task.goalId)!;
+      if (!managerOf(store, goal)) continue;
+      const { told: _, ...pause } = task.pause!;
+      store.updateTask(task.id, { pause: news ? { ...pause, told: news } : pause });
+      if (news) wakeManager(store, goal, text, [about]);
     }
     const before = store.getMeta("stuck-work") ?? "[]";
     const known = new Set(JSON.parse(before) as string[]);
@@ -4592,6 +4617,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       until: checkedEnd(store, task, until, runtime.jobsEnded),
       at: runtime.now(),
     }),
+    /** The same for a pause, which also can't wait for work that rests. */
+    pauseEnd: (task: GoalTask, until: string) =>
+      checkedPauseEnd(store, task, until, runtime.jobsEnded),
     queueOrder: () => queueOrder,
     withdraw,
     answer,

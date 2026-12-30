@@ -1257,3 +1257,225 @@ describe("the shapes of ten cards the owner got in December", () => {
     },
   );
 });
+
+describe("what the owner already decided isn't asked again", () => {
+  type Change = NonNullable<GoalReport["deviations"]>[number];
+  const proposed = (part: string, text: string): Change => ({ part, text, kind: "proposed" });
+  const done = (deviations: readonly Change[]) =>
+    report({ state: "done", text: "Ready", version: version(), deviations });
+  /** The parts that the manager got, to put to the owner. */
+  const asked = () => open().map((i) => i.about);
+  const look = async (text: string, reply: Partial<GoalActionInput> = { accepted: true }) => {
+    now += MINUTE;
+    report({ state: "look", text, files: ["/tmp/look.png"], about: reply.goalId ?? undefined });
+    const card = items("look").findLast((i) => i.status === "open")!;
+    await act({ action: "answer", itemId: card.id, ...reply }, "owner");
+    now += MINUTE;
+    return card.id;
+  };
+  const SHADOWS = proposed(
+    "Moving shadows",
+    "The owner accepted the rebaked look with residual moving angular marks. The solver fix excludes this velocity mode. The film uses no smoothing.",
+  );
+  const SHADOW_LOOK =
+    "The rebaked tower keeps the approved silhouette. The shadow patches still move. The solver repair excludes this velocity mode.";
+  const ALPINE = proposed(
+    "Alpine close view",
+    "Accepted by the owner. Rock layers are only partly convincing, and the nearest slope looks spiky. The detail comes from separate scripts, so customers can't make it with the add-on.",
+  );
+  const ALPINE_LOOK =
+    "The Alpine close view now has cracked rock and small plants. The nearest slope still looks spiky. The extra detail comes from separate scripts, so customers can't make it with the add-on.";
+  const HILLS = proposed(
+    "Look of the Hills edge",
+    "The view is about 9% darker because more forest is visible. The picture shown with the memory question said so.",
+  );
+  const TUTORIAL = proposed(
+    "Tutorial part of the finished film",
+    "The owner dropped it on the board: “cloud anim too short. and ill make preset vid you can skip that. just need nice anim”. The longer animation replaces it.",
+  );
+  /** The owner sends the finished goal back with these words. */
+  const sendBack = (text: string) =>
+    store.addVerdict({ kind: "goal", subject: goalId, accepted: false, by: "owner", text });
+  const DROP =
+    "cloud anim too short. and ill make preset vid you can skip that. just need nice anim";
+
+  // The eight cards of issue 59, shortened. `known` was decided before; the rest is still asked.
+  const cards: ReadonlyArray<
+    readonly [string, { readonly known: readonly Change[]; readonly ask: readonly Change[] }]
+  > = [
+    [
+      "i-b6b8621e",
+      {
+        known: [],
+        ask: [
+          proposed(
+            "Dust endings",
+            "Dust clouds fade out over a few frames instead of vanishing at once, the same change the owner approved for Film 44.",
+          ),
+          proposed("Lights at four cuts", "Lights that came on late now come on with the cut."),
+          proposed("Tractor headlights in the crash", "The headlights go out when it is hit."),
+        ],
+      },
+    ],
+    [
+      "i-effcba9e, shown as i-af9ac17d",
+      {
+        known: [SHADOWS],
+        ask: [proposed("Layered cloud scene", "Three separately baked scenes surround the tower.")],
+      },
+    ],
+    ["i-e8788e59", { known: [], ask: [proposed("Check timings", "Checked at other frames.")] }],
+    [
+      "i-6d3021ab",
+      {
+        known: [],
+        ask: [
+          proposed(
+            "Fourth fireball and the burning drum",
+            "Both still go out in one frame. The owner said not to rerender the fourth fireball. The owner has not been asked about the drum separately.",
+          ),
+          proposed(
+            "Render settings",
+            "Light passes through 64 see-through layers instead of 8. The owner accepted the look with these settings.",
+          ),
+        ],
+      },
+    ],
+    [
+      "i-dd9ed868, shown as i-aa0b70fe",
+      {
+        known: [HILLS, ALPINE],
+        ask: [
+          proposed("No slowdown over 2%", "The wide Hills edge view renders 12 to 13% slower."),
+          proposed(
+            "Rebuilding an old Alpine Glacial project on AMD",
+            "It opens unchanged, but a rebuild differs by 0.036 m on average.",
+          ),
+        ],
+      },
+    ],
+    [
+      "i-6ee8338e, shown as i-10bb7c6a",
+      {
+        known: [TUTORIAL],
+        ask: [
+          proposed(
+            "Shadow steadying in the final film",
+            "The film averages soft shadow tones with the neighbouring frames.",
+          ),
+        ],
+      },
+    ],
+    [
+      "i-8a542fac",
+      { known: [], ask: [proposed("Frame rate", "41 fps, and the target was 60 fps.")] },
+    ],
+    [
+      "i-2126118f",
+      { known: [], ask: [proposed("Speed target", "Misses the target, with a guard added.")] },
+    ],
+  ];
+  /** What the owner had decided by then: two looks, one question and their words on the board. */
+  const decideAll = async () => {
+    store.updateGoal(goalId, {
+      result:
+        "A Clouds preset, and a finished showcase that teaches making clouds with the preset.",
+    });
+    await look(SHADOW_LOOK);
+    await look(ALPINE_LOOK);
+    report({
+      ...{ state: "question", ask: "owner", files: ["/tmp/edge.png"] },
+      text: "The new distant forest needs more memory. Keep the forest on by default?",
+      caption:
+        "The edge of the Hills: today's version on top, the new forest below also looks darker.",
+    });
+    await act({ action: "answer", itemId: open().at(-1)!.id, text: "Yes to all of it" }, "owner");
+    sendBack(DROP);
+    now += MINUTE;
+  };
+
+  it.each(cards)("replays %s: only what is undecided is asked", async (_, { known, ask }) => {
+    await decideAll();
+    expect(open()).toEqual([]);
+    const reply = done([...known, ...ask]);
+    expect(reply).toContain("Not done yet. The manager has this");
+    expect(asked()).toEqual([ask.map((d) => d.part).join(", ")]);
+    // The manager hears what was left out, and why.
+    for (const { part } of known) expect(wakes()).toContain(`${part}, on the `);
+    expect(films().status).toBe("working");
+  });
+
+  it("asks all of it again without those decisions", () => {
+    const all = cards.flatMap(([, { known, ask }]) => [...known, ...ask]);
+    done(all);
+    expect(asked()).toEqual([all.map((d) => d.part).join(", ")]);
+  });
+
+  it("finishes when everything was decided, and says where", async () => {
+    const card = await look(SHADOW_LOOK);
+    expect(done([SHADOWS])).not.toContain("Not done yet");
+    expect(open()).toEqual([]);
+    expect(films().summary).toContain(`The owner decided this on the card ${card}: “Accepted”`);
+  });
+
+  it("asks when the card didn't tell it, the manager accepted it, or the owner said no since", async () => {
+    await look("The moving shadows look softer on the tower.");
+    done([SHADOWS]);
+    expect(asked()).toEqual(["Moving shadows"]);
+    store.closeItem(open()[0]!.id, "x");
+
+    // Closed with the same word, but not by the owner.
+    report({ state: "look", text: SHADOW_LOOK, files: ["/tmp/look.png"] });
+    store.closeItem(items("look").find((i) => i.status === "open")!.id, "Accepted");
+    done([{ ...SHADOWS, text: `${SHADOWS.text} Second.` }]);
+    expect(asked()).toEqual(["Moving shadows"]);
+    store.closeItem(open()[0]!.id, "x");
+
+    await look(ALPINE_LOOK);
+    says("the alpine close view is still wrong, fix it");
+    done([ALPINE]);
+    expect(asked()).toEqual(["Alpine close view"]);
+  });
+
+  it("asks about a part the owner dropped and then wanted after all", async () => {
+    await decideAll();
+    says("i do want the tutorial part of the finished film after all");
+    done([TUTORIAL]);
+    expect(asked()).toEqual(["Tutorial part of the finished film"]);
+  });
+
+  it("never takes words that code can't find for the owner's", () => {
+    sendBack("just need nice anim");
+    done([TUTORIAL]);
+    expect(asked()).toEqual(["Tutorial part of the finished film"]);
+  });
+
+  it("still stops the ten replaced Cars stories and has the owner decide", async () => {
+    chatter();
+    const parts = Array.from({ length: 10 }, (_, i) => `Film ${18 + i}`);
+    // They saw and accepted a look of each film, which never said that the story was another one.
+    for (const part of parts)
+      await look(`${part}: the red coupe still races the storm over the dam, not yet with sound.`);
+    const claims = [
+      "An original story instead of the agreed one: the red coupe races the storm over the dam. The owner accepted the look.",
+      "The red coupe races the storm over the dam, not yet with sound. The owner accepted the look.",
+      `The red coupe races the storm. The owner approved it: “${said[4]!.text}”`,
+      `The red coupe races the storm. The owner dropped the old one: “${said[1]!.text}”`,
+    ];
+    for (const text of claims) {
+      const reply = done(parts.map((part) => proposed(part, text)));
+      expect(reply).toContain("Not done yet");
+      expect(asked()).toEqual([parts.join(", ")]);
+      expect(films().status).toBe("working");
+      store.closeItem(open()[0]!.id, "x");
+    }
+    // Only the owner's answer settles it.
+    done(parts.map((part) => proposed(part, `${claims[0]} Again.`)));
+    await act({
+      ...{ action: "answer", itemId: open()[0]!.id, askOwner: true },
+      text: "All ten films tell new stories, not the ten you sent. Keep the new ones?",
+    });
+    expect(open()).toMatchObject([{ forManager: false, parts }]);
+    expect(films().status).not.toBe("done");
+  });
+});

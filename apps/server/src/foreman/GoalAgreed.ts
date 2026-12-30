@@ -474,6 +474,171 @@ export function allowed(store: GoalStore, goalId: string, part: string, after = 
     : null;
 }
 
+// What the owner already decided on a card ------------------------------------------------------
+
+/** Set when the owner answers a card, as the manager can close one too. */
+export const ownerAnsweredKey = (itemId: string) => `owner-answered:${itemId}`;
+
+/** The session says that the owner knows. Without that, nobody looks for a decision. */
+const CLAIMS =
+  /\b(accepted|approved|allowed|agreed to|chosen|confirmed) by the owner\b|\bthe owner(?: has| had| already| also)* (?:accepted|approved|allowed|agreed|chose|confirmed|dropped|skipped)\b|\b(?:picture|card|look|question|caption)\b[^.]*\b(?:said|says|showed|shows|stated) (?:so|this|that|it)\b/i;
+const NOT_ASKED =
+  /\bowner\b[^.]*\b(?:not|never|n['’]t)\b[^.]*\b(?:asked|told|shown|seen|accepted|approved|answered|decided|know)\b/i;
+/** Another scene or story than agreed. A look at it doesn't tell the owner that it was swapped. */
+const SWAPS =
+  /\b(instead|replac\w*|swap\w*|substitut\w*|rather than|in place of|(?:new|different|other|another) (?:story|scene|ending|plot|film|car|shot|idea))\b/i;
+/** A sentence that tells what falls short or differs, not only what is there. */
+const TELLS =
+  /\b(still|not|\w+n['’]?t|cannot|only|exclud\w*|without|missing|differ\w*|more|less|fewer|worse|darker|brighter|slower|longer|shorter|than)\b/i;
+const DROPS = /\b(skip|drop|leave (?:(?:it|that|this|them) )?out|no need)\b/i;
+const LEFT_OUT = /\b(dropped|skipped|left out|not made|no longer (?:made|part))\b/i;
+
+const root = (word: string) =>
+  word.length > 3 ? word.replace(/(?:ing|ed|es|e|s)$/, "").replace(/(.)\1$/, "$1") : word;
+const rootsIn = (value: string) => new Set([...wordsIn(value)].map(root));
+/** Words about the asking itself, which every report and card share. */
+const ASKING = rootsIn(
+  "accepted approved shown said showed picture look card question caption view answer decided report",
+);
+
+export interface Prior {
+  /** Where the owner decided it. */
+  readonly on: string;
+  readonly words: string;
+}
+
+/** A task and everything it builds on in its goal. */
+function lineage(store: GoalStore, task: GoalTask): readonly string[] {
+  const found = new Set([task.id]);
+  for (const id of found)
+    for (const ref of store.getTask(id)?.after ?? [])
+      if (store.getTask(ref)?.goalId === task.goalId) found.add(ref);
+  return [...found];
+}
+
+/** The part's own words and numbers, with "moving" the same as "move". */
+function cardNames(part: string, card: string): boolean {
+  const numbers = numbersIn(card);
+  if (![...numbersIn(part)].every((n) => numbers.has(n))) return false;
+  const own = rootsIn(part);
+  const hits = shared(own, rootsIn(card)).length;
+  return own.size > 0 && hits >= (own.size < 3 ? own.size : Math.ceil(own.size / 2));
+}
+
+/**
+ * The owner's earlier decision on just this difference, so that nobody asks them again: a card that
+ * told them of it and that they accepted, or their own words on the board that dropped the part.
+ * Anything less than that is asked. The session's claim only says where to look.
+ */
+export function decidedBefore(
+  store: GoalStore,
+  task: GoalTask,
+  { part, text, kind }: { readonly part: string; readonly text: string; readonly kind?: unknown },
+  said: readonly Said[] = [],
+): Prior | null {
+  if (kind === "unmet" || /^\s*(?:unmet|not met)\b/i.test(text)) return null;
+  if (!CLAIMS.test(text) || NOT_ASKED.test(text)) return null;
+  // Their explicit words on this part are newer or clearer than a card, and weren't a yes.
+  const { goalId } = task;
+  if (
+    decisionsSince(store, goalId).some((v) => v.parts?.some((own) => samePart(own, part))) ||
+    openHolds(store, goalId).some((i) => !i.parts?.length || i.parts.some((p) => samePart(p, part)))
+  )
+    return null;
+  const tasks = lineage(store, task);
+  const verdicts = store.ownerVerdicts(goalId, tasks);
+  const board: readonly Said[] = verdicts
+    .filter((v) => v.text)
+    .map((v) => ({ at: new Date(v.at).toISOString(), where: "the board", text: v.text }));
+  const spoken = [...board, ...said];
+  const saidLater = (at: number, about: (line: string) => boolean) =>
+    spoken.some((m) => Date.parse(m.at) > at && sentences(m.text).some(about));
+  return (
+    acceptedCard(store, task, part, text, tasks, verdicts, saidLater) ??
+    droppedPart(store, goalId, part, text, board, saidLater)
+  );
+}
+
+type Later = (at: number, about: (line: string) => boolean) => boolean;
+
+function acceptedCard(
+  store: GoalStore,
+  task: GoalTask,
+  part: string,
+  text: string,
+  tasks: readonly string[],
+  verdicts: ReturnType<GoalStore["ownerVerdicts"]>,
+  saidLater: Later,
+): Prior | null {
+  if (SWAPS.test(text)) return null;
+  // Agreed text, such as a story, only changes by the owner's words on it.
+  const files = store.listAgreed(task.goalId).at(-1)?.files ?? [];
+  if (files.some((f) => linesOf(f.text).some((l) => l.heading && samePart(part, l.heading))))
+    return null;
+  const own = rootsIn(part);
+  const difference = new Set([...rootsIn(text)].filter((w) => !own.has(w) && !ASKING.has(w)));
+  const card = store.listItems(task.goalId).findLast((item) => {
+    if (item.status !== "closed" || item.forManager || item.closedAt === null) return false;
+    if (!item.taskId || !tasks.includes(item.taskId)) return false;
+    const { closedAt } = item;
+    const reply = item.answer ?? "";
+    // The manager can close a card too. Only the owner's own words settle one on agreed parts.
+    const theirs = item.parts !== null || store.getMeta(ownerAnsweredKey(item.id)) === "yes";
+    const accepted =
+      theirs &&
+      ((item.kind === "look" && reply === "Accepted") ||
+        ((item.kind === "look" || item.kind === "question") && answers(reply) === "yes"));
+    if (!accepted || /\b(but|except|only if|unless)\b/i.test(reply)) return false;
+    const shown = [item.about, item.text, item.caption].filter(Boolean).join("\n");
+    if (!cardNames(part, shown)) return false;
+    const told = sentences(shown).filter((line) => TELLS.test(line));
+    if (shared(difference, rootsIn(told.join(" "))).length < 3) return false;
+    const undone = verdicts.some((v) => v.at > closedAt && !v.accepted && v.kind !== "goal");
+    return !undone && !saidLater(closedAt, (line) => !ASKS.test(line) && cardNames(part, line));
+  });
+  return card ? { on: `the card ${card.id}`, words: card.answer! } : null;
+}
+
+function droppedPart(
+  store: GoalStore,
+  goalId: string,
+  part: string,
+  text: string,
+  board: readonly Said[],
+  saidLater: Later,
+): Prior | null {
+  if (!LEFT_OUT.test(text)) return null;
+  const goal = store.getGoal(goalId);
+  if (!goal) return null;
+  const agreed = [goal.result, ...goal.doneWhen.map((c) => c.text)].flatMap((line) =>
+    line.split(/[,;.]\s+/),
+  );
+  for (const { at, words } of quotedFrom(board, text).toReversed()) {
+    const line = sentences(words).find(
+      (s) =>
+        DROPS.test(s) && !TRUSTS.test(s) && !/\b(?:don['’]?t|not|never) (?:skip|drop)\b/i.test(s),
+    );
+    if (!line) continue;
+    const numbers = numbersIn(line);
+    if (![...numbersIn(part)].every((n) => numbers.has(n))) continue;
+    const what = new Set([...rootsIn(line)].filter((w) => !/^(skip|drop|leav|ill)$/.test(w)));
+    // They named it, or an agreed line that this part belongs to.
+    const linked =
+      cardNames(part, line) ||
+      agreed.some(
+        (a) => shared(what, rootsIn(a)).length > 0 && shared(rootsIn(part), rootsIn(a)).length > 0,
+      );
+    const again = (later: string) =>
+      !DROPS.test(later) &&
+      !ASKS.test(later) &&
+      (cardNames(part, later) ||
+        (shared(what, rootsIn(later)).length > 0 &&
+          /\b(want|need|make|add|bring|after all|include)\b/i.test(later)));
+    if (linked && !saidLater(at, again)) return { on: "the board", words };
+  }
+  return null;
+}
+
 /** The hold as every message to its session repeats it, so no summary or restart loses it. */
 export function heldText(store: GoalStore, goalId: string): readonly string[] {
   const holds = openHolds(store, goalId);

@@ -25,6 +25,7 @@ const waitsOf = (store: GoalStore, task: GoalTask): readonly string[] => [
   ...task.after,
   ...(store.getGoal(task.goalId)?.after ?? []),
   ...(task.held !== null && task.progress.hold ? [task.progress.hold.until] : []),
+  ...(task.pause?.until ? [task.pause.until] : []),
 ];
 
 /** Whether `ref` can only come after `task`, so that waiting for it would never end. */
@@ -99,12 +100,76 @@ export function checkedEnd(
     throw new Error(`Code can't see “${until}” end. Give in until ${ENDS}.`);
   if (needs(store, until, task))
     throw new Error(
-      `${until} waits for ${task.id} itself, so this hold would never end. Name what has to happen first, or give that work its own task.`,
+      `${until} waits for ${task.id} itself, so this would never end. Name what has to happen first, or give that work its own task.`,
     );
   const already = until === "owner" ? null : ended(store, task, { until, at: 0 }, jobsEnded);
-  if (already) throw new Error(`That has already ended: ${already}. Don't hold it for that.`);
+  if (already) throw new Error(`That has already ended: ${already}. Don't wait for that.`);
   return until;
 }
+
+/** Why what a pause waits for won't finish by itself, or null when it can. */
+function rests(store: GoalStore, ref: string): string | null {
+  const task = store.getTask(ref);
+  const goal = store.getGoal(task?.goalId ?? ref);
+  if (task?.pause) return `“${task.title}” (${task.id}) is paused itself`;
+  return goal?.status === "paused" ? `“${goal.title}” (${goal.id}) is paused itself` : null;
+}
+
+/** The end a new pause names. Unlike a hold, it can't name work that already rests. */
+export function checkedPauseEnd(
+  store: GoalStore,
+  task: GoalTask,
+  text: string,
+  jobsEnded: JobsEnded,
+): string {
+  const until = checkedEnd(store, task, text, jobsEnded);
+  const why = rests(store, until);
+  if (why) throw new Error(`${why}, so nothing would end this pause. Resume that first.`);
+  return until;
+}
+
+type PauseNews = NonNullable<NonNullable<GoalTask["pause"]>["told"]>;
+const pauseKey = (task: GoalTask, news: PauseNews) =>
+  `${STUCK_WORK}pause:${task.id}:${task.pause!.at}:${news}`;
+
+interface PauseEnd {
+  readonly task: GoalTask;
+  readonly news: PauseNews | null;
+  readonly text: string;
+  readonly about: string;
+}
+
+/**
+ * What changed for each pause that names its end. `news` is what the manager should hear now, and
+ * null when what it waits for goes on again, so that the next rest is news.
+ */
+export const pauseEnds = (
+  store: GoalStore,
+  views: readonly GoalView[],
+  jobsEnded: JobsEnded,
+): readonly PauseEnd[] =>
+  views
+    .flatMap((v) => v.tasks)
+    .flatMap((task): readonly PauseEnd[] => {
+      const { pause } = task;
+      if (over(task) || !pause?.until || pause.told === "ended") return [];
+      const { until, at } = pause;
+      const done = ended(store, task, { until, at }, jobsEnded);
+      const why = done ?? rests(store, until);
+      const news = done !== null ? "ended" : why !== null ? "paused" : null;
+      if (news === (pause.told ?? null)) return [];
+      if (news === null) return [{ task, news, text: "", about: "" }];
+      const next =
+        news === "ended"
+          ? "Resume it, or resume and pause it again until something else."
+          : "It won't end by itself. Resume either one, or keep both paused; you hear it when that is over.";
+      return [
+        {
+          ...{ task, news, about: pauseKey(task, news) },
+          text: `“${task.title}” (${task.id}) is paused until ${until}, and ${why}. ${next} It was paused for: ${pause.words}`,
+        },
+      ];
+    });
 
 const isHeld = (task: GoalTask) =>
   task.status === "waiting" && task.held !== null && task.pause === null;
@@ -248,5 +313,9 @@ export function stillNews(store: GoalStore, key: string, now: number): boolean {
     return goal !== null && idle(store, store.view(goal), now);
   }
   const task = store.getTask(id);
+  if (kind === "pause") {
+    if (!task?.pause || over(task) || !task.pause.told) return false;
+    return pauseKey(task, task.pause.told) === key;
+  }
   return task !== null && isHeld(task) && holdKey(task) === key;
 }
