@@ -29,8 +29,8 @@ export function isTaskTimer(task: GoalTask, report: GoalReport): boolean {
 
 /** Everyday words of the work itself that only look like publishing or spending. */
 const HARMLESS =
-  /\b(?:contact[ -](?:sheets?|points?|forces?|shadows?|pairs?|patch(?:es)?|areas?|solver)|release[ -](?:builds?|candidates?|branch(?:es)?|mode|notes?)|post[ -]?process\w*|pay(?:s|ing)? attention|launch(?:es|ed|ing)? (?:the |a )?(?:apps?|blender|browser|window|process|script|tests?))\b/gi;
-const outward = (text: string) => {
+  /\b(?:contact[ -](?:sheets?|points?|forces?|shadows?|pairs?|patch(?:es)?|areas?|solver)|release[ -](?:builds?|candidates?|branch(?:es)?|mode|notes?|suites?|checks?|gates?|qualif\w*|blockers?|packages?|media|prep|artifacts?)|(?:mandatory\s+)?before\s+(?:any\s+)?(?:public(?:ly)?\s+)?(?:publish(?:ing)?|releas(?:e|ing)|upload(?:ing)?|ship(?:ping)?|launch(?:ing)?)|post[ -]?process\w*|pay(?:s|ing)? attention|launch(?:es|ed|ing)? (?:the |a )?(?:apps?|blender|browser|window|process|script|tests?))\b/gi;
+export const outward = (text: string) => {
   const rest = text.replace(HARMLESS, " ");
   return PUBLISHES.test(rest) || NEEDS_MORE.test(rest);
 };

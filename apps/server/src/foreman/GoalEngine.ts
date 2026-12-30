@@ -1925,7 +1925,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     task: GoalTask,
     session: SessionState | null,
   ) {
-    const manager = managerOf(store, goal);
+    const manager = managerOf(store, goal) || null;
     // It belongs with the session it helps, or else with the goal's others, the lasting ones first.
     const others = store
       .listTasks(goal.id)
@@ -2374,7 +2374,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     session: SessionState | null,
   ) {
     const own = session?.lastOwnerMessageAt ?? 0;
-    const manager = managerOf(store, goal);
+    const manager = managerOf(store, goal) || null;
     if (manager === null || runtime.needsReview(task) !== "publishes") return own;
     return Math.max(own, (yield* runtime.session(manager)).lastOwnerMessageAt ?? 0);
   });
@@ -4069,6 +4069,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       }
       yield* cameOf(id, "The owner approved the goal first");
     }
+    const manager = managerOf(store, goal) || null;
+    const outwardLeftovers: GoalItem[] = [];
     for (const item of store.listItems(goal.id)) {
       if (item.status !== "open" || item.kind === "idea") continue;
       const later = item.kind === "leftover" && item.fixId ? store.getTask(item.fixId) : null;
@@ -4079,14 +4081,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           item.id,
           item.parts === null ? null : "The owner approved the goal as it is",
         );
-      else if (goalRules.PUBLISHES.test(item.text) || goalRules.NEEDS_MORE.test(item.text)) {
-        store.addItem({
-          goalId: goal.id,
-          taskId: item.taskId,
-          kind: "question",
-          text: `This is left, and needs your word: ${item.text}`,
-        });
-        store.closeItem(item.id, "Asked the owner");
+      else if (goalRules.outward(item.text)) {
+        if (manager !== null) outwardLeftovers.push(item);
+        else {
+          store.addItem({
+            goalId: goal.id,
+            taskId: item.taskId,
+            kind: "question",
+            text: `This is left, and needs your word: ${item.text}`,
+          });
+          store.closeItem(item.id, "Asked the owner");
+        }
       } else if (APPROVED.test(item.text)) store.closeItem(item.id, "Settled by the approval");
       else {
         const own = item.taskId ? store.getTask(item.taskId) : null;
@@ -4095,7 +4100,15 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       }
     }
     yield* retire(store.listTasks(goal.id));
-    const manager = managerOf(store, goal);
+    if (outwardLeftovers.length > 0)
+      wakeManager(
+        store,
+        goal,
+        `the owner approved it, and these publishing/outward loose ends are left (not sent to the session). Drop stale or routine ones, or assign/escalate them cleanly (answer with itemId and text):${outwardLeftovers
+          .map((i) => `${LISTED}${i.id}: ${i.text}`)
+          .join("")}`,
+        outwardLeftovers.map((i) => i.id),
+      );
     for (const [threadId, items] of letters) {
       const next = store.taskForThread(threadId);
       const free =

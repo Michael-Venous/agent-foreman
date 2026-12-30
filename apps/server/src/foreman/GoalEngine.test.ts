@@ -526,12 +526,7 @@ describe("goal engine", () => {
     const g = goal();
     const blocked = task(g, "Final build", { threadId: "a" });
     await tick();
-    applyReport(
-      store,
-      "a",
-      { state: "question", text: "Trails crash", ask: "manager" },
-      now,
-    );
+    applyReport(store, "a", { state: "question", text: "Trails crash", ask: "manager" }, now);
     end("a");
     const question = store.listItems(g.id).find((i) => i.kind === "question")!;
     const fix = task(g, "Fix trails", { threadId: "b" });
@@ -561,12 +556,7 @@ describe("goal engine", () => {
     const g = goal();
     task(g, "Final build", { threadId: "a" });
     await tick();
-    applyReport(
-      store,
-      "a",
-      { state: "question", text: "Trails crash", ask: "manager" },
-      now,
-    );
+    applyReport(store, "a", { state: "question", text: "Trails crash", ask: "manager" }, now);
     end("a");
     const question = store.listItems(g.id).find((i) => i.kind === "question")!;
     store.setFix(question.id, "t-gone");
@@ -951,11 +941,11 @@ describe("the owner's approval", () => {
     expect(told("a")).toHaveLength(2);
     expect(told("a")[1]).toMatch(/67 GB smoke bake[^]*this task's scratch/);
     expect(told("a")[1]).not.toMatch(/YouTube|name what to change/);
-    expect(open(g, "leftover")).toEqual([]);
-    expect(open(g, "question").map((i) => i.text)).toEqual([
+    expect(open(g, "leftover").map((i) => i.text)).toEqual([
       expect.stringContaining("upload the video to YouTube"),
     ]);
-    expect(told("manager")).toEqual([]);
+    expect(open(g, "question")).toEqual([]);
+    expect(told("manager")).toEqual([expect.stringContaining("upload the video to YouTube")]);
   });
 
   // The Aquaris film the same day.
@@ -1459,12 +1449,40 @@ describe("loose ends", () => {
     expect(sent.filter((m) => m.threadId === "manager")).toHaveLength(1);
   });
 
-  it("keeps post-restart verification out of owner checks but still asks about posting", async () => {
+  it("routes managed approval outward loose ends to the manager and filters harmless release notes/preconditions", async () => {
     const g = await passed("Verify", [
       "T3 dev owns installation and post-restart validation.",
+      "Release-note line about rock stacks",
+      "Full release suite on M4, Arc and RX 7600 with alpha.20, mandatory before publishing",
+      "Before publishing: set version numbers from 1.2 to 1.3 in the docs",
       "Post the video",
     ]);
     await Effect.runPromise(engine.approve(g, true));
+    const questions = store
+      .listItems(g.id)
+      .filter((i) => i.kind === "question" && i.status === "open");
+    expect(questions).toEqual([]);
+    const wakes = store.listWakes().map((w) => w.text);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toContain("Post the video");
+    expect(wakes[0]).not.toContain("Release-note");
+    expect(wakes[0]).not.toContain("Before publishing:");
+    expect(wakes[0]).not.toContain("Full release suite");
+    const workerMail = sent.findLast((m) => m.threadId === "a")!.text;
+    expect(workerMail).not.toContain("Post the video");
+    expect(workerMail).toContain("Release-note line about rock stacks");
+  });
+
+  it("still asks the owner directly on unmanaged goals for outward loose ends while filtering harmless wording", async () => {
+    const g = await passed("Verify unmanaged", [
+      "T3 dev owns installation and post-restart validation.",
+      "Release-note line about rock stacks",
+      "Before publishing: hands-on session by a person",
+      "Post the video",
+    ]);
+    store.updateGoal(g.id, { managerId: null });
+    store.setMeta("manager", "");
+    await Effect.runPromise(engine.approve(store.getGoal(g.id)!, true));
     const questions = store
       .listItems(g.id)
       .filter((i) => i.kind === "question" && i.status === "open");
@@ -2137,12 +2155,7 @@ describe("hardware", () => {
     task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
     task(goal("Next"), "render", { threadId: "b", devices: ["3090"] });
     await tick();
-    applyReport(
-      store,
-      "a",
-      { state: "question", text: "More time?", ask: "manager" },
-      now,
-    );
+    applyReport(store, "a", { state: "question", text: "More time?", ask: "manager" }, now);
     end("a");
     await minutes(20);
     expect(wakes().filter((w) => w.includes("3090"))).toEqual([]);
@@ -3707,12 +3720,7 @@ describe("approved follow-up batches", () => {
     const other = task(goal("Other"), "film", { threadId: "b", devices: [] });
     await tick();
     report(store, "b", { state: "question", text: "Day or night?", parts: ["Film"] }, now);
-    report(
-      store,
-      "b",
-      { state: "question", text: "Which cut?", ask: "manager" },
-      now,
-    );
+    report(store, "b", { state: "question", text: "Which cut?", ask: "manager" }, now);
     expect(store.listItems(other.goalId).filter((i) => i.status === "open")).toHaveLength(2);
     expect(ready()).toContain("Queued");
     await tick();
@@ -4035,12 +4043,7 @@ describe("work that nothing will move", () => {
     task(other, "busy", { threadId: "c" });
     const run = task(g, "run", { threadId: "b" });
     await tick();
-    report(
-      store,
-      "b",
-      { state: "question", text: "Which cut?", ask: "manager" },
-      now,
-    );
+    report(store, "b", { state: "question", text: "Which cut?", ask: "manager" }, now);
     const [question] = store.listItems(g.id);
     const job = "0123456789abcdef";
     liveJobs.add(job);
