@@ -1,5 +1,6 @@
 import type { GoalTask } from "./GoalStore.ts";
 import type { GoalReport } from "./GoalEngine.ts";
+import { shared, wordsIn } from "./GoalAgreed.ts";
 
 /** Work that leaves the owner's machines stays theirs to sign off. */
 export const PUBLISHES = /\b(publish|upload|releas|launch|go(es)? live)/i;
@@ -80,3 +81,65 @@ export const deviationKind = ({ kind, text }: Omit<Deviation, "part">) =>
 
 export const isUnmet = (deviations: readonly Deviation[]) =>
   deviations.length > 0 && deviations.every((d) => deviationKind(d) === "unmet");
+
+const LABEL =
+  /\b(films?|videos?|animations?|episodes?|clips?|scenes?|shots?)\s+#?((?:\d+|[A-HJ-Z]\b)(?:\s*(?:,|&|-|–|\band\b|\bto\b)\s*(?:\d+|[A-HJ-Z]\b))*)/gi;
+
+/** "Films 24-26, scene B" is about films 24, 25 and 26, and scene B. */
+function labelsIn(text: string) {
+  const films = new Set<string>();
+  const scenes = new Set<string>();
+  for (const [, kind, list] of text.matchAll(LABEL)) {
+    const into = /^s/i.test(kind!) ? scenes : films;
+    for (const part of list!.split(/\s*(?:,|&|\band\b)\s*/i)) {
+      const [from, to] = part.split(/\s*(?:-|–|\bto\b)\s*/i);
+      // "film a scene" names no film A.
+      if (from && /^(?:\d+|[A-Z])$/.test(from)) into.add(from);
+      if (to && /^(?:\d+|[A-Z])$/.test(to)) into.add(to);
+      for (let n = Number(from) + 1; n < Number(to) && n < Number(from) + 200; n++)
+        into.add(String(n));
+    }
+  }
+  return { films, scenes };
+}
+
+/** Whether both name a film or scene, and the same one. Null when that can't be told. */
+export function sameFilm(a: string, b: string): boolean | null {
+  const [one, two] = [labelsIn(a), labelsIn(b)];
+  const compare = (x: ReadonlySet<string>, y: ReadonlySet<string>) =>
+    x.size > 0 && y.size > 0 ? shared(x, y).length > 0 : null;
+  const films = compare(one.films, two.films);
+  if (films === false) return false;
+  const scenes = compare(one.scenes, two.scenes);
+  if (scenes === false) return false;
+  // Scene 3 of a film that only one of them names may be of another film.
+  return films ?? (scenes && one.films.size === 0 && two.films.size === 0 ? true : null);
+}
+
+const named = (text: string) => {
+  const { films, scenes } = labelsIn(text);
+  return films.size + scenes.size > 0;
+};
+/** The first of these texts that names a film or scene, such as a look's subject before its words. */
+export const firstNamed = (...texts: readonly (string | null)[]) =>
+  texts.find((text) => text !== null && named(text)) ?? null;
+
+/** Whether work, in its session's words, is about what a look shows. Null when that isn't clear. */
+export function sameSubject(
+  look: { readonly about: string | null; readonly text: string },
+  words: string,
+): boolean | null {
+  const subject = firstNamed(look.about, look.text);
+  if (subject !== null) return sameFilm(subject, words);
+  const about = look.about ?? look.text;
+  const [own, said] = [wordsIn(about), wordsIn(words)];
+  const hits = shared(own, said).length;
+  if (hits > 0) return hits >= Math.min(own.size, said.size) ? true : null;
+  return own.size > 0 && (said.size > 0 || named(words)) ? false : null;
+}
+
+/** Work that spends hours on a look, or sends it out, so it waits for the owner's word on it. */
+export const buildsOnLook = (title: string) =>
+  (/\b(?:render(?:s|ing)?|4k|8k)\b/i.test(title) &&
+    !/\b(?:previews?|tests?|drafts?|stills?|prox(?:y|ies)|low[- ]res\w*)\b/i.test(title)) ||
+  outward(title);

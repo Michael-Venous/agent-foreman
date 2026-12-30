@@ -85,7 +85,7 @@ One independent reviewer, a fresh Opus 5.6 that can read but change nothing, loo
 
 Finished work that isn't as agreed goes to the manager first, whatever its session calls it: `unmet` for what is missing or failed, `proposed` for what was made another way. The manager sends it back, or puts one plain question to the owner with `answer` and `askOwner`. Only the owner's own words can lift an agreed requirement.
 
-A look can hold the next task until the owner answers, for 4 hours at most.
+A look can hold what needs the owner's OK on it, such as the long render of that film, until they answer, for 4 hours at most. Nothing else waits: the session goes on with other films in the same task, and `ready` takes a batch whose `about` names one. When only the look is left, the task goes back in line and the session starts its next task. It comes back to the first one after the answer. Open questions, such as a story change, publishing or spending, still stop the session.
 
 A session that waits for submitted jobs gives their IDs to `t3_background_wait`. The board stores that wait, so it carries on after a restart.
 

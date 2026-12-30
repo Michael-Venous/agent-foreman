@@ -36,6 +36,7 @@ import {
   loadsHosts,
   makeComputerWatch,
   memoryWait,
+  notebookOpen,
   makeIdleWatch,
   pick,
   satisfied,
@@ -204,7 +205,7 @@ const FRESH_MANAGER_MS = 6 * 3_600_000;
 const NOTICE_KEPT_MS = 7 * 86_400_000;
 /** Long enough for a device that changes hands anyway. */
 const PAUSED_MS = 10 * 60_000;
-/** The next task waits this long for the owner's look, then carries on without it. */
+/** What needs the owner's look waits this long for it, then carries on without it. */
 const LOOK_HOLD_MS = 4 * 3_600_000;
 /** How long a task that could start waits for its review, and then for the manager's answer. */
 const REVIEW_MS = 15 * 60_000;
@@ -334,6 +335,64 @@ export const holdingLook = (store: GoalStore, task: GoalTask) =>
     .listItems(task.goalId)
     .find((i) => i.taskId === task.id && i.status === "open" && i.holdUntil !== null) ?? null;
 
+const heldLooks = (store: GoalStore, task: GoalTask, now: number) =>
+  store
+    .listItems(task.goalId)
+    .filter((i) => i.taskId === task.id && i.status === "open" && (i.holdUntil ?? 0) > now);
+
+/** The round and looks of a task that made room for its session's next one. */
+const parkedKey = (taskId: string) => `parked:${taskId}`;
+
+/** The looks that a task made room for, or null when it didn't. */
+function parkedLooks(store: GoalStore, task: GoalTask): readonly GoalItem[] | null {
+  if (task.status !== "waiting") return null;
+  const parked = JSON.parse(store.getMeta(parkedKey(task.id)) || "null") as {
+    readonly round: number;
+    readonly looks: readonly string[];
+  } | null;
+  if (parked?.round !== task.round) return null;
+  return parked.looks.flatMap((id) => store.getItem(id) ?? []);
+}
+
+/** Said to a session that comes back to a task that made room for another. */
+function parkedNote(looks: readonly GoalItem[], now: number): readonly string[] {
+  const open = looks.filter((i) => i.status === "open");
+  const over = open.filter((i) => (i.holdUntil ?? 0) <= now);
+  const held = open.filter((i) => (i.holdUntil ?? 0) > now);
+  const named = (items: readonly GoalItem[]) =>
+    items.map((i) => `“${i.text.slice(0, 160)}”`).join(", ");
+  return [
+    `You already worked on this and showed ${named(looks)}. Go on from where it stood; don't start over.`,
+    ...(over.length > 0
+      ? [
+          `The owner hasn't answered ${named(over)} in 4 hours. Carry on without it; an answer still reaches you.`,
+        ]
+      : []),
+    ...(held.length > 0 ? [`Only what needs their OK on ${named(held)} still waits.`] : []),
+  ];
+}
+
+/** A look that keeps this task from starting, though its `after` doesn't name it. */
+function lookBefore(store: GoalStore, task: GoalTask, now: number): string | null {
+  const parked = parkedLooks(store, task);
+  // One answer is enough to go on with.
+  if (parked?.length && parked.every((i) => i.status === "open" && (i.holdUntil ?? 0) > now))
+    return "your look";
+  if (task.kind !== "work" || task.threadId === null || !goalRules.buildsOnLook(task.title))
+    return null;
+  for (const other of store.listTasks(task.goalId)) {
+    if (other.id === task.id || other.threadId !== task.threadId || other.status === "cancelled")
+      continue;
+    const look = heldLooks(store, other, now).find(
+      (i) =>
+        goalRules.sameFilm(goalRules.firstNamed(i.about, i.text, other.title) ?? "", task.title) !==
+        false,
+    );
+    if (look) return `your look at “${other.title}”`;
+  }
+  return null;
+}
+
 /** A qualification that failed, in this goal or in work it builds on, keeps a release from starting. */
 function releaseBlocker(store: GoalStore, task: GoalTask): string | null {
   if (goalRules.needsReview(task) !== "publishes") return null;
@@ -380,7 +439,7 @@ export function openDependency(store: GoalStore, task: GoalTask, now = Date.now(
       return `${goal.accepted ? "the loose ends of" : "your OK on"} “${goal.title}”`;
     }
   }
-  return releaseBlocker(store, task);
+  return lookBefore(store, task, now) ?? releaseBlocker(store, task);
 }
 
 export function resolveContext(store: GoalStore, task: GoalTask): Exclude<GoalTaskContext, "auto"> {
@@ -746,7 +805,32 @@ const keepNews = (store: GoalStore, taskId: string, message: string) =>
 
 /** What only the owner can settle before this task's session goes on, or null. */
 const ownerAsk = (store: GoalStore, task: GoalTask): GoalItem | null =>
-  openQuestions(store, task).find((i) => !i.forManager) ?? holdingLook(store, task);
+  openQuestions(store, task).find((i) => !i.forManager) ?? waitingLook(store, task);
+
+/** The held look its session waits for. A batch for something else that it asked for since goes on. */
+const waitingLook = (store: GoalStore, task: GoalTask): GoalItem | null => {
+  const look = holdingLook(store, task);
+  const request = task.devices?.length ? task.progress.batch?.request : null;
+  return look && request && request.at >= look.createdAt ? null : look;
+};
+
+/** Why a held look keeps a batch from being asked for, or null when the batch is for something else. */
+function lookBlocks(store: GoalStore, task: GoalTask, report: GoalReport, now: number) {
+  const since = task.progress.batch?.request?.at ?? 0;
+  for (const look of heldLooks(store, task, now)) {
+    // The batch that failed was already for something else.
+    if (report.state === "unavailable" && since >= look.createdAt) continue;
+    const about = report.about?.trim() || goalRules.firstNamed(report.text);
+    const same = goalRules.sameSubject(look, about ?? report.text);
+    // Other words in its text alone don't say that it is for something else.
+    if (same === false && about) continue;
+    const name = `${look.id}, your look “${(look.about ?? look.text).slice(0, 80)}”,`;
+    return same
+      ? `${name} waits for the owner, and this batch is for the same thing. Another film or scene can go on: name it in about`
+      : `${name} waits for the owner. If this batch is for something else, say in about which film, scene or part it is for`;
+  }
+  return null;
+}
 
 const openQuestions = (store: GoalStore, task: GoalTask) =>
   store
@@ -1321,7 +1405,6 @@ function record(
     case "ready":
     case "unavailable": {
       const edited = goalRules.editedFiles(store, goal.id);
-      const look = holdingLook(store, task);
       const asked = [
         ...goalRules.holdsOn(store, task),
         ...openQuestions(store, task).filter((i) => i.parts === null),
@@ -1345,11 +1428,9 @@ function record(
                           }`,
                     )
                     .join("; ")
-                : (look?.holdUntil ?? 0) > now
-                  ? `${look!.id}, your look, waits for the owner`
-                  : edited.length > 0
-                    ? goalRules.editedText(edited)
-                    : null;
+                : edited.length > 0
+                  ? goalRules.editedText(edited)
+                  : lookBlocks(store, task, report, now);
       if (blocker !== null)
         throw new Error(
           `Resolve holds or questions first. No batch was requested. What blocks it: ${blocker}.`,
@@ -1397,7 +1478,7 @@ function record(
         createdAt: now,
       });
       return report.hold
-        ? "The owner can see it. Do what doesn't depend on it, then end your turn. You are messaged when they answer, or after 4 hours to carry on without it."
+        ? "The owner can see it. Only what needs their OK on it waits, such as its long render. Go straight on with the rest of this task, other films and scenes included; `ready` works for those, with about naming them. When nothing else is left, end your turn: your next task starts, and you come back to this one when they answer, or after 4 hours to carry on without it."
         : "The owner can see it. Keep working.";
     }
     case "round": {
@@ -1887,6 +1968,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const changed = !!store.getMeta(changedKey(task.id, "goal"));
     for (const what of ["part", "goal"] as const) store.setMeta(changedKey(task.id, what), "");
     const news = [...newsOf(store, task.id), ...adviceText(task)];
+    const looks = parkedLooks(store, task) ?? [];
+    const back = looks.length > 0 ? parkedNote(looks, runtime.now()) : [];
     store.setProgress(task.id, { advice: null });
     store.setMeta(restKey(task.id), "");
     store.setMeta(newsKey(task.id), "");
@@ -1897,7 +1980,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       hardware: hardwareLine(task) ?? "",
       part: task.kind === "check" ? "" : changedPart(store, task),
       goal: full || changed ? goalBlock(store, goal) : doneBlock(store, goal),
-      news,
+      news: [...back, ...news],
     });
     const rawAttachments = store.getMeta(`redo-attachments:${task.id}`);
     const redoAttachments = rawAttachments
@@ -1912,6 +1995,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         text: [
           taskPrompt(store, goal, task, full, changed),
           ...marked(goal, `${task.brief}\n${task.note ?? ""}`),
+          ...back,
           ...news,
         ].join("\n\n"),
         mode: "queue",
@@ -1925,6 +2009,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       return store.setMeta(newsKey(task.id), JSON.stringify([...news, ...newsOf(store, task.id)]));
     }
     if (rawAttachments) store.setMeta(`redo-attachments:${task.id}`, "");
+    if (looks.length > 0) store.setMeta(parkedKey(task.id), "");
+    for (const look of looks)
+      if (look.status === "open" && look.holdUntil !== null && look.holdUntil <= runtime.now())
+        store.endHold(look.id);
     store.updateTask(task.id, {
       status: "working",
       startedAt: runtime.now(),
@@ -2061,6 +2149,51 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       );
   });
 
+  /**
+   * A task that only waits for a look goes back in line, so its session starts its next task. It
+   * comes back once the owner answers, or after 4 hours. False when there is nothing else to start,
+   * or something of this task still runs.
+   */
+  const makeRoom = Effect.fnUntraced(function* (task: GoalTask, session: SessionState) {
+    const now = runtime.now();
+    const threadId = task.threadId!;
+    if (
+      task.kind !== "work" ||
+      task.status !== "working" ||
+      session.latestRunStatus !== "completed" ||
+      now < (task.holdUntil ?? 0) ||
+      talking(session) ||
+      (isLent(task) && loansOf(store)[task.id] !== undefined) ||
+      store.jobWaitsOf(threadId).length > 0
+    )
+      return false;
+    const own = store.tasksOfThread(threadId);
+    if (own.some((t) => t.pause?.thread === threadId)) return false;
+    const next = own.some(
+      (t) =>
+        t.id !== task.id &&
+        t.kind === "work" &&
+        t.status === "waiting" &&
+        t.held === null &&
+        t.pause === null &&
+        store.getGoal(t.goalId)?.status === "active" &&
+        openDependency(store, t, now) === null &&
+        goalRules.editedFiles(store, t.goalId).length === 0,
+    );
+    if (!next) return false;
+    const hardware = yield* runtime.hardware();
+    if ([...hardware.devices.values()].some((d) => d.user === threadId)) return false;
+    if (task.has.some((d) => notebookOpen(hardware, d))) return false;
+    const round = task.round + 1;
+    const looks = heldLooks(store, task, now).map((i) => i.id);
+    store.setMeta(parkedKey(task.id), JSON.stringify({ round, looks }));
+    store.updateTask(task.id, {
+      ...{ status: "waiting", round, wait: "Waiting for your look", context: "auto" },
+      ...{ has: [], told: [], nudges: 0, holdUntil: null, announced: null, prepRunId: null },
+    });
+    return true;
+  });
+
   const follow = Effect.fnUntraced(function* (goal: Goal, task: GoalTask) {
     const session = yield* runtime.session(task.threadId!);
     if (!session.exists) return block(task, goal, "its session was deleted or archived");
@@ -2122,8 +2255,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     // The owner stopped it, so nothing restarts it for them.
     if (session.latestRunStatus === "interrupted" || session.latestRunStatus === "cancelled")
       return setWait(task, "Stopped in its chat");
-    const look = holdingLook(store, task);
-    if (look && runtime.now() < look.holdUntil!) return setWait(task, "Waiting for your look");
+    const look = waitingLook(store, task);
+    if (look && runtime.now() < look.holdUntil!) {
+      if (!(yield* makeRoom(task, session))) setWait(task, "Waiting for your look");
+      return;
+    }
     if (look) {
       const run = yield* attempt(
         task,
@@ -2648,8 +2784,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       ].join(
         "\n\n",
       )}${left.length > 0 ? `\n\nStill for the owner to decide, so build no replacement: ${left.join(", ")}.` : ""}`;
-      if (atRest(store, task)) {
+      // Its session may be at work on its next task, so it hears this when it comes back.
+      const parked = parkedLooks(store, task) !== null;
+      if (atRest(store, task) || parked) {
         keepNews(store, task.id, news);
+        if (parked && attachments?.length) {
+          const kept = store.getMeta(`redo-attachments:${task.id}`);
+          store.setMeta(
+            `redo-attachments:${task.id}`,
+            JSON.stringify([...(kept ? JSON.parse(kept) : []), ...attachments]),
+          );
+        }
         if (task.status === "stuck") rest(task);
         if (task.status === "gate") yield* tellManager;
         return close();
@@ -4279,9 +4424,19 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (
       looks.length === 1 &&
       looks[0]!.createdAt < at &&
+      // Its session may be on another film by now.
+      goalRules.sameFilm(goalRules.firstNamed(looks[0]!.about, looks[0]!.text) ?? "", text) !==
+        false &&
       goalRules.approves(text, looks[0]!.text)
     ) {
       const [look] = looks;
+      const about = store.getTask(look!.taskId!)!;
+      if (parkedLooks(store, about))
+        keepNews(
+          store,
+          about.id,
+          `The owner, in this chat, to your look “${look!.text.slice(0, 160)}”: ${text}`,
+        );
       store.closeItem(look!.id, text);
       store.setMeta(goalRules.ownerAnsweredKey(look!.id), "yes");
       store.addVerdict({

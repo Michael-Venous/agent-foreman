@@ -11,6 +11,7 @@ import {
   type GoalRuntime,
   type SessionState,
 } from "./GoalEngine.ts";
+import { goalRules } from "./GoalLive.ts";
 import { goalDevices, type HardwareState } from "./GoalHardware.ts";
 import { goalAction, type GoalActionInput } from "./GoalService.ts";
 import { hungRows, type DeviceJob } from "./HungJobs.ts";
@@ -3181,6 +3182,226 @@ describe("looks", () => {
     await Effect.runPromise(engine.answer(open(g)[0]!.id, ""));
     expect(told("a").at(-1)).toContain("“new light”: accepted. Carry on.");
     expect(status(film.id)).toBe("working");
+  });
+
+  describe("don't stall a session", () => {
+    const look = (about: string, thread = "a") =>
+      applyReport(
+        store,
+        thread,
+        { state: "look", text: `${about} is ready`, about, hold: true },
+        now,
+      );
+    const answer = (g: Goal, words = "", accepted = true) =>
+      Effect.runPromise(engine.answer(open(g)[0]!.id, words, accepted));
+
+    it("starts the next independent task at once, and comes back with the owner's answer", async () => {
+      const g = goal();
+      const a = task(g, "Film A preview", { threadId: "a" });
+      const b = task(g, "Film B preview", { threadId: "a" });
+      await tick();
+      expect([status(a.id), status(b.id)]).toEqual(["working", "waiting"]);
+      expect(look("Film A")).toContain("your next task starts");
+      end("a");
+      await tick();
+      expect([status(a.id), status(b.id)]).toEqual(["waiting", "working"]);
+      expect(store.getTask(a.id)!.wait).toBe("Waiting for your look");
+      expect(told("a")).toHaveLength(2);
+
+      // The answer doesn't break into the other film. It comes with the task.
+      await answer(g, "Darker sky", false);
+      await tick();
+      expect(told("a")).toHaveLength(2);
+      expect(store.getTask(a.id)!.wait).toBe("Next for its session");
+      done("a");
+      await tick();
+      expect([status(a.id), status(b.id)]).toEqual(["working", "done"]);
+      expect(told("a").at(-1)).toContain("don't start over");
+      expect(told("a").at(-1)).toContain("“Film A is ready”: Darker sky");
+      // It is told once.
+      end("a");
+      await minutes(5);
+      expect(told("a").at(-1)).not.toContain("Darker sky");
+    });
+
+    it("goes on to work of another goal, and saves its notes first", async () => {
+      const [g, h] = [goal("Rain"), goal("Snow")];
+      const a = task(g, "stills", { threadId: "a" });
+      const b = task(h, "sound", { threadId: "a" });
+      await tick();
+      look("the light");
+      end("a");
+      await tick();
+      expect([status(a.id), status(b.id)]).toEqual(["waiting", "preparing"]);
+      end("a");
+      await tick();
+      expect(status(b.id)).toBe("working");
+    });
+
+    it("comes back after four hours without an answer, also after a restart of the server", async () => {
+      const g = goal();
+      const a = task(g, "Film A preview", { threadId: "a" });
+      const b = task(g, "Film B preview", { threadId: "a" });
+      await tick();
+      look("Film A");
+      end("a");
+      await tick();
+      engine = makeGoalEngine(store, runtime);
+      done("a");
+      await tick();
+      expect([status(a.id), status(b.id)]).toEqual(["waiting", "done"]);
+      now += 241 * MINUTE;
+      await tick();
+      expect(status(a.id)).toBe("working");
+      expect(told("a").at(-1)).toContain("in 4 hours. Carry on without it");
+      expect(open(g)).toHaveLength(1);
+      const sentSoFar = told("a").length;
+      end("a");
+      await tick();
+      expect(told("a")).toHaveLength(sentSoFar);
+    });
+
+    it("takes the look's approval in the chat back to the task it is about", async () => {
+      const g = goal();
+      const a = task(g, "Film A preview", { threadId: "a" });
+      task(g, "Film B preview", { threadId: "a" });
+      await tick();
+      look("Film A");
+      end("a");
+      await tick();
+      const hear = async (text: string) => {
+        says(text);
+        sessions.set("a", { ...sessions.get("a")!, lastOwnerMessageAt: now });
+        await tick();
+      };
+      await hear("Approved, Film B");
+      expect(open(g)).toHaveLength(1);
+      await hear("Approved, Film A");
+      expect(open(g)).toEqual([]);
+      done("a");
+      await minutes(30);
+      expect(status(a.id)).toBe("working");
+      expect(told("a").join()).toContain("Approved, Film A");
+    });
+
+    it("still takes a bare approval in the chat", async () => {
+      const g = goal();
+      task(g, "stills", { threadId: "a" });
+      await tick();
+      look("the light");
+      end("a");
+      says("Approved");
+      sessions.set("a", { ...sessions.get("a")!, lastOwnerMessageAt: now });
+      await tick();
+      expect(open(g)).toEqual([]);
+    });
+
+    it("keeps the long render of that film waiting, and not that of another film", async () => {
+      const g = goal();
+      const a = task(g, "Film A preview", { threadId: "a" });
+      const long = task(g, "Film A 4K render", { threadId: "a" });
+      const after = task(g, "Film A sound", { threadId: "a", after: [a.id] });
+      const other = task(g, "Film B 4K render", { threadId: "a" });
+      await tick();
+      look("Film A");
+      end("a");
+      await tick();
+      expect([a, long, after, other].map((t) => status(t.id))).toEqual([
+        ...["waiting", "waiting", "waiting", "working"],
+      ]);
+      expect(store.getTask(long.id)!.wait).toBe("Waiting for your look at “Film A preview”");
+      expect(store.getTask(after.id)!.wait).toBe("Waiting for “Film A preview”");
+      done("a");
+      await tick();
+      expect(status(long.id)).toBe("waiting");
+      await answer(g);
+      await tick();
+      expect(status(a.id)).toBe("working");
+      done("a");
+      await tick();
+      expect(status(long.id)).toBe("working");
+    });
+
+    it.each([
+      ["a story change", { parts: ["the rooftop ending"], change: "outcome" as const }],
+      ["publishing", { ask: "owner" as const }],
+      ["spending", { ask: "owner" as const }],
+    ])("still stops for %s", async (what, extra) => {
+      const g = goal();
+      const a = task(g, "Film A preview", { threadId: "a" });
+      const b = task(g, "Film B preview", { threadId: "a" });
+      await tick();
+      look("Film A");
+      const text = `May I go on with ${what}?`;
+      applyReport(store, "a", { state: "question", text, ...extra }, now);
+      end("a");
+      await minutes(300);
+      expect([status(a.id), status(b.id)]).toEqual(["working", "waiting"]);
+      expect(store.getTask(a.id)!.wait).toBe("Waiting for an answer");
+      expect(told("a")).toHaveLength(1);
+    });
+
+    it("stays while a job of its own still runs", async () => {
+      const g = goal();
+      const a = task(g, "Film A preview", { threadId: "a", devices: ["4060"] });
+      const b = task(g, "Film B preview", { threadId: "a" });
+      await tick();
+      look("Film A");
+      devices.get("4060")!.user = "a";
+      end("a");
+      await tick();
+      expect([status(a.id), status(b.id)]).toEqual(["working", "waiting"]);
+      devices.get("4060")!.user = null;
+      await tick();
+      expect([status(a.id), status(b.id)]).toEqual(["waiting", "working"]);
+      expect(store.getTask(a.id)!.has).toEqual([]);
+    });
+
+    it("lets a task with several films ask for the next film's batch", async () => {
+      const g = goal();
+      const films = task(g, "Previews of eight films", { threadId: "a", devices: [] });
+      const batchGrant = { devices: ["4060"], minutes: 30, scope: "previews" } as const;
+      await act({ action: "save_task", taskId: films.id, batchGrant }, "manager");
+      await tick();
+      const ready = (about?: string, text = "next preview") =>
+        applyReport(store, "a", { state: "ready", text, about, minutes: 20 }, now);
+      look("Film A");
+      expect(() => ready("Film A 4K render")).toThrow(/for the same thing/);
+      expect(() => ready()).toThrow(/say in about which film/);
+      look("the wet road");
+      expect(() => ready()).toThrow(/say in about which film/);
+      look("Film A");
+      expect(store.getTask(films.id)!.devices).toEqual([]);
+      expect(ready("Film B")).toContain("Queued");
+      end("a");
+      await tick();
+      expect(store.getTask(films.id)).toMatchObject({ status: "working", has: ["4060"] });
+      expect(told("a").at(-1)).toContain("4060");
+      // Its device isn't idle for want of an answer, so no notice offers it to others.
+      const drop = () =>
+        store.updateTask(films.id, { devices: [], has: [], told: [], dropped: ["4060"] });
+      drop();
+      expect(ready(undefined, "Film C preview")).toContain("Queued");
+      drop();
+      applyReport(store, "a", { state: "question", text: "Which ending?", ask: "owner" }, now);
+      expect(() => ready("Film D")).toThrow(/is unanswered/);
+    });
+  });
+
+  it.each([
+    ["Film 65", "Film 66 preview", false],
+    ["Film 65", "film 65 4K render", true],
+    ["Films 65-67", "Film 66", true],
+    ["Films 65 and 67", "Film 66", false],
+    ["Film 65, scene 3", "Film 65, scene 4", false],
+    ["Film 65", "the wet road", null],
+    ["Scene 3", "Film 66 scene 3", null],
+    ["Film A", "Film B", false],
+    ["wet road", "Film 66 preview", false],
+    ["body panels", "wheel optics", false],
+    ["body panels", "body panels at 4K", true],
+  ])("a look at “%s” and work on “%s”: %s", (about, words, same) => {
+    expect(goalRules.sameSubject({ about, text: "It is ready" }, words)).toBe(same);
   });
 });
 

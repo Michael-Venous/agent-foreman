@@ -678,7 +678,7 @@ const GoalReportTool = Tool.make("goal_report", {
     }),
     about: Schema.optional(Schema.String).annotate({
       description:
-        "What a look shows, such as a scene. A newer look about the same replaces it. On `answered`: the id of the question. On `question`: the id of your older one that this replaces. On `changed`: the one part the owner changed, such as Film 18.",
+        "What a look shows, such as a scene. A newer look about the same replaces it. On `answered`: the id of the question. On `question`: the id of your older one that this replaces. On `changed`: the one part the owner changed, such as Film 18. On `ready` while a look waits: the other film, scene or part this batch is for.",
     }),
     caption: Schema.optional(Schema.String).annotate({
       description: `On \`look\` and \`question\`. ${CAPTION_TEXT}`,
@@ -687,7 +687,8 @@ const GoalReportTool = Tool.make("goal_report", {
       description: "Path of the picture or clip to compare a look with.",
     }),
     hold: Schema.optional(Schema.Boolean).annotate({
-      description: "Before a render over an hour: wait up to 4 hours for the owner's answer.",
+      description:
+        "On `look`, before a render over an hour: what needs this OK waits for the owner, up to 4 hours. The rest of your work goes on.",
     }),
     parts: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: `On \`question\`: the agreed parts that can't be made as agreed, one each, named in a few plain words the owner knows. They stop until the owner answers. ${YES_ALLOWS}`,
