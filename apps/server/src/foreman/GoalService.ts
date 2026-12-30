@@ -1382,6 +1382,11 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
       touched = store.getGoal(item.goalId);
       if (item.kind === "leftover") {
         if (item.status === "closed") return yield* refuse("That loose end is already settled.");
+        // Words meant for the owner are no reason to drop it, and would never reach them.
+        if (input.askOwner || input.decision || input.covers || input.picture || input.caption)
+          return yield* refuse(
+            `Nothing was changed, and the owner was not asked: askOwner is for a session's open question, and ${item.id} is a loose end. Have a task's session ask it with goal_report "question", then pass that on with askOwner. To settle the loose end itself, give only the taskId that takes it on, or only the reason to drop it in text.`,
+          );
         const reason = input.text?.trim();
         if (task && FINISHED.has(task.status))
           return yield* refuse("That task is finished, so it can't take this on.");

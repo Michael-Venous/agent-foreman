@@ -213,6 +213,36 @@ describe("askOwner", () => {
     await expect(ask(asked)).rejects.toThrow(/already closed/);
   });
 
+  it("never drops or hands on a loose end that was meant for the owner", async () => {
+    const work = await task("work", "a");
+    const { id } = store.addItem({
+      ...{ goalId, taskId: work.id, kind: "leftover", text: "Owner decision: accept more memory" },
+    });
+    const decision = {
+      ...{ question: "Accept it?", recommend: "yes" as const, reason: "It is small." },
+      ...{ yesMeans: "The packages are built.", noMeans: "It is made again." },
+    };
+    const before = store.getItem(id);
+    const answer = (more: Partial<GoalActionInput>) =>
+      act({ action: "answer", itemId: id, text: "Accept it?", ...more });
+    for (const more of [
+      { askOwner: true },
+      { askOwner: true, decision },
+      { decision },
+      { decision, text: undefined },
+      { askOwner: true, taskId: work.id },
+      { caption: "The memory chart" },
+    ] as ReadonlyArray<Partial<GoalActionInput>>)
+      await expect(answer(more)).rejects.toThrow(/the owner was not asked: askOwner is for/);
+    expect(before!.status).toBe("open");
+    expect(store.getItem(id)).toEqual(before);
+    // A plain reason still drops it.
+    await answer({ text: "Not needed any more" });
+    expect(store.getItem(id)).toMatchObject({
+      ...{ status: "closed", answer: "Dropped: Not needed any more" },
+    });
+  });
+
   it("refuses a card that leaves out what else the task has to decide", async () => {
     await task("work", "a");
     await tick();
