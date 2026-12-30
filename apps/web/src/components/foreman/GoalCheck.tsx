@@ -279,7 +279,12 @@ export function Reply(props: {
         </ul>
       ) : null}
       <div className="flex items-center gap-1.5">
-        <Button size="xs" disabled={props.busy || !canSubmit} onClick={() => void submit()}>
+        <Button
+          size="xs"
+          variant={canSubmit ? "default" : "outline"}
+          disabled={props.busy || !canSubmit}
+          onClick={() => void submit()}
+        >
           {props.send}
         </Button>
         {props.allowImages ? (
@@ -898,47 +903,65 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               ) : null}
               {item?.parts && !item.decision && (!parsedDeviations || !replying) ? (
                 <div className="flex flex-wrap gap-1.5">
-                  {[
-                    {
-                      label: "Keep original plan",
-                      hint: "It still has to be done as you agreed.",
-                      text: "Keep all of it as we agreed.",
-                    },
-                    {
+                  {(() => {
+                    const recommendsKeep = !!recommended && /^no\b/i.test(recommended.trim());
+                    const acceptChangeLabel =
+                      partsCount > 2
+                        ? `Accept all ${partsCount} changes`
+                        : partsCount === 2
+                          ? "Accept both changes"
+                          : "Accept";
+                    const acceptOption = {
                       label:
-                        partsCount > 2
-                          ? `Approve all ${partsCount} changes`
-                          : partsCount === 2
-                            ? "Approve both changes"
-                            : "Approve this change",
+                        recommended && !recommendsKeep
+                          ? "Accept recommendation"
+                          : acceptChangeLabel,
                       hint: "The work goes on as described here.",
                       text: APPROVES_CHANGES,
-                    },
-                  ].map(({ label, hint, text }) => (
-                    <Button
-                      key={label}
-                      size="xs"
-                      variant="outline"
-                      disabled={busy}
-                      aria-label={label}
-                      aria-description={hint}
-                      className="h-auto min-w-40 flex-1 flex-col items-start gap-0 py-1.5 text-left whitespace-normal sm:h-auto"
-                      onClick={() =>
-                        void act({
-                          action: "answer",
-                          itemId: item.id,
-                          text,
-                          allParts: true,
-                          ...shownParts(item),
-                        }).then((ok) => {
-                          if (ok) setSentNotice("Answer sent.");
-                        })
-                      }
-                    >
-                      <span>{label}</span>
-                      <span className="text-[11px] font-normal text-muted-foreground">{hint}</span>
-                    </Button>
-                  ))}
+                      primary: !recommendsKeep,
+                    };
+                    const keepOption = {
+                      label: recommendsKeep ? "Accept recommendation" : "Keep default",
+                      hint: "Keep the original plan as agreed.",
+                      text: "Keep all of it as we agreed.",
+                      primary: recommendsKeep,
+                    };
+                    const options = recommendsKeep
+                      ? [keepOption, acceptOption]
+                      : [acceptOption, keepOption];
+                    return options.map(({ label, hint, text, primary }) => (
+                      <Button
+                        key={label}
+                        size="xs"
+                        variant={primary ? "default" : "outline"}
+                        disabled={busy}
+                        aria-label={label}
+                        aria-description={hint}
+                        className="h-auto min-w-40 flex-1 flex-col items-start gap-0 py-1.5 text-left whitespace-normal sm:h-auto"
+                        onClick={() =>
+                          void act({
+                            action: "answer",
+                            itemId: item.id,
+                            text,
+                            allParts: true,
+                            ...shownParts(item),
+                          }).then((ok) => {
+                            if (ok) setSentNotice("Answer sent.");
+                          })
+                        }
+                      >
+                        <span>{label}</span>
+                        <span
+                          className={cn(
+                            "text-[11px] font-normal",
+                            primary ? "opacity-80" : "text-muted-foreground",
+                          )}
+                        >
+                          {hint}
+                        </span>
+                      </Button>
+                    ));
+                  })()}
                   {parsedDeviations && !replying ? (
                     <Button
                       size="xs"

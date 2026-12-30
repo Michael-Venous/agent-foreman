@@ -263,7 +263,7 @@ describe("GoalsDrawer To check cards", () => {
       .closest("li")!;
     expect(visibleWords(card)).toBeLessThanOrEqual(100);
     expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
-    await expect.element(screen.getByText("It still has to be done as you agreed.")).toBeVisible();
+    await expect.element(screen.getByText("Keep the original plan as agreed.")).toBeVisible();
     await expect.element(screen.getByText("The work goes on as described here.")).toBeVisible();
     await screen.getByRole("button", { name: "Details", exact: true }).click();
     await expect.element(screen.getByText(/Side panels and paint fell short/)).toBeVisible();
@@ -271,10 +271,11 @@ describe("GoalsDrawer To check cards", () => {
     await screen.getByRole("button", { name: "Earlier previews (2)" }).click();
     await expect.element(screen.getByText("First two views")).toBeVisible();
     await expect.element(screen.getByText(/front.jpg/)).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "More files (2)" })).toBeVisible();
     await screen.getByRole("button", { name: "More files (2)" }).click();
     await expect.element(screen.getByText(/car.blend/)).toBeVisible();
     expect(mocks.goalAction).not.toHaveBeenCalled();
-    await screen.getByRole("button", { name: "Approve both changes" }).click();
+    await screen.getByRole("button", { name: "Accept both changes" }).click();
     expect(mocks.goalAction).toHaveBeenCalledExactlyOnceWith({
       action: "answer",
       itemId: "current",
@@ -345,8 +346,11 @@ describe("GoalsDrawer To check cards", () => {
     await expect.element(screen.getByText("Reference")).toBeVisible();
     await expect.element(screen.getByText("Touches of quit.blend")).toBeVisible();
 
-    await expect.element(screen.getByRole("button", { name: "Keep original plan" })).toBeVisible();
-    await screen.getByRole("button", { name: "Approve this change" }).click();
+    await expect.element(screen.getByRole("button", { name: "Keep default" })).toBeVisible();
+    const acceptBtn = screen.getByLabelText("Accept", { exact: true });
+    await expect.element(acceptBtn).toBeVisible();
+    expect(acceptBtn.element().className).toContain("bg-primary");
+    await acceptBtn.click();
     expect(mocks.goalAction).toHaveBeenCalledWith({
       action: "answer",
       itemId: "i-decision",
@@ -1271,7 +1275,8 @@ it("shows the manager's question on a phone as what happened, the question, both
     "Should we stop trying those two on the cloud card?",
     "Yes keeps both on your own PC.",
     "Recommended: yes, because your own PC already does both.",
-    "Approve both changes",
+    "Accept recommendation",
+    "Keep default",
     "Details",
   ].map((part) => text.indexOf(part));
   expect(order).not.toContain(-1);
