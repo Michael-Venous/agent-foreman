@@ -39,6 +39,7 @@ export interface GoalTask {
   readonly devices?: readonly string[] | null;
   /** It needs all of them at once, not any one. */
   readonly allDevices?: boolean;
+  readonly maxDevices?: number;
   /** It may use them while they belong to another task. */
   readonly shared?: boolean;
   /** Takes much of the main PC's memory. */

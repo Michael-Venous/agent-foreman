@@ -496,6 +496,10 @@ export const goalActionFields = {
     description:
       "With judge on save_task: start a fresh comparison series. Keep all prior evidence.",
   }),
+  maxDevices: Schema.optional(Schema.Int).annotate({
+    description:
+      "Start on one, use up to this many free devices. Idle extras yield to waiting tasks. Default 1. Exclusive only, without allDevices or batchGrant.",
+  }),
   allDevices: Schema.optional(Schema.Boolean).annotate({
     description: "It needs all of `devices` at once, so it starts when all are free.",
   }),
@@ -671,6 +675,7 @@ const RUNNING_FIELDS = new Set([
   "brief",
   "devices",
   "allDevices",
+  "maxDevices",
   "shared",
   "heavy",
   "judge",
@@ -958,7 +963,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         );
       if (
         task?.status === "stuck" &&
-        [input.devices, input.shared, input.allDevices, input.heavy].some(
+        [input.devices, input.shared, input.allDevices, input.maxDevices, input.heavy].some(
           (value) => value !== undefined,
         )
       )
@@ -987,6 +992,21 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         allDevices: input.allDevices ?? task?.allDevices ?? false,
         shared: input.shared ?? task?.shared ?? false,
       };
+      const maxDevices = input.maxDevices ?? task?.maxDevices ?? 1;
+      if (!Number.isSafeInteger(maxDevices) || maxDevices < 1)
+        return yield* refuse("maxDevices must be a positive integer.");
+      if (
+        (plan.allDevices && input.maxDevices !== undefined) ||
+        (maxDevices > 1 &&
+          (plan.allDevices ||
+            plan.shared ||
+            (input.batchGrant === undefined ? task?.progress.batch : input.batchGrant)))
+      )
+        return yield* refuse(
+          "maxDevices requires exclusive devices without allDevices or batchGrant. Reset maxDevices to 1 before switching modes.",
+        );
+      if (maxDevices > 1 && input.maxDevices !== undefined && !plan.devices?.length)
+        return yield* refuse("Name the devices for maxDevices too.");
       const memory =
         input.minFreeGiB === undefined
           ? task?.status === "waiting"
@@ -1106,6 +1126,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         ownerGate: input.ownerGate,
         devices,
         allDevices: input.allDevices,
+        maxDevices: input.maxDevices,
         shared: input.shared,
         heavy: input.heavy,
         // The next batch can be asked for at once, as after `gpu drop`.

@@ -3092,16 +3092,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   /** Records who has a device and takes it from whoever lent it. */
   const give = (plan: Plan, task: GoalTask, has: readonly GoalDevice[]): GoalTask => {
     const now = store.getTask(task.id)!;
-    if (now.has.join() !== has.join()) store.updateTask(task.id, { has });
     for (const device of has) {
-      for (const other of [plan.owners.get(device), plan.kept.get(device)?.task])
+      for (const other of [
+        plan.owners.get(device),
+        plan.kept.get(device)?.task,
+        plan.extras?.get(device),
+      ])
         if (other && other.id !== task.id) {
           const before = store.getTask(other.id)!;
           store.updateTask(other.id, { has: before.has.filter((d) => d !== device) });
         }
       plan.owners.delete(device);
       plan.kept.delete(device);
+      plan.extras?.delete(device);
     }
+    if (now.has.join() !== has.join()) store.updateTask(task.id, { has });
     return store.getTask(task.id)!;
   };
 
@@ -3146,6 +3151,27 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       .flatMap((v) => v.tasks)
       .filter((t) => STARTED.has(t.status) && t.pause === null);
     const { lenders, borrowers } = loans(running);
+    // Keep the primary grant stable. A missing reading is not proof that a card is idle.
+    const idleCard = (d: GoalDevice) => {
+      const state = hardware.devices.get(d);
+      return (
+        state && !state.user && !state.job && !state.queue.length && !notebookOpen(hardware, d)
+      );
+    };
+    const extras = new Map<GoalDevice, GoalTask>();
+    for (const t of running) {
+      if (
+        t.maxDevices <= 1 ||
+        t.allDevices ||
+        t.shared ||
+        t.status !== "working" ||
+        atRest(store, t)
+      )
+        continue;
+      const eligible = t.has.filter((d) => t.devices?.includes(d));
+      for (const d of eligible.slice(1)) if (idleCard(d)) extras.set(d, t);
+    }
+    const fixed = (t: GoalTask) => t.has.filter((d) => extras.get(d)?.id !== t.id);
     // Work under way in a paused goal still fills the memory. A task that waits for its device
     // doesn't: it would keep memory from the work that has the device, and wait for it for ever.
     const heavy = new Map<HeavyHost, GoalTask>();
@@ -3162,11 +3188,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           loadsHosts(t, t.has).length > 0 &&
           (awake.has(t.id) || !atRest(store, t)),
       );
-    for (const t of heavyTasks.filter((t) => !lenders.has(t.id))) markHeavy(t, t.has);
-    for (const t of heavyTasks.filter((t) => lenders.has(t.id))) markHeavy(t, t.has);
+    for (const t of heavyTasks.filter((t) => !lenders.has(t.id))) markHeavy(t, fixed(t));
+    for (const t of heavyTasks.filter((t) => lenders.has(t.id))) markHeavy(t, fixed(t));
     const plan: Plan = {
       hardware,
       owners: new Map(),
+      extras,
       kept: new Map(),
       heavy,
       lenders,
@@ -3189,9 +3216,12 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const has = task.shared
         ? []
         : task.has.filter((d) => task.devices?.includes(d) && !plan.owners.has(d));
-      const kept = task.allDevices ? has : has.slice(0, 1);
+      const kept = task.allDevices
+        ? has
+        : has.filter((d, i) => i < task.maxDevices || !idleCard(d));
       if (kept.length !== task.has.length) store.updateTask(task.id, { has: kept });
-      for (const device of kept) plan.owners.set(device, store.getTask(task.id)!);
+      for (const device of kept)
+        if (extras.get(device)?.id !== task.id) plan.owners.set(device, store.getTask(task.id)!);
     }
     const ready: Array<{
       view: GoalView;
@@ -3362,6 +3392,46 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       for (const host of loadsHosts(after, has)) plan.heavy.set(host, after);
     }
 
+    // Give every ready task its first choice before distributing spare capacity in goal order.
+    // Re-read after dispatch: gpu drop may have narrowed the device list while we awaited a turn.
+    const recipients: GoalTask[] = [];
+    for (const snapshot of active.flatMap((v) => v.tasks)) {
+      if (snapshot.maxDevices <= 1) continue;
+      let task = store.getTask(snapshot.id)!;
+      if (
+        task.status !== "working" ||
+        !task.has.length ||
+        atRest(store, task) ||
+        task.shared ||
+        task.allDevices ||
+        task.progress.batch
+      )
+        continue;
+      const selected = new Set(task.has.filter((d) => plan.owners.get(d)?.id === task.id));
+      if (selected.size && !lenders.has(task.id) && !ownerAsk(store, task)) {
+        for (const d of [...new Set([...task.has, ...(task.devices ?? [])])]) {
+          if (selected.size >= task.maxDevices) break;
+          if (
+            !task.devices?.includes(d) ||
+            plan.owners.has(d) ||
+            plan.kept.has(d) ||
+            !idleCard(d) ||
+            hardware.devices.get(d)?.held ||
+            heavyBlocks(plan, task, [...selected, d])
+          )
+            continue;
+          selected.add(d);
+        }
+      }
+      // Changing which jobs are active must not reorder grants or send a spurious update.
+      const has = [...new Set([...task.has.filter((d) => selected.has(d)), ...selected])];
+      if (has.join() !== task.has.join() || has.some((d) => extras.has(d))) {
+        task = give(plan, task, has);
+        for (const d of has) plan.owners.set(d, task);
+        markHeavy(task, has);
+        if (!running.some((t) => t.id === task.id)) recipients.push(task);
+      }
+    }
     queueOrder = pending;
 
     // Something else keeps the others now, so their minutes start again when they are ready.
@@ -3371,7 +3441,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const task = store.getTask(id)!;
       if (task.pause === null && toResume(store, task)) yield* resume(plan, task);
     }
-    for (const { id } of running) {
+    for (const { id } of [...running, ...recipients]) {
       const task = store.getTask(id)!;
       if (atRest(store, task)) continue;
       if (task.devices === null || lenders.has(id)) continue;

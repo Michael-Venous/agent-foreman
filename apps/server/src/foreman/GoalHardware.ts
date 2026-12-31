@@ -49,8 +49,10 @@ export const deviceName = (device: GoalDevice) => names[device] ?? device;
 export const deviceList = (list: readonly GoalDevice[], word: "and" | "or") =>
   list.map(deviceName).join(` ${word} `);
 /** The devices a task wants, in words. */
-export const wants = (task: Pick<GoalTask, "devices" | "allDevices">) =>
-  deviceList(task.devices ?? [], task.allDevices ? "and" : "or");
+export const wants = (task: Pick<GoalTask, "devices" | "allDevices" | "maxDevices">) =>
+  task.maxDevices > 1 && task.devices?.length
+    ? `up to ${Math.min(task.maxDevices, task.devices.length)} of ${task.devices.map(deviceName).join(", ")}`
+    : deviceList(task.devices ?? [], task.allDevices ? "and" : "or");
 
 type Needs = Pick<GoalTask, "devices" | "allDevices" | "shared" | "has">;
 /** Whether it can work now. A task that shares never waits: the queue lets the other one go first. */
@@ -95,6 +97,8 @@ export const loadsMain = (
 export interface Plan {
   readonly hardware: HardwareState;
   readonly owners: Map<GoalDevice, GoalTask>;
+  /** Still granted until a ready task actually takes them. */
+  readonly extras?: Map<GoalDevice, GoalTask>;
   readonly kept: Map<GoalDevice, { readonly task: GoalTask; readonly whole: boolean }>;
   /** The running task that takes each host PC's memory (main PC and render PC). */
   readonly heavy: Map<HeavyHost, GoalTask>;
@@ -189,6 +193,7 @@ export function pick(
   const cost = (d: GoalDevice) =>
     (d === "colab" ? -0.5 : 0) +
     (plan.owners.has(d) ? 4 : 0) +
+    (plan.extras?.has(d) ? 0.25 : 0) +
     (isClear(plan.hardware, d, task.threadId) ? 0 : 2) +
     (spare.has(d) ? 1 : 0);
   return [free.toSorted((a, b) => cost(a) - cost(b))[0]!];
@@ -252,13 +257,17 @@ export function hardwareLine(task: GoalTask): string | null {
     return `Hardware: waiting for the ${wants(task)}. You get a message when it is yours. Until then run no \`gpu\` jobs: do other work, then end your turn.${heavy}`;
   if (task.shared)
     return `Hardware: the manager lets you share the ${wants(task)} with the task it belongs to. Run only jobs of a few minutes there, through \`gpu\`; the other session's jobs go first.${heavy}`;
+  const flexible =
+    task.maxDevices > 1
+      ? " Idle extras can be reassigned between jobs. Check t3_resources before each job and use gpu drop for finished cards."
+      : "";
   const limit = window?.request
     ? ` Approved batch: ${window.request.label}. Use --eta up to ${window.request.minutes}m and release promptly.`
     : "";
   if (task.has.includes("colab"))
-    return `Hardware: assigned ${deviceList(task.has, "and")}. Request an L4 first on the paid account. Verify actual CUDA hardware and units. Keep one notebook controller under gpu run colab through cleanup. From the holding session record gpu notebook active --gpu L4 --rate RATE (use actual values), then gpu notebook closed after verification and teardown, or blocked on sign-in failure. Batch compatible jobs with measured headroom and throughput gains. Never overlap profiling. Follow ~/Assistant/guides/COLAB.md. Release on refusal and request a fallback. No top-ups.${limit}`;
+    return `Hardware: assigned ${deviceList(task.has, "and")}. Request an L4 first on the paid account. Verify actual CUDA hardware and units. Keep one notebook controller under gpu run colab through cleanup. From the holding session record gpu notebook active --gpu L4 --rate RATE (use actual values), then gpu notebook closed after verification and teardown, or blocked on sign-in failure. Batch compatible jobs with measured headroom and throughput gains. Never overlap profiling. Follow ~/Assistant/guides/COLAB.md. Release on refusal and request a fallback. No top-ups.${limit}${flexible}`;
   const mine = deviceList(task.has, "and");
-  return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone${limit ? "." + limit : " until this task is done."} Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
+  return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone${limit ? "." + limit : flexible ? "." + flexible : " until this task is done."} Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
     task.has.length > 1 ? "one" : "it"
   } earlier, run \`gpu drop ${task.has[0]}\` so the next task can start.${heavy}`;
 }

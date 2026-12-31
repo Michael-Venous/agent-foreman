@@ -61,6 +61,8 @@ export function taskDevice(task: GoalTask): string | null {
   }
   if (!devices?.length) return null;
   if (task.shared && running(task)) return `Shared ${devices.map(gpuName).join(" + ")}`;
+  if (task.maxDevices && task.maxDevices > 1 && devices.length > 1)
+    return `Needs one of ${devices.map(gpuName).join(", ")} (up to ${Math.min(task.maxDevices, devices.length)})`;
   return `Needs ${devices.map(gpuName).join(task.allDevices ? " + " : " or ")}`;
 }
 

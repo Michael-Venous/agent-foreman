@@ -233,6 +233,7 @@ export interface GoalTask {
   readonly dropped: readonly GoalDevice[] | null;
   /** It needs all of `devices` at once. Otherwise any one will do. */
   readonly allDevices: boolean;
+  readonly maxDevices: number;
   /** The manager lets it run short jobs on `devices` while they belong to another task. */
   readonly shared: boolean;
   /** Takes much of its host PC's memory (main PC or render PC), so only one such task runs there at a time. */
@@ -429,6 +430,7 @@ const toTask = (r: Row): GoalTask => ({
   devices: parse<GoalTask["devices"]>(r.devices_json, null),
   dropped: parse<GoalTask["dropped"]>(r.dropped_json, null),
   allDevices: r.all_devices === 1,
+  maxDevices: Number(r.max_devices),
   shared: r.shared === 1,
   heavy: r.heavy === 1,
   has: parse<GoalDevice[]>(r.has_json, []),
@@ -531,6 +533,7 @@ const TASK_COLUMNS: Record<keyof GoalTaskPatch, readonly [string, (v: never) => 
   model: ["model_json", (v) => (v === null ? null : JSON.stringify(v))],
   devices: ["devices_json", (v) => (v === null ? null : JSON.stringify(v))],
   dropped: ["dropped_json", (v) => (v === null ? null : JSON.stringify(v))],
+  maxDevices: ["max_devices", (v) => v],
   allDevices: ["all_devices", (v) => (v ? 1 : 0)],
   shared: ["shared", (v) => (v ? 1 : 0)],
   heavy: ["heavy", (v) => (v ? 1 : 0)],
@@ -651,6 +654,7 @@ export class GoalStore {
     this.addColumn("goal_tasks", "dropped_json", "TEXT");
     this.addColumn("goal_tasks", "pause_json", "TEXT");
     this.addColumn("goal_tasks", "words_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.addColumn("goal_tasks", "max_devices", "INTEGER NOT NULL DEFAULT 1");
     this.addColumn("goal_tasks", "all_devices", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("goal_tasks", "shared", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("goal_tasks", "told_json", "TEXT NOT NULL DEFAULT '[]'");

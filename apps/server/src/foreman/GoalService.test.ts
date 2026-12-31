@@ -505,6 +505,38 @@ describe("goal actions", () => {
     await expect(act({ action: "save_task", taskId, devices: [] })).rejects.toThrow("started");
   });
 
+  it("validates maxDevices against the saved plan and reports the cap", async () => {
+    const goalId = only().id;
+    await act({
+      action: "save_task",
+      goalId,
+      title: "parallel",
+      sessionId: "s",
+      devices: ["mac", "3080"],
+      maxDevices: 2,
+    });
+    const taskId = only().tasks[0]!.id;
+    expect(only().tasks[0]?.maxDevices).toBe(2);
+    expect(describeGoals(store.listGoals())).toContain("up to 2");
+    const edit = { action: "save_task", taskId } as const;
+    for (const patch of [
+      { allDevices: true },
+      { shared: true },
+      { maxDevices: 0 },
+      { maxDevices: 1.5 },
+    ]) {
+      await expect(act({ ...edit, ...patch })).rejects.toThrow("maxDevices");
+    }
+    await expect(
+      act({ ...edit, batchGrant: { devices: ["mac"], minutes: 5, scope: "shots" } }),
+    ).rejects.toThrow("maxDevices");
+    store.updateTask(taskId, { status: "working" });
+    await act({ ...edit, maxDevices: 1 });
+    expect(only().tasks[0]?.maxDevices).toBe(1);
+    await act({ ...edit, allDevices: true });
+    await expect(act({ ...edit, maxDevices: 2 })).rejects.toThrow("maxDevices");
+  });
+
   it("never lets a running task wait for a device while it keeps another", async () => {
     const goalId = only().id;
     await act({ action: "save_task", goalId, title: "one", sessionId: "s" });

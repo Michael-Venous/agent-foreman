@@ -1627,6 +1627,116 @@ describe("hardware", () => {
     expect([status(one.id), status(later.id)]).toEqual(["working", "waiting"]);
   });
 
+  it("starts on one, adds free cards up to the cap and honors a partial gpu drop", async () => {
+    devices.get("3080")!.held = true;
+    use("7600", "other");
+    const film = task(goal(), "film", {
+      threadId: "a",
+      devices: ["mac", "3080", "7600"],
+      maxDevices: 2,
+    });
+    await tick();
+    expect(status(film.id)).toBe("working");
+    expect(has(film.id)).toEqual(["mac"]);
+    devices.get("3080")!.held = false;
+    use("7600", null);
+    await tick();
+    expect(has(film.id)).toEqual(["mac", "3080"]);
+    expect(told("a").at(-1)).toContain("Mac and 3080");
+    const count = told("a").length;
+    await tick();
+    expect(told("a")).toHaveLength(count);
+    // gpu_queue.release writes the remaining grant to these three fields.
+    store.updateTask(film.id, {
+      devices: ["3080"],
+      has: ["3080"],
+      told: ["3080"],
+      dropped: film.devices,
+    });
+    await tick();
+    expect(has(film.id)).toEqual(["3080"]);
+    expect(told("a")).toHaveLength(count);
+  });
+
+  it("protects a running extra across restart then yields it to a higher rank between jobs", async () => {
+    const urgent = goal("Urgent");
+    const film = task(goal("Film"), "film", {
+      threadId: "a",
+      devices: ["mac", "3080"],
+      maxDevices: 4,
+    });
+    await tick();
+    expect(has(film.id)).toEqual(["mac", "3080"]);
+    use("3080", "a");
+    const rush = task(urgent, "rush", { threadId: "b", devices: ["3080"] });
+    engine = makeGoalEngine(store, runtime);
+    await tick();
+    expect(has(rush.id)).toEqual([]);
+    expect(has(film.id)).toEqual(["mac", "3080"]);
+    use("3080", null);
+    await tick();
+    expect(has(rush.id)).toEqual(["3080"]);
+    expect(has(film.id)).toEqual(["mac"]);
+    expect(store.getTask(film.id)?.told).toEqual(["mac"]);
+    done("b");
+    await tick();
+    expect(has(film.id)).toEqual(["mac", "3080"]);
+  });
+
+  it("keeps active grants ordered, protects notebooks and waits out active jobs on a cap change", async () => {
+    const film = task(goal(), "film", {
+      threadId: "a",
+      devices: ["colab", "3080", "7600"],
+      maxDevices: 3,
+    });
+    await tick();
+    expect(has(film.id)).toEqual(["colab", "3080", "7600"]);
+    const count = told("a").length;
+    use("7600", "a");
+    await tick();
+    expect(told("a")).toHaveLength(count);
+    store.updateTask(film.id, { maxDevices: 1 });
+    await tick();
+    expect(has(film.id)).toEqual(["colab", "7600"]);
+    use("7600", null);
+    await tick();
+    expect(has(film.id)).toEqual(["colab"]);
+  });
+
+  it("leaves a live Colab controller alone and never grants an extra on missing telemetry", async () => {
+    devices.get("colab")!.held = true;
+    const a = task(goal(), "a", {
+      threadId: "a",
+      devices: ["mac", "colab", "3080"],
+      maxDevices: 3,
+    });
+    devices.delete("3080");
+    await tick();
+    expect(has(a.id)).toEqual(["mac"]);
+    devices.get("colab")!.held = false;
+    await tick();
+    expect(has(a.id)).toEqual(["mac", "colab"]);
+    devices.set("colab", { ...devices.get("colab")!, notebook: "active" });
+    const b = task(goal("next"), "b", { threadId: "b", devices: ["colab"] });
+    await tick();
+    expect(has(b.id)).toEqual([]);
+    devices.set("colab", { ...devices.get("colab")!, notebook: "closed" });
+    await tick();
+    expect(has(b.id)).toEqual(["colab"]);
+  });
+
+  it("allocates first cards before extras, including lower ranked work", async () => {
+    const a = task(goal(), "a", { threadId: "a", devices: ["mac", "3080", "7600"], maxDevices: 3 });
+    const b = task(goal("Other"), "b", { threadId: "b", devices: ["3080", "7600"] });
+    await tick();
+    expect(has(b.id)).toEqual(["3080"]);
+    expect(has(a.id)).toEqual(["mac", "7600"]);
+    const c = task(goal("Last"), "c", { threadId: "c", devices: ["7600"] });
+    await tick();
+    expect(has(c.id)).toEqual(["7600"]);
+    expect(has(a.id)).toEqual(["mac"]);
+  });
+
   it("gives a task all the devices it needs at once, and keeps what is free until then", async () => {
     const film = task(goal("Film"), "bake", { threadId: "a", devices: ["3090"] });
     await tick();

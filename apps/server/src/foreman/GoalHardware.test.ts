@@ -23,6 +23,7 @@ const makeTask = (patch: Partial<GoalTask> = {}): GoalTask => ({
   ownerGate: false,
   devices: [],
   allDevices: false,
+  maxDevices: 1,
   shared: false,
   heavy: false,
   dropped: [],

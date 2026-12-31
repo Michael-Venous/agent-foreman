@@ -318,6 +318,12 @@ describe("hardware", () => {
     expect(taskHardware(task({ ...plan, status: "waiting" }))).toBe(
       "Needs 3090 Ti or Apple M4, much memory",
     );
+    expect(taskHardware(task({ ...waiting, maxDevices: 4 }))).toBe(
+      "Needs one of 3090 Ti, Apple M4 (up to 2)",
+    );
+    expect(taskHardware(task({ ...plan, heavy: false, maxDevices: 2, has: ["mac"] }))).toBe(
+      "Assigned Apple M4",
+    );
     expect(taskHardware(task({ ...waiting, allDevices: true, has: ["mac"] }))).toBe(
       "Needs 3090 Ti + Apple M4",
     );
