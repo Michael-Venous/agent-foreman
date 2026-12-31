@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -9,6 +9,7 @@ import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import { T3NodeGraphStore } from "./NodeGraphStore.ts";
 import {
   archiveOffGraphThreads,
+  cleanupNativeProviderSession,
   listArchivedThreadIds,
   previewArchiveOffGraph,
   previewPruneInactiveOffGraph,
@@ -221,4 +222,18 @@ describe("off-graph archiving", () => {
       store.close();
     }
   });
+});
+
+it("removes only the selected Antigravity database, sidecars and legacy transcript", () => {
+  const state = makeTempDir();
+  const root = join(state, "providers", "antigravity", "local", "antigravity-acp");
+  const conversations = join(root, "conversations");
+  const nativeId = "fixture-" + basename(state);
+  mkdirSync(conversations, { recursive: true });
+  for (const suffix of [".db", ".db-shm", ".db-wal", ".db-journal", ".pb", "-other.db"]) {
+    writeFileSync(join(conversations, nativeId + suffix), "fixture");
+  }
+  const result = cleanupNativeProviderSession(state, { driver: "antigravity", nativeId });
+  expect(result.filesDeleted).toBe(5);
+  expect(readdirSync(conversations)).toEqual([nativeId + "-other.db"]);
 });

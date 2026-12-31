@@ -906,7 +906,14 @@ export function cleanupNativeProviderSession(
         }
       }
       for (const root of roots) {
-        if (removePathSafe(join(root, "conversations", `${nativeId}.pb`))) filesDeleted += 1;
+        // Current Antigravity CLI uses one SQLite database per conversation.
+        // Match only this exact ID, leaving the shared summaries database alone.
+        for (const suffix of [".pb", ".db", ".db-wal", ".db-shm", ".db-journal"]) {
+          const path = join(root, "conversations", nativeId + suffix);
+          if (existsSync(path) && statSync(path).isFile() && removePathSafe(path)) {
+            filesDeleted += 1;
+          }
+        }
         if (removePathSafe(join(root, "brain", nativeId))) filesDeleted += 1;
         if (removePathSafe(join(root, "annotations", `${nativeId}.pbtxt`))) filesDeleted += 1;
       }
