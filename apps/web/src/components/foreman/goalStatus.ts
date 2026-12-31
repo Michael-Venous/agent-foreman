@@ -193,7 +193,33 @@ export function pausedToCheck(goals: readonly Goal[]): readonly OwnerNeed[] {
     .toSorted((a, b) => Number(blocks(b)) - Number(blocks(a)) || since(a) - since(b));
 }
 
-export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly label: string } {
+/** Follow both explicit dependencies and the task answering a question. A cycle
+ * or a dependency outside this goal cannot by itself establish a hold. */
+function heldWork(goal: Goal): GoalTask | undefined {
+  const first = goal.tasks.find((t) => t.held && t.status === "waiting");
+  if (!first) return;
+  const remaining = liveTasks(goal).filter((t) => t.status !== "done");
+  const held = new Set(remaining.filter((t) => t.held).map((t) => t.id));
+  const finished = new Set(goal.tasks.filter((t) => t.status === "done").map((t) => t.id));
+  const questions = goal.items.filter((i) => i.kind === "question" && i.status === "open");
+  let previous = 0;
+  while (previous < held.size) {
+    previous = held.size;
+    for (const task of remaining) {
+      if (held.has(task.id) || task.pause) continue;
+      const fixes = questions.filter((i) => i.taskId === task.id).map((i) => i.fixId);
+      if (task.status !== "waiting" && !(running(task) && fixes.length)) continue;
+      const refs = [...task.after.filter((id) => !finished.has(id)), ...fixes];
+      if (refs.length && refs.every((id) => id && held.has(id))) held.add(task.id);
+    }
+  }
+  return held.size === remaining.length ? first : undefined;
+}
+
+export function goalStatus(
+  goal: Goal,
+  goals: readonly Goal[] = [goal],
+): { readonly tone: GoalTone; readonly label: string } {
   if (goal.status === "draft") return { tone: "draft", label: "Draft" };
   if (goal.status === "done") return { tone: "done", label: "Done" };
   if (goal.managerReview && goal.status === "review" && !ownerNeeds(goal).some(blocks))
@@ -209,8 +235,19 @@ export function goalStatus(goal: Goal): { readonly tone: GoalTone; readonly labe
   if (tones.includes("problem")) return { tone: "problem", label: "Manager is on it" };
   const now = tasks[tones.indexOf("working")];
   if (now) return { tone: "working", label: now.kind === "check" ? "Being checked" : "Working" };
-  if (goal.items.some((i) => i.kind === "question" && i.status === "open" && i.forManager))
+  if (
+    goal.items.some(
+      (i) =>
+        i.kind === "question" &&
+        i.status === "open" &&
+        i.forManager &&
+        !goals.some((g) =>
+          g.tasks.some((t) => t.id === i.fixId && t.status !== "done" && t.status !== "cancelled"),
+        ),
+    )
+  )
     return { tone: "waiting", label: "With manager" };
+  if (heldWork(goal)) return { tone: "paused", label: "On hold" };
   const paused = pausedTasks(goal);
   if (paused && !tones.includes("waiting")) return { tone: "paused", label: paused };
   return {
@@ -231,6 +268,8 @@ export function goalNow(goal: Goal, first?: GoalTask): string {
     );
   const need = openNeeds(goal).find(blocks);
   if (need) return need.text;
+  const held = goal.status === "active" && heldWork(goal);
+  if (held) return `${held.title}: ${held.held}`;
   const tasks = liveTasks(goal);
   const current =
     tasks.find((t) => t.status === "stuck" && !t.pause) ??

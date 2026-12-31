@@ -829,7 +829,9 @@ function Before({ goal, goals }: { goal: Goal; goals: readonly Goal[] }) {
       <ul className="space-y-1">
         {before.map((g) => (
           <li key={g.id} className="flex items-center gap-2 text-sm">
-            <span className={cn("size-2 shrink-0 rounded-full", TONES[goalStatus(g).tone].dot)} />
+            <span
+              className={cn("size-2 shrink-0 rounded-full", TONES[goalStatus(g, goals).tone].dot)}
+            />
             <span className="min-w-0 flex-1 truncate" title={elsewhere.get(g.id) ?? g.title}>
               {elsewhere.get(g.id) ?? g.title}
             </span>
@@ -1112,7 +1114,7 @@ function GoalCard({
   first?: GoalTask | undefined;
 }) {
   const gt = useGT();
-  const { tone, label } = goalStatus(goal);
+  const { tone, label } = goalStatus(goal, goals);
   const { picked, tree } = useGoals();
   const open = picked === goal.id;
   const card = useRef<HTMLElement>(null);
@@ -1337,7 +1339,7 @@ function MainGoals({ board }: { board: GoalBoard }) {
   const groups = new Map<GoalTone, Goal[]>();
   for (const goal of new Set([...first.keys(), ...board.goals])) {
     if (goal.status === "done") continue;
-    const tone = goal.status === "paused" ? "paused" : goalStatus(goal).tone;
+    const tone = goal.status === "paused" ? "paused" : goalStatus(goal, board.goals).tone;
     const key = tone === "problem" ? "attention" : tone;
     const group = groups.get(key) ?? [];
     group.push(goal);

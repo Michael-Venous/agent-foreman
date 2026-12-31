@@ -1175,6 +1175,10 @@ it("shows long names, holds and queue lines without clipping them", async () => 
       const root = document.querySelector(
         layout === "Goals" ? '[aria-label="Main goals"]' : "[data-task-queue]",
       )!;
+      if (layout === "Goals") {
+        const paused = root.querySelector('[aria-label="Paused"]');
+        expect(paused?.querySelector("article button")?.textContent).toContain("On hold");
+      }
       for (const el of root.querySelectorAll<HTMLElement>("span")) {
         if (!el.checkVisibility()) continue;
         expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth || el.scrollWidth);

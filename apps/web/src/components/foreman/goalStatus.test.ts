@@ -128,6 +128,56 @@ describe("goal status", () => {
     expect(goalStatus(failed)).toEqual({ tone: "problem", label: "Manager is on it" });
   });
 
+  it("leaves a handed-off question with its live follow-up, even on another goal", () => {
+    const asked = item({ forManager: true, fixId: "fix" });
+    const asker = task({ wait: "Waiting for “fix”" });
+    const fix = task({ id: "fix", status: "waiting" });
+    const waiting = goal({ tasks: [asker], items: [asked] });
+    expect(goalStatus({ ...waiting, tasks: [asker, fix] }).label).toBe("Waiting");
+    expect(goalStatus(waiting, [waiting, goal({ id: "other", tasks: [fix] })]).label).toBe(
+      "Waiting",
+    );
+    expect(goalStatus(waiting).label).toBe("With manager");
+    for (const status of ["done", "cancelled"] as const)
+      expect(goalStatus({ ...waiting, tasks: [asker, { ...fix, status }] }).label).toBe(
+        "With manager",
+      );
+  });
+
+  it("shows a hold through follow-ups and dependencies only while all remaining work waits on it", () => {
+    const fix = task({ id: "fix", title: "Film", status: "waiting", held: "Await footage" });
+    const held = { tone: "paused", label: "On hold" };
+    expect(goalStatus(goal({ tasks: [fix] }))).toEqual(held);
+    const next = task({ id: "next", status: "waiting", after: ["t", "done"] });
+    const batch = goal({
+      tasks: [
+        next,
+        task({ wait: "Waiting for “Film”" }),
+        fix,
+        task({ id: "done", status: "done" }),
+      ],
+      items: [item({ forManager: true, fixId: "fix" })],
+    });
+    expect(goalStatus(batch)).toEqual(held);
+    expect(goalNow(batch, next)).toBe("Film: Await footage");
+    for (const [status, tone] of [
+      ["working", "working"],
+      ["waiting", "waiting"],
+      ["stuck", "problem"],
+    ] as const)
+      expect(
+        goalStatus({ ...batch, tasks: [...batch.tasks, task({ id: "other", status })] }).tone,
+      ).toBe(tone);
+    expect(
+      goalStatus({ ...batch, items: [...batch.items, item({ id: "new", forManager: true })] })
+        .label,
+    ).toBe("With manager");
+    expect(goalStatus({ ...batch, items: [item()] }).tone).toBe("attention");
+    expect(goalStatus(goal({ tasks: [fix, { ...next, after: ["fix", "external"] }] })).tone).toBe(
+      "waiting",
+    );
+  });
+
   it("says what a goal waits for", () => {
     const waiting = goal({ tasks: [task({ status: "waiting", wait: "Waiting for “fix”" })] });
     expect(goalStatus(waiting).label).toBe("Waiting");
