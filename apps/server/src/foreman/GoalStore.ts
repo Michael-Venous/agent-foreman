@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { boardAudit, type GoalAudit } from "./GoalAudit.ts";
 import type { GoalDevice } from "./GoalHardware.ts";
 import type { WordKind } from "./GoalWords.ts";
 import { PushStore } from "./PushStore.ts";
@@ -570,7 +571,9 @@ export class GoalStore {
   private readonly reads;
   readonly push: PushStore;
 
-  constructor(path: string) {
+  readonly audit: GoalAudit | undefined;
+  constructor(path: string, audit?: GoalAudit) {
+    this.audit = audit;
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     try {
@@ -951,10 +954,13 @@ export class GoalStore {
       patch.status === "active" ? { accepted: false, ...patch } : patch,
       GOAL_COLUMNS,
     );
-    if (patch.status !== undefined && patch.status !== "active")
+    if (patch.status !== undefined && patch.status !== "active") {
+      const held = this.audit ? this.listTasks(goalId).filter((t) => t.has.length) : [];
       this.db
         .prepare("UPDATE goal_tasks SET has_json = '[]', told_json = '[]' WHERE goal_id = ?")
         .run(goalId);
+      for (const t of held) this.audit?.decision("release", t, "stopped", []);
+    }
   }
 
   /**
@@ -964,7 +970,12 @@ export class GoalStore {
   updateTask(taskId: string, patch: GoalTaskPatch): void {
     const stops =
       patch.status !== undefined && patch.status !== "preparing" && patch.status !== "working";
-    const dropped = stops || patch.devices !== undefined ? this.getTask(taskId)?.dropped : null;
+    const before =
+      stops || patch.devices !== undefined || (this.audit && patch.has)
+        ? this.getTask(taskId)
+        : null;
+    const dropped = stops || patch.devices !== undefined ? before?.dropped : null;
+    if (before && dropped) this.audit?.observe(before);
     this.patch(
       "goal_tasks",
       taskId,
@@ -976,6 +987,13 @@ export class GoalStore {
       },
       TASK_COLUMNS,
     );
+    if (this.audit && before && (stops || patch.has)) {
+      const has = patch.has ?? [];
+      if (before.has.some((d) => !has.includes(d)))
+        this.audit.decision("release", before, stops ? "stopped" : "returned", has);
+      if (has.some((d) => !before.has.includes(d)))
+        this.audit.decision("give", before, "assigned", has);
+    }
   }
 
   /** Kept apart from `updateTask`, because counted minutes are no change to the task. */
@@ -1012,11 +1030,15 @@ export class GoalStore {
   }
 
   deleteGoal(goalId: string): void {
+    const held = this.audit ? this.listTasks(goalId).filter((t) => t.has.length) : [];
     this.db.prepare("DELETE FROM goals WHERE id = ?").run(goalId);
+    for (const t of held) this.audit?.decision("release", t, "stopped", []);
   }
 
   deleteTask(taskId: string): void {
+    const task = this.audit && this.getTask(taskId);
     this.db.prepare("DELETE FROM goal_tasks WHERE id = ?").run(taskId);
+    if (task?.has.length) this.audit?.decision("release", task, "stopped", []);
   }
 
   addItem(input: {
@@ -1244,12 +1266,18 @@ export class GoalStore {
   }
 
   /** `about` names the items to settle and stuck tasks it lists. Once all are settled it is dropped. */
-  addWake(managerId: string, message: string, about: readonly string[] = []): void {
-    this.db
+  addWake(
+    managerId: string,
+    message: string,
+    about: readonly string[] = [],
+    notice?: string,
+  ): void {
+    const result = this.db
       .prepare(
         "INSERT INTO goal_wakes (manager_id, text, about_json, created_at) VALUES (?, ?, ?, ?)",
       )
       .run(managerId, message, JSON.stringify(about), Date.now());
+    this.audit?.wake(Number(result.lastInsertRowid), about, "added", undefined, notice);
   }
 
   listWakes(): readonly GoalWake[] {
@@ -1262,9 +1290,21 @@ export class GoalStore {
     }));
   }
 
-  clearWakes(ids: readonly number[]): void {
-    const stmt = this.db.prepare("DELETE FROM goal_wakes WHERE id = ?");
-    for (const wakeId of ids) stmt.run(wakeId);
+  clearWakes(
+    ids: readonly number[],
+    reason: "settled" | "missing" | "delivered" | "cleared" = "cleared",
+  ): void {
+    const stmt = this.db.prepare("DELETE FROM goal_wakes WHERE id = ? RETURNING about_json");
+    for (const wakeId of ids) {
+      const row = stmt.get(wakeId);
+      if (row)
+        this.audit?.wake(
+          wakeId,
+          parse<string[]>(row.about_json, []),
+          reason,
+          reason === "delivered" ? ids.at(-1) : wakeId,
+        );
+    }
   }
 
   close(): void {
@@ -1279,7 +1319,7 @@ export function getGoalStoreForStateDir(stateDir: string): GoalStore {
   const path = join(stateDir, "foreman-goals.sqlite");
   let store = stores.get(path);
   if (!store) {
-    store = new GoalStore(path);
+    store = new GoalStore(path, boardAudit(stateDir));
     stores.set(path, store);
   }
   return store;

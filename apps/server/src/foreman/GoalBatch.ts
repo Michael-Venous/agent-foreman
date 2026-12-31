@@ -160,6 +160,14 @@ export function requestBatch(
     wait: request ? "Waiting for an assigned device" : "Waiting for Colab access",
     progress: { ...task.progress, batch },
   });
+  store.audit?.decision(
+    "batch_request",
+    { ...task, progress: { ...task.progress, batch } },
+    failed ? "unavailable" : "ready",
+    [],
+    devices,
+    requested,
+  );
   return request
     ? `Queued ${request.label} for ${devices.join(" or ")}. End your turn until assigned. No device job yet.`
     : "Colab unavailable. Manager notified. No other device was authorized.";

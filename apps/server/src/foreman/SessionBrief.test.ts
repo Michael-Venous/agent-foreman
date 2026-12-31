@@ -217,6 +217,21 @@ describe("reservations and GPU usage", () => {
     });
   });
 
+  it("keeps exact disk headroom separate from RAM", () => {
+    const bytes = 205 * 1024 ** 3 + 4096;
+    for (const fields of [
+      { disk_free_bytes: bytes },
+      { freeBytes: bytes },
+      { bavail: bytes / 4096, frsize: 4096 },
+      { freeGiB: bytes / 1024 ** 3 },
+    ]) {
+      expect(
+        parseComputerReading({ ...fields, capacity: 4096, ram: 1024, disk_free: 22 }, 1),
+      ).toMatchObject({ freeGiB: 3, diskFreeBytes: bytes, disk: 0.22 });
+    }
+    expect(parseComputerReading({ disk_free_bytes: -1 }, 1)).not.toHaveProperty("diskFreeBytes");
+  });
+
   it("parses memory, disk, and swap usage from host monitor readings", () => {
     expect(
       parseComputerReading(

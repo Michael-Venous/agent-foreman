@@ -161,12 +161,26 @@ describe("makeComputerWatch memory and swap pressure", () => {
       at: number;
       memory: number | null;
       disk: number | null;
+      diskFreeBytes?: number;
       swapUsedGb?: number | null;
       swapTotalGb?: number | null;
     },
   ): HardwareState => ({
     devices: new Map(),
     computers: new Map([[host, reading]]),
+  });
+
+  it("warns near the 200 GiB floor on main and render with a recovery margin", () => {
+    const watch = makeComputerWatch();
+    const read = (host: string, gib: number, disk: number | null = 0.22) =>
+      watch(hw(host, { at: 1, memory: null, disk, diskFreeBytes: gib * 1024 ** 3 }));
+    expect(read("render", 205).notices[0]?.text).toContain("5 GiB above");
+    expect(read("main", 199, null).notices[0]?.text).toContain("1 GiB below");
+    expect(read("main", 210 + 1 / 1024 ** 3).notices).toEqual([]);
+    expect(read("render", 219).clear).not.toContain("disk:render");
+    expect(read("render", 220).clear).toContain("disk:render");
+    expect(read("render", 300, 0.07).notices).toHaveLength(1);
+    expect(read("mac", 99).notices).toEqual([]);
   });
 
   it("alerts below 15% free memory after two readings and clears once recovered", () => {

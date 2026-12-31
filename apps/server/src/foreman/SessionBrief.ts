@@ -556,6 +556,11 @@ type Readable = {
   ram?: number | null;
   memory_free?: number | null;
   disk_free?: number | null;
+  disk_free_bytes?: number;
+  freeBytes?: number;
+  freeGiB?: number;
+  bavail?: number;
+  frsize?: number;
   swap_used_gb?: number | null;
   swap_total_gb?: number | null;
   cards?: Record<string, { utilization?: number | null }>;
@@ -565,6 +570,13 @@ const share = (percent: number | null | undefined) =>
 const finiteNumber = (value: number | null | undefined) =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 export function parseComputerReading(reading: Readable, at: number) {
+  // freeGiB in the returned object is RAM. Keep filesystem space separate.
+  const bytes =
+    reading.disk_free_bytes ??
+    reading.freeBytes ??
+    (reading.bavail !== undefined && reading.frsize !== undefined && reading.frsize > 0
+      ? reading.bavail * reading.frsize
+      : (reading.freeGiB ?? NaN) * 1024 ** 3);
   return {
     at,
     ...(typeof reading.capacity === "number" &&
@@ -575,6 +587,7 @@ export function parseComputerReading(reading: Readable, at: number) {
       : {}),
     memory: share(reading.memory_free),
     disk: share(reading.disk_free),
+    ...(Number.isFinite(bytes) && bytes >= 0 ? { diskFreeBytes: bytes } : {}),
     swapUsedGb: finiteNumber(reading.swap_used_gb),
     swapTotalGb: finiteNumber(reading.swap_total_gb),
   };

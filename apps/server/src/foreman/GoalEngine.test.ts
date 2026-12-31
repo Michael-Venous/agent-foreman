@@ -1646,16 +1646,22 @@ describe("hardware", () => {
     const count = told("a").length;
     await tick();
     expect(told("a")).toHaveLength(count);
-    // gpu_queue.release writes the remaining grant to these three fields.
+    // A partial drop removes only the returned card from the plan, including across restart.
     store.updateTask(film.id, {
-      devices: ["3080"],
+      devices: ["3080", "7600"],
       has: ["3080"],
       told: ["3080"],
       dropped: film.devices,
     });
     await tick();
-    expect(has(film.id)).toEqual(["3080"]);
-    expect(told("a")).toHaveLength(count);
+    expect(has(film.id)).toEqual(["3080", "7600"]);
+    expect(store.getTask(film.id)?.dropped).toEqual(film.devices);
+    engine = makeGoalEngine(store, runtime);
+    await tick();
+    expect(has(film.id)).toEqual(["3080", "7600"]);
+    expect(told("a")).toHaveLength(count + 1);
+    done("a");
+    expect(store.getTask(film.id)?.devices).toEqual(film.devices);
   });
 
   it("protects a running extra across restart then yields it to a higher rank between jobs", async () => {

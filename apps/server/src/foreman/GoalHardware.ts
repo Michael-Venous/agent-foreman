@@ -1,3 +1,4 @@
+import { DISK_FLOOR } from "./GoalDisk.ts";
 import { devices as goalDevices } from "./HardwarePolicy.ts";
 import type { GoalTask } from "./GoalStore.ts";
 import type { DeviceJob } from "./HungJobs.ts";
@@ -37,6 +38,7 @@ export interface HardwareState {
       readonly memory: number | null;
       readonly freeGiB?: number;
       readonly disk: number | null;
+      readonly diskFreeBytes?: number;
       readonly swapUsedGb?: number | null;
       readonly swapTotalGb?: number | null;
     }
@@ -174,13 +176,19 @@ export function pick(
   task: GoalTask,
   /** Waiting tasks of lower rank. What only they can use goes to them if anything else fits. */
   later: readonly GoalTask[] = [],
+  eligible?: (devices: readonly GoalDevice[]) => void,
 ): readonly GoalDevice[] | null {
   const devices = task.shared ? [] : (task.devices ?? []);
-  if (task.allDevices || devices.length === 0)
-    return !heavyBlocks(plan, task, devices) && devices.every((d) => open(plan, task, d))
-      ? devices
-      : null;
+  if (task.allDevices || devices.length === 0) {
+    const grant =
+      !heavyBlocks(plan, task, devices) && devices.every((d) => open(plan, task, d))
+        ? devices
+        : null;
+    eligible?.(grant ?? []);
+    return grant;
+  }
   const free = devices.filter((d) => open(plan, task, d) && !heavyBlocks(plan, task, [d]));
+  eligible?.(free);
   if (free.length === 0) return null;
   const spare = new Set(
     later.flatMap((t) => {
@@ -338,14 +346,27 @@ export function makeComputerWatch() {
     for (const [host, reading] of hardware.computers) {
       const name = COMPUTERS[host] ?? host;
       const least = LOW_DISK[host] ?? LOW;
-      if (reading.disk !== null) {
+      const bytes = host === "main" || host === "render" ? reading.diskFreeBytes : undefined;
+      if (reading.disk !== null || bytes !== undefined) {
         const key = `disk:${host}`;
-        if (reading.disk < least)
+        const margin = bytes === undefined ? undefined : (bytes - DISK_FLOOR) / 1024 ** 3;
+        const space =
+          margin === undefined
+            ? `${Math.round(reading.disk! * 100)}% free`
+            : `${round1(Math.abs(margin))} GiB ${margin < 0 ? "below" : "above"} the ${DISK_FLOOR / 1024 ** 3} GiB floor`;
+        if (
+          (reading.disk !== null && reading.disk < least) ||
+          (margin !== undefined && margin <= 10)
+        )
           notices.push({
             key,
-            text: `the ${name} is low on disk: ${Math.round(reading.disk * 100)}% free. \`python3 ~/Assistant/scripts/bakes.py\` lists old bakes nobody uses. Have those and old caches cleaned up before more bakes start.`,
+            text: `the ${name} is low on disk: ${space}. \`python3 ~/Assistant/scripts/bakes.py\` lists old bakes nobody uses. Have those and old caches cleaned up before more bakes start.`,
           });
-        else if (reading.disk >= least + 0.04) clear.push(key);
+        else if (
+          (reading.disk === null || reading.disk >= least + 0.04) &&
+          (margin === undefined || margin >= 20)
+        )
+          clear.push(key);
       }
 
       const swapUsed = reading.swapUsedGb ?? null;

@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { GoalAudit } from "./GoalAudit.ts";
 import { allowed, openHolds } from "./GoalAgreed.ts";
 import {
   applyReport,
@@ -199,6 +200,75 @@ describe("askOwner", () => {
       ...{ action: "answer", itemId: item.id, askOwner: true, text: "Use the round font?" },
       ...more,
     } as never);
+
+  it("writes only changed fleet decisions and opaque wake and escalation keys", async () => {
+    store.close();
+    let at = Date.parse("2026-12-31T23:59:00Z");
+    const audit = new GoalAudit(dir, () => at);
+    store = new GoalStore(join(dir, "goals.sqlite"), audit);
+    engine = makeGoalEngine(store, runtime);
+    const file = (date: string) => join(dir, `board-audit-${date}.jsonl`);
+    for (const day of ["2026-12-17", "2026-12-18"]) writeFileSync(file(day), "");
+    const held = await task("private held", "b", { devices: ["mac"] });
+    store.updateTask(held.id, { held: "private reason" });
+    const t = await task("private title", "a", {
+      devices: [],
+      batchGrant: { devices: ["3080"], minutes: 5, scope: "private scope" },
+    });
+    await tick();
+    applyReport(store, "a", { state: "ready", minutes: 2, text: "private label" }, now);
+    await tick();
+    expect(store.getTask(t.id)?.has).toEqual(["3080"]);
+    store.updateTask(t.id, { devices: [], has: [], told: [], dropped: ["3080"] });
+    await tick();
+    await tick();
+    question({});
+    const [asked] = open() as [GoalItem];
+    await ask(asked);
+    store.addWake("manager", "private message", [asked.id, "private command"]);
+    const wake = store.listWakes().at(-1)!.id;
+    store.clearWakes([wake], "delivered");
+    store.clearWakes([wake], "delivered");
+    await audit.flush();
+    expect(existsSync(file("2026-12-17"))).toBe(false);
+    expect(existsSync(file("2026-12-18"))).toBe(true);
+    const raw = readFileSync(file("2026-12-31"), "utf8");
+    expect(raw).not.toMatch(/private|font|manager|Garage/);
+    const rows = raw
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows.map((r) => r.seq)).toEqual(rows.map((_, i) => i + 1));
+    expect(
+      rows.filter((r) => r.event === "schedule" && r.reason === "hold" && r.task === held.id),
+    ).toHaveLength(1);
+    expect(rows.filter((r) => r.event === "drop")).toHaveLength(1);
+    expect(rows.filter((r) => r.event === "wake_clear" && r.wake === wake)).toHaveLength(1);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: "batch_request",
+          requested: 4,
+          eligible: 4,
+          request: now,
+        }),
+        expect.objectContaining({ event: "schedule", chosen: 4, eligible: 4 }),
+        expect.objectContaining({ event: "give", task: t.id, chosen: 4 }),
+        expect.objectContaining({ event: "release", task: t.id, chosen: 0 }),
+        expect.objectContaining({ event: "ask_owner", source: asked.id }),
+        expect.objectContaining({ event: "wake_add", reason: "item", wake, about: [asked.id] }),
+        expect.objectContaining({ event: "wake_clear", wake, key: `goal-wake:${wake}` }),
+      ]),
+    );
+    at += MINUTE;
+    store.addWake("manager", "private");
+    await audit.flush();
+    expect(existsSync(file("2027-01-01"))).toBe(true);
+    expect(existsSync(file("2026-12-18"))).toBe(false);
+    const bad = new GoalAudit(file("2027-01-01"));
+    bad.wake(1, [], "added");
+    await bad.flush();
+  });
 
   it("passes on an ordinary question as an ordinary one", async () => {
     await task("work", "a");

@@ -1140,6 +1140,7 @@ export function askOwner(
   for (const one of asked)
     if (one.kind === "review") store.setMeta(passedKey(one.id), id);
     else store.closeItem(one.id, `${ASKED_OWNER}${id}`);
+  store.audit?.ask(task.id, item.id, id, holds ? "agreement" : review ? "review" : "question");
   return `The owner has it as ${id}. Only their words settle it.`;
 }
 
@@ -2956,7 +2957,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const over = wake.about.filter(settled);
       if (over.length === 0) return [wake];
       if (over.length === wake.about.length) {
-        store.clearWakes([wake.id]);
+        store.clearWakes([wake.id], "settled");
         return [];
       }
       const [head, ...lines] = wake.text.split(LISTED);
@@ -2968,7 +2969,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       if (runtime.now() - mine[0]!.createdAt < WAKE_DELAY_MS) continue;
       const session = yield* runtime.session(manager);
       if (!session.exists) {
-        store.clearWakes(mine.map((w) => w.id));
+        store.clearWakes(
+          mine.map((w) => w.id),
+          "missing",
+        );
         continue;
       }
       if (!session.idle && !session.background) continue;
@@ -2987,7 +2991,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           Effect.as(true),
           Effect.catch(() => Effect.succeed(false)),
         );
-      if (sent) store.clearWakes(mine.map((w) => w.id));
+      if (sent)
+        store.clearWakes(
+          mine.map((w) => w.id),
+          "delivered",
+        );
     }
   });
 
@@ -3015,7 +3023,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     for (const notice of found.notices) {
       if (!manager || known.has(notice.key)) continue;
       for (const key of [notice.key, ...(notice.also ?? [])]) known.set(key, runtime.now());
-      store.addWake(manager, notice.text, notice.about);
+      store.addWake(manager, notice.text, notice.about, notice.key);
     }
     const after = JSON.stringify(Object.fromEntries(known));
     if (after !== before) store.setMeta("notices", after);
@@ -3150,6 +3158,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const running = active
       .flatMap((v) => v.tasks)
       .filter((t) => STARTED.has(t.status) && t.pause === null);
+    if (store.audit) for (const t of running) store.audit.observe(t);
     const { lenders, borrowers } = loans(running);
     // Keep the primary grant stable. A missing reading is not proof that a card is idle.
     const idleCard = (d: GoalDevice) => {
@@ -3223,6 +3232,14 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       for (const device of kept)
         if (extras.get(device)?.id !== task.id) plan.owners.set(device, store.getTask(task.id)!);
     }
+    const blocked = (
+      task: GoalTask,
+      reason: "hold" | "dependency" | "agreement" | "memory" | "session" | "paused",
+      wait: string,
+    ) => {
+      store.audit?.decision("schedule", task, reason, [], []);
+      setWait(task, wait);
+    };
     const ready: Array<{
       view: GoalView;
       task: GoalTask;
@@ -3245,7 +3262,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     for (const view of active)
       for (const task of view.tasks) {
         if (task.pause !== null) {
-          if (task.status === "waiting") setWait(task, PAUSED);
+          if (task.status === "waiting") blocked(task, "paused", PAUSED);
           continue;
         }
         if (STARTED.has(task.status)) {
@@ -3285,12 +3302,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         )
           yield* beforeStart(view, task.id, null);
         const lowRam = memoryWait(task, hardware, runtime.now());
-        if (task.held !== null) setWait(task, `On hold: ${task.held}`);
-        else if (dependency !== null) setWait(task, `Waiting for ${dependency}`);
-        else if (edited) setWait(task, "The agreed plan was changed without the owner");
-        else if (lowRam) setWait(task, lowRam);
+        if (task.held !== null) blocked(task, "hold", `On hold: ${task.held}`);
+        else if (dependency !== null) blocked(task, "dependency", `Waiting for ${dependency}`);
+        else if (edited)
+          blocked(task, "agreement", "The agreed plan was changed without the owner");
+        else if (lowRam) blocked(task, "memory", lowRam);
         else if (task.threadId === null) ready.push({ view, task, session: null });
-        else if (taken) setWait(task, "Next for its session");
+        else if (taken) blocked(task, "session", "Next for its session");
         else {
           const session = yield* runtime.session(task.threadId);
           if (!session.exists) block(task, view, "its session was deleted or archived");
@@ -3330,8 +3348,19 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     ] of ready.entries()) {
       let task = store.getTask(id)!;
       const later = ready.slice(index + 1).map((r) => r.task);
+      let eligible: readonly GoalDevice[] = [];
+      const choose = () =>
+        pick(plan, task, later, (free) => {
+          eligible = free;
+        });
+      const record = (
+        reason: "session" | "hardware" | "review" | "busy" | "ready",
+        chosen: readonly GoalDevice[],
+      ) => store.audit?.decision("schedule", task, reason, chosen, eligible, task.devices, index);
       if (runs) {
-        task = give(plan, task, pick(plan, task, later) ?? []);
+        const chosen = choose();
+        record(chosen ? "ready" : "hardware", chosen ?? []);
+        task = give(plan, task, chosen ?? []);
         for (const device of task.has) plan.owners.set(device, task);
         if (!satisfied(task)) {
           pending.push(id);
@@ -3344,23 +3373,27 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         continue;
       }
       if (task.threadId !== null && busy.has(task.threadId)) {
-        setWait(task, "Next for its session");
+        blocked(task, "session", "Next for its session");
         if (task.has.length > 0) store.updateTask(id, { has: [] });
         continue;
       }
       pending.push(id);
-      const has = pick(plan, task, later);
+      const has = choose();
       if (turn !== undefined) {
         // Often the turn already does this work, after a redo for example.
         setWait(task, turn);
-        task = give(plan, task, has ?? keepSome(plan, task));
+        const kept = has ?? keepSome(plan, task);
+        record("session", kept);
+        task = give(plan, task, kept);
         for (const device of task.has) plan.kept.set(device, { task, whole: false });
         busy.add(task.threadId);
         continue;
       }
       if (has === null) {
         setWait(task, waitText(plan, task, nameFor(task)));
-        task = give(plan, task, keepSome(plan, task));
+        const kept = keepSome(plan, task);
+        record("hardware", kept);
+        task = give(plan, task, kept);
         for (const device of task.has) plan.kept.set(device, { task, whole: false });
         lacking.push(task);
         // Another task has the device while this one is reviewed. Its minutes go on.
@@ -3371,13 +3404,16 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       reviewed.add(id);
       if (review !== null) {
         // Others may use the device meanwhile. It keeps its rank, so it is next once that is free.
+        record("review", []);
         setWait(task, review.wait);
         if (task.has.length > 0) store.updateTask(id, { has: [] });
         if (review.keepsSession) busy.add(task.threadId);
         continue;
       }
+      const available = clear({ ...task, has });
+      record(available ? "ready" : "busy", has);
       task = give(plan, task, has);
-      if (!clear(task)) {
+      if (!available) {
         setWait(task, `Next on the ${deviceList(has, "and")}, after a job still running there`);
         for (const device of has) plan.kept.set(device, { task, whole: true });
         continue;
@@ -3408,9 +3444,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       )
         continue;
       const selected = new Set(task.has.filter((d) => plan.owners.get(d)?.id === task.id));
+      const eligibleExtras = store.audit ? [...selected] : undefined;
       if (selected.size && !lenders.has(task.id) && !ownerAsk(store, task)) {
         for (const d of [...new Set([...task.has, ...(task.devices ?? [])])]) {
-          if (selected.size >= task.maxDevices) break;
+          if (selected.size >= task.maxDevices && !eligibleExtras) break;
           if (
             !task.devices?.includes(d) ||
             plan.owners.has(d) ||
@@ -3420,11 +3457,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
             heavyBlocks(plan, task, [...selected, d])
           )
             continue;
-          selected.add(d);
+          eligibleExtras?.push(d);
+          if (selected.size < task.maxDevices) selected.add(d);
         }
       }
       // Changing which jobs are active must not reorder grants or send a spurious update.
       const has = [...new Set([...task.has.filter((d) => selected.has(d)), ...selected])];
+      store.audit?.decision("schedule", task, "extras", has, eligibleExtras);
       if (has.join() !== task.has.join() || has.some((d) => extras.has(d))) {
         task = give(plan, task, has);
         for (const d of has) plan.owners.set(d, task);
@@ -3937,7 +3976,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const idle = cardWatch(plan.hardware);
     const tellManager = (row: HungRow) => {
       const wake = managerText(row, now);
-      if (manager) store.addWake(manager, wake);
+      if (manager) store.addWake(manager, wake, [], "hung");
       saveHungRow(store, { ...row, managerTold: now, wake });
     };
     /** What still waits to be read is no longer true. */
