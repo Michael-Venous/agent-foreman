@@ -720,10 +720,11 @@ export const lastWorkTask = (store: GoalStore, goalId: string) =>
 /** Sends a finished or stuck task back to its session with what should change. */
 export function reopenTask(store: GoalStore, task: GoalTask, note: string): void {
   reopenPlatforms(store, task);
-  // The work a batch grant was for has ended, so doing it again needs a new one.
-  const ended = FINISHED.has(task.status) || task.status === "gate" ? withoutBatch(task) : {};
+  // A retry of unfinished work keeps its scope and deadline, never the previous request.
+  const batch = task.progress.batch;
+  const retry = batch && !FINISHED.has(task.status) && task.status !== "gate";
   store.updateTask(task.id, {
-    ...ended,
+    ...(retry || batch?.request ? { devices: [] } : {}),
     status: "waiting",
     note,
     wait: null,
@@ -732,7 +733,10 @@ export function reopenTask(store: GoalStore, task: GoalTask, note: string): void
     prepRunId: null,
     round: task.round + 1,
     context: "auto",
-    progress: goalRules.renewed(task.progress),
+    progress: {
+      ...goalRules.renewed(task.progress),
+      batch: retry ? { ...batch, request: null } : null,
+    },
     words: task.words.filter((w) => w.words !== goalRules.APPROVED_ON_BOARD),
   });
 }
@@ -1594,6 +1598,8 @@ function record(
       if (route === "owner" && (report.parts || change === "outcome"))
         return hold(store, task, report.text, parts, files, report.caption, { change });
       const forManager = route === "manager";
+      if (forManager && !managed)
+        throw new Error("No manager is assigned. The question was not sent.");
       const old = replaced(store, threadId, report);
       const duplicate = openQuestions(store, task).find(
         (item) =>
@@ -2862,8 +2868,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       goalRules.liftSteps(store, task.id, item.text, runtime.now(), true);
   });
 
-  /** Questions wait for the manager, not for the owner, unless the manager itself has stopped. */
-  const remindManager = Effect.fnUntraced(function* (view: GoalView) {
+  /** Only an explicit handoff changes the audience of a manager question. */
+  const remindManager = (view: GoalView) => {
     for (const item of view.items) {
       if (item.status !== "open" || !item.forManager || item.fixId !== null) continue;
       if (runtime.now() - item.createdAt < MANAGER_MS) continue;
@@ -2876,30 +2882,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         runtime.needsReview(task) === "story" &&
         storyHeld(start.verdict);
       if ((item.kind !== "question" && !story) || store.getMeta(passedKey(item.id))) continue;
-      const manager = managerOf(store, view);
-      const session = manager ? yield* runtime.session(manager) : null;
-      const restarted =
-        session?.latestRunStatus === "cancelled" &&
-        Math.abs((session.latestRunCompletedAt ?? 0) - runtime.bootedAt) < RESTART_MS;
-      const stopped =
-        !session?.exists ||
-        session.frozen ||
-        (session.idle &&
-          !restarted &&
-          ["interrupted", "cancelled", "failed"].includes(session.latestRunStatus ?? ""));
-      if (stopped) {
-        if (story) {
-          const { id } = store.addItem({
-            ...{ goalId: view.id, taskId: task.id, kind: "question", files: item.files },
-            text: `“${task.title}” waits because a review found something about the agreed story. How should it go on? ${item.text}`,
-          });
-          store.setMeta(passedKey(item.id), id);
-        } else {
-          const parts = deviationOf(store, item);
-          store.giveToOwner(item.id, parts?.length || reportsDeviation(item) ? parts : null);
-        }
-        continue;
-      }
+      if (!managerOf(store, view)) continue;
       const key = `reminded:${item.id}`;
       // Not before it had the question itself.
       if (store.getMeta(key) || store.listWakes().some((w) => w.about.includes(item.id))) continue;
@@ -2911,7 +2894,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         [item.id],
       );
     }
-  });
+  };
 
   /** Continues a blocked session once the work it needed is done. */
   const settle = Effect.fnUntraced(function* (view: GoalView) {
@@ -3004,14 +2987,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       const mine = wakes.filter((w) => w.managerId === manager);
       if (runtime.now() - mine[0]!.createdAt < WAKE_DELAY_MS) continue;
       const session = yield* runtime.session(manager);
-      if (!session.exists) {
-        store.clearWakes(
-          mine.map((w) => w.id),
-          "missing",
-        );
-        continue;
-      }
-      if (!session.idle && !session.background) continue;
+      // A missing projection during startup or Freeze is not an acknowledgement.
+      if (!session.exists || session.frozen || (!session.idle && !session.background)) continue;
       const away = runtime.now() - (session.lastOwnerMessageAt ?? 0) > FRESH_MANAGER_MS;
       const sent = yield* runtime
         .send({
@@ -3027,11 +3004,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           Effect.as(true),
           Effect.catch(() => Effect.succeed(false)),
         );
-      if (sent)
+      if (sent) {
+        // A delayed first delivery already serves as the reminder.
+        for (const wake of mine)
+          if (runtime.now() - wake.createdAt >= MANAGER_MS)
+            for (const id of wake.about)
+              if (id.startsWith("i-")) store.setMeta(`reminded:${id}`, String(runtime.now()));
         store.clearWakes(
           mine.map((w) => w.id),
           "delivered",
         );
+      }
     }
   });
 
@@ -4888,7 +4871,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       }
       if (view.status !== "active") continue;
       yield* settle(view);
-      yield* remindManager(view);
+      remindManager(view);
       for (const task of view.tasks)
         if (atRest(store, task)) {
           // `schedule` tells it to go on, once its devices are known.

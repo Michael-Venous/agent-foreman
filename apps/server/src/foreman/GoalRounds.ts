@@ -158,7 +158,6 @@ export function nextStep(task: GoalTask, _now?: number): "read" | "ask" | "over"
 export const renewed = (progress: GoalProgress): GoalProgress => ({
   ...progress,
   worked: 0,
-  batch: null,
   reviewAt: 0,
   read: measured(progress).length,
   half: false,

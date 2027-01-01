@@ -1200,13 +1200,6 @@ export class GoalStore {
     this.db.prepare("UPDATE goal_items SET hold_scope = ? WHERE id = ?").run(scope, itemId);
   }
 
-  /** The manager can't answer it any more, so it is the owner's. Agreed parts make it a hold. */
-  giveToOwner(itemId: string, parts: readonly string[] | null): void {
-    this.db
-      .prepare("UPDATE goal_items SET for_manager = 0, parts_json = ? WHERE id = ?")
-      .run(parts ? JSON.stringify(parts) : null, itemId);
-  }
-
   /** Adds a version with the goal as it reads now. Files not named stay as they were kept. */
   addAgreed(input: {
     readonly goalId: string;

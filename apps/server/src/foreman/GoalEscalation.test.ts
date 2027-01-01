@@ -1,6 +1,7 @@
 import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openNeeds } from "@t3tools/shared/goalNeeds";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -127,8 +128,12 @@ describe("who a question goes to", () => {
       [Partial<GoalReport>, again: boolean, managed: string, alone: string]
     > = [
       [{ text: "Which font?" }, false, "manager", "owner"],
-      [{ text: "Which font?", ask: "manager" }, false, "manager", "owner"],
+      [{ text: "Which font?", ask: "manager" }, false, "manager", "manager"],
       [{ text: "Which font?", ask: "owner" }, false, "owner", "owner"],
+      [{ text: "Restore the batch grant? I will release the Mac." }, false, "manager", "owner"],
+      [{ text: "Restore Mac access and publish the release?" }, false, "owner", "owner"],
+      [{ text: "Can we release the Mac app?" }, false, "owner", "owner"],
+      [{ text: "Release the build immediately?" }, false, "owner", "owner"],
       [{ text: "May I publish it?" }, false, "owner", "owner"],
       [{ text: "May I rent a GPU?" }, false, "owner", "owner"],
       [{ text: "May I e-mail the reviewer?" }, false, "owner", "owner"],
@@ -150,6 +155,15 @@ describe("who a question goes to", () => {
       expect([report, routeQuestion(asked, { managed: true, again })]).toEqual([report, managed]);
       expect([report, routeQuestion(asked, { managed: false, again })]).toEqual([report, without]);
     }
+  });
+
+  it("does not redirect explicit manager mail on a board without a manager", async () => {
+    await task("work", "a");
+    await tick();
+    alone();
+    store.updateGoal(goalId, { managerId: null } as never);
+    expect(() => question({ ask: "manager" })).toThrow(/No manager/);
+    expect(open()).toEqual([]);
   });
 
   it("sends a first miss back, and only a second one to the manager", async () => {
@@ -356,7 +370,7 @@ describe("askOwner", () => {
 });
 
 describe("a silent manager", () => {
-  it("is reminded once, and the owner is asked only when it has stopped", async () => {
+  it("is reminded once without exposing a manager decision after a failed turn", async () => {
     const work = await task("work", "a");
     await tick();
     question({ change: "method", parts: ["Film 18"], text: "Day instead of night" });
@@ -375,18 +389,41 @@ describe("a silent manager", () => {
 
     sessions.set("manager", { ...idle, latestRunStatus: "failed", latestRunCompletedAt: now });
     await wait(MINUTE);
-    expect(open()).toMatchObject([{ forManager: false, parts: ["Film 18"] }]);
+    expect(open()).toMatchObject([{ forManager: true }]);
+    expect(openNeeds(store.view(store.getGoal(goalId)!))).toEqual([]);
   });
 
-  it("keeps an ordinary question ordinary when it goes to the owner", async () => {
-    await task("work", "a");
+  it("keeps the Mac request with Manager across restart, missing session and Freeze", async () => {
+    await task("Cars", "a");
     await tick();
-    question({});
-    sessions.set("manager", { ...idle, exists: false });
-    await wait(14 * MINUTE);
+    const text =
+      "The scheduler says this task has no batch grant. Can you restore Mac access for one eight-minute combined inspection of 12 downloaded replacement cars? All 24 views passed offline framing checks. I’ll verify the transfers, clean remote scratch and release immediately.";
+    question({ text });
+    const id = open()[0]!.id;
     expect(open()).toMatchObject([{ forManager: true }]);
+    expect(openNeeds(store.view(store.getGoal(goalId)!))).toEqual([]);
+    const waiting = () => store.listWakes().filter((w) => w.about.includes(id));
+    expect(waiting()).toHaveLength(1);
+    store.close();
+    store = new GoalStore(join(dir, "goals.sqlite"));
+    engine = makeGoalEngine(store, { ...runtime, bootedAt: now });
+    sessions.delete("manager");
+    await wait(16 * MINUTE);
+    expect(waiting()).toHaveLength(1);
+    sessions.set("manager", { ...idle, frozen: true });
+    await wait(MINUTE);
+    expect(waiting()).toHaveLength(1);
+    expect(openNeeds(store.view(store.getGoal(goalId)!))).toEqual([]);
+    sessions.set("manager", idle);
+    await wait(MINUTE);
     await wait(2 * MINUTE);
-    expect(open()).toMatchObject([{ forManager: false, parts: null }]);
+    expect(sent.filter((m) => m.threadId === "manager" && m.text.includes(id))).toHaveLength(1);
+    expect(waiting()).toEqual([]);
+    expect(openNeeds(store.view(store.getGoal(goalId)!))).toEqual([]);
+    await act({ action: "answer", itemId: id, askOwner: true, text: "Allow the Mac check?" });
+    expect(openNeeds(store.view(store.getGoal(goalId)!)).map((n) => n.text)).toEqual([
+      "Allow the Mac check?",
+    ]);
   });
 });
 

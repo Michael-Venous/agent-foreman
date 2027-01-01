@@ -4091,7 +4091,31 @@ describe("approved follow-up batches", () => {
     await tick();
     expect(store.getTask(id)!.has).toEqual(["4060"]);
   });
-  it("ends with the task, a pause or a new round, and gives back what it asked for", async () => {
+  it("retries a stuck Mac task with its standing grant and no static assignment", async () => {
+    const t = task(goal(), "Cars", { threadId: "a", devices: [] });
+    const batchGrant = { devices: ["mac"], minutes: 25, scope: "inspect cars" } as const;
+    await act({ action: "save_task", taskId: t.id, batchGrant }, "manager");
+    await tick();
+    ready(8);
+    await tick();
+    expect(store.getTask(t.id)!.has).toEqual(["mac"]);
+    store.updateTask(t.id, { status: "stuck", wait: "send failed" });
+    await act({ action: "redo", taskId: t.id, text: "Retry inspection" }, "manager");
+    expect(store.getTask(t.id)).toMatchObject({
+      devices: [],
+      has: [],
+      told: [],
+      progress: { batch: { ...batchGrant, request: null } },
+    });
+    end("a");
+    await tick();
+    expect(store.getTask(t.id)!.has).toEqual([]);
+    expect(() => ready(26)).toThrow();
+    expect(ready(8)).toContain("Queued");
+    await tick();
+    expect(store.getTask(t.id)!.has).toEqual(["mac"]);
+  });
+  it("ends on completion or pause and cannot be revived by redoing finished work", async () => {
     const id = await configure();
     const grant = () => store.getTask(id)!.progress.batch;
     const renew = () => act({ action: "save_task", taskId: id, batchGrant: policy }, "manager");

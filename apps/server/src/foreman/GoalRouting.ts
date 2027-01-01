@@ -36,6 +36,19 @@ export const outward = (text: string) => {
   return PUBLISHES.test(rest) || NEEDS_MORE.test(rest);
 };
 
+/** Returning hardware is not a product release. Keep other outward actions in the check. */
+function asksOutward(text: string) {
+  const rest = text.replace(
+    /\brelease (?:the |my |our )?(?:devices?|GPUs?|hosts?|cards?|locks?|Mac|laptop|reservation)\b(?=\s*(?:immediately\b|after\b|[.!?,;]|$))/gi,
+    " ",
+  );
+  return outward(
+    /\b(?:batch ?grant|gpu|device|hardware|Mac access)\b/i.test(text)
+      ? rest.replace(/\brelease(?: it)? immediately(?=[.!]|$)/gi, " ")
+      : rest,
+  );
+}
+
 /** It keeps failing, so another try on its own won't settle it. */
 const STALLED =
   /\b(?:stall(?:s|ed)?|stuck|out of ideas|no (?:further |more )?(?:progress|gain)|gave up)\b/i;
@@ -50,17 +63,17 @@ export function routeQuestion(
   report: Pick<GoalReport, "text" | "ask" | "parts" | "change">,
   { managed, again }: { readonly managed: boolean; readonly again: boolean },
 ): "fix" | "manager" | "owner" {
-  const manager = managed ? "manager" : "owner";
+  const manager = managed || report.ask === "manager" ? "manager" : "owner";
   switch (report.change) {
     case "outcome":
       return "owner";
     case "unmet":
       return again || isStalled(report.text) ? manager : "fix";
     case "method":
-      return outward(report.text) ? "owner" : manager;
+      return asksOutward(report.text) ? "owner" : manager;
   }
   if (report.parts || report.ask === "owner") return "owner";
-  return report.ask === "manager" || !outward(report.text) ? manager : "owner";
+  return report.ask === "manager" || !asksOutward(report.text) ? manager : "owner";
 }
 
 const UNMET =
