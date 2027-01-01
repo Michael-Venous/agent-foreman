@@ -120,7 +120,15 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function SessionLink({ threadId, children }: { threadId: string; children?: ReactNode }) {
+export function SessionLink({
+  threadId,
+  children,
+  wrap = false,
+}: {
+  threadId: string;
+  children?: ReactNode;
+  wrap?: boolean;
+}) {
   const { title, open } = useSessions();
   return (
     <button
@@ -129,7 +137,9 @@ export function SessionLink({ threadId, children }: { threadId: string; children
       title={`Open ${title(threadId)}`}
       className="inline-flex max-w-full min-w-0 items-center gap-1 text-left text-xs text-primary hover:underline"
     >
-      <span className="truncate">{children ?? title(threadId)}</span>
+      <span className={wrap ? "[overflow-wrap:anywhere]" : "truncate"}>
+        {children ?? title(threadId)}
+      </span>
       <ExternalLinkIcon className="size-3 shrink-0" />
     </button>
   );

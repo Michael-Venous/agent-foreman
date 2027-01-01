@@ -41,7 +41,9 @@ vi.mock("./checkAttachments", async (importOriginal) => {
 });
 
 vi.mock("~/state/entities", () => ({
-  useVisibleThreadShells: () => [],
+  useVisibleThreadShells: () => [
+    { id: "lead-1", title: "Engine", archivedAt: null, environmentId: "env-1" },
+  ],
 }));
 
 vi.mock("~/state/environments", () => ({
@@ -816,8 +818,9 @@ it("shows each goal card once with active goals first, queued goals in order and
       goals: [
         makeGoal("later", {
           title: "Ridge",
+          approach: "Durable Blender dev lead: lead-1 (Engine)",
           status: "active",
-          tasks: [makeTask("q1", "Render ridge", { status: "waiting" })],
+          tasks: [makeTask("q1", "Render ridge", { status: "waiting", temporary: true })],
         }),
         makeGoal("paused", {
           title: "Film",
@@ -834,8 +837,8 @@ it("shows each goal card once with active goals first, queued goals in order and
               devices: ["3090", "4060"],
               allDevices: true,
             }),
-            makeTask("b", "Compare", { status: "preparing" }),
-            makeTask("q2", "Check", { status: "waiting" }),
+            makeTask("b", "Compare", { status: "preparing", temporary: true }),
+            makeTask("q2", "Check", { status: "waiting", threadId: "thread-b", temporary: true }),
             makeTask("c", "Hidden", { status: "cancelled" }),
           ],
         }),
@@ -898,6 +901,17 @@ it("shows each goal card once with active goals first, queued goals in order and
         ["Needs attention", 1],
         ["Paused", 2],
       ]);
+      expect(rows[0]?.textContent).toContain("Project session");
+      expect(rows[0]?.textContent).toContain("1 other session");
+      expect(rows[1]?.textContent).not.toContain("Project session");
+      expect(rows[1]?.textContent).toContain("2 sessions");
+      expect(rows[2]?.querySelector('[title="Open Engine"]')?.textContent).toBe("Project session");
+      expect(rows[2]?.textContent).toContain("1 other session");
+      const other = rows[0]!.querySelector("details")!;
+      expect(other.open).toBe(false);
+      other.querySelector("summary")!.click();
+      expect(other.open).toBe(true);
+      expect(other.querySelectorAll("button")).toHaveLength(1);
       expect(rows[0]?.textContent).toContain("Assigned 3090 Ti + 4060 Ti");
       expect(rows[1]?.textContent).toContain("Needs 3080 Ti");
       expect(rows[1]?.textContent).toContain("Simulate");

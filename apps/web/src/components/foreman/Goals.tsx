@@ -1102,6 +1102,50 @@ function GoalProgressBar({ goal }: { goal: Goal }) {
   );
 }
 
+/** One link per board session. Never infer a lead from queue order or a temporary worker. */
+function ProjectSessions({ goal }: { goal: Goal }) {
+  const gt = useGT();
+  const { sessions } = useSessions();
+  // The lead can be on standby while independently scheduled workers finish.
+  const named = /^(?:Project session|Durable [^\n:]+ lead):[ \t]+(\S+)/i.exec(goal.approach)?.[1];
+  const lead = sessions.find((session) => session.id === named)?.id;
+  const durable = new Set<string>();
+  const current = new Set<string>();
+  for (const task of goal.tasks) {
+    if (!task.threadId || task.status === "cancelled") continue;
+    if (!task.temporary && task.kind === "work" && task.status !== "done")
+      durable.add(task.threadId);
+    if (task.status !== "done") current.add(task.threadId);
+  }
+  if (!current.size && !lead) return null;
+  const project = lead ?? (durable.size === 1 ? [...durable][0] : undefined);
+  if (project) current.delete(project);
+  const count = current.size;
+  return (
+    <div className="flex flex-wrap items-start gap-x-3 gap-y-1 px-3 pb-2 pl-9 text-xs">
+      {project ? <SessionLink wrap threadId={project}>{gt`Project session`}</SessionLink> : null}
+      {count > 0 ? (
+        <details className="min-w-0 text-muted-foreground">
+          <summary className="cursor-pointer hover:text-foreground">
+            {project
+              ? count === 1
+                ? gt`1 other session`
+                : gt`${count} other sessions`
+              : count === 1
+                ? gt`1 session`
+                : gt`${count} sessions`}
+          </summary>
+          <div className="mt-2 grid min-w-0 gap-2">
+            {[...current].map((id) => (
+              <SessionLink wrap key={id} threadId={id} />
+            ))}
+          </div>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 function GoalCard({
   goal,
   goals,
@@ -1171,6 +1215,7 @@ function GoalCard({
           ) : null}
         </span>
       </button>
+      {flat && !open ? <ProjectSessions goal={goal} /> : null}
       {open ? (
         <div className="border-t border-border p-3">
           <GoalDetails goal={goal} goals={goals} />
