@@ -462,7 +462,7 @@ export const goalActionFields = {
   rank: Schema.optional(Schema.Finite).annotate({ description: "Lower runs first." }),
   brief: Schema.optional(Schema.String).annotate({
     description:
-      "Aim for 1–3 sentences. Give the deliverable, unique constraints and input paths. The board adds goal, judge, hardware and prior work. “Admin:” lines are bookkeeping.",
+      "Aim for 300 characters: deliverable, unique limits, input paths. Omit methods unless requested. Goal, judge and hardware are separate. “Admin:” lines are bookkeeping.",
   }),
   phase: text.annotate({
     description:

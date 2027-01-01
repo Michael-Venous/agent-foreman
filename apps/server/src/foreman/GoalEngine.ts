@@ -530,6 +530,12 @@ const priorResults = (store: GoalStore, task: GoalTask) =>
     return [[`${dependency.title}: ${dependency.summary}`, ...facts(made)].join("\n  ")];
   });
 
+const otherWork = (store: GoalStore, task: GoalTask) =>
+  store
+    .listTasks(task.goalId)
+    .filter((t) => t.id !== task.id && t.kind === "work" && !FINISHED.has(t.status))
+    .map((t) => t.title);
+
 /** Exact project references on demand, without unrelated board tasks or the assignment again. */
 export function taskReferences(
   store: GoalStore,
@@ -542,6 +548,11 @@ export function taskReferences(
   const goal = store.getGoal(task.goalId);
   if (!goal) return null;
   switch (section?.trim().toLowerCase()) {
+    case "scope":
+      return [
+        goal.result,
+        ...otherWork(store, task).map((title) => "Other session: " + title),
+      ].join("\n");
     case "history":
       return list(priorResults(store, task)) || "No previous results.";
     case "approach":
@@ -552,7 +563,7 @@ export function taskReferences(
     case "requirements":
       return requirementLines(goal).join("\n") || "No project requirements.";
     default:
-      return "Choose requirements, history, approach or brief in text.";
+      return "Choose requirements, scope, history, approach or brief in text.";
   }
 }
 
@@ -605,51 +616,44 @@ export function taskPrompt(
     ].join("\n\n");
   }
   const background = priorResults(store, task);
-  const others = store
-    .listTasks(goal.id)
-    .filter((t) => t.id !== task.id && t.kind === "work" && !FINISHED.has(t.status));
+  const others = otherWork(store, task);
   const lines = requirementLines(goal);
   // Never shorten owner changes, publication gates, checks or the independent reviewer's plan.
   const risk = goalRules.needsReview(task, store.listAgreed(goal.id).at(-1)?.files);
   const defer = concise && !changed && risk !== "publishes" && risk !== "story";
-  const later = defer && task.judge && lines.length > 1 && lines.join("\n").length > 800;
-  const history = defer && background.join("\n").length > 500;
   const part = changedPart(store, task);
+  // A self-contained brief and judge can stand in for the broader project result.
+  const specific = defer && !!task.brief?.trim() && !!task.judge;
+  const criteria = specific && lines.join("\n").length > 800;
+  const history = defer && background.join("\n").length > 500;
+  const scope = full && defer && others.join(", ").length > 250;
   return [
     `[Goal task ${task.id}] ${task.title}`,
-    ...(full ? [`Goal: ${goal.title}`] : []),
-    ...(full || changed ? [`Result: ${goal.result}`] : []),
-    ...(lines.length && !later
-      ? [`${full || changed ? "Done when" : "The goal is done when"}:\n${lines.join("\n")}`]
-      : []),
-    ...((full || changed) && goal.boundaries ? [`Boundaries: ${goal.boundaries}`] : []),
+    full && `Goal: ${goal.title}`,
+    (full || changed) && !specific && `Result: ${goal.result}`,
+    lines.length &&
+      !criteria &&
+      `${full || changed ? "Done when" : "The goal is done when"}:\n${lines.join("\n")}`,
+    (full || changed) && goal.boundaries && `Boundaries: ${goal.boundaries}`,
     ...goalRules.agreedText(store, goal.id),
-    ...(part ? [part] : []),
-    ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
-    ...(full && others.length > 0
-      ? [`Other sessions handle, so leave it to them:\n${list(others.map((t) => t.title))}`]
-      : []),
-    ...(history
-      ? [`Prior work: ${task.after.join(", ")}.`]
-      : background.length
-        ? [`Already done:\n${list(background)}`]
-        : []),
-    ...(full && goal.approach && !defer ? [`Ideas you may use or ignore: ${goal.approach}`] : []),
-    ...(later || history || (full && defer && goal.approach)
-      ? [
-          `goals(action="board", taskId="${task.id}", text="requirements") also accepts "history", "approach" or "brief".${later ? " Read relevant requirements before work." : ""}${history ? " Read history before using prior results." : ""}`,
-        ]
-      : []),
-    ...(task.note ? [`Change requested: ${task.note}`] : []),
-    ...(dependents(store, task).length > 0 ? [PASSED_ON] : []),
-    "Use goal_report. Ask before changing agreed outcomes, even after refusal. Publishing, spending, pricing and outreach require owner approval. When tested, report done with a brief result, evidence by requirement ID and leftovers. Save decisions in project notes.",
+    part,
+    hardwareLine(task),
+    full &&
+      others.length &&
+      !scope &&
+      `Other sessions handle, so leave it to them:\n${list(others)}`,
+    !history && background.length && `Already done:\n${list(background)}`,
+    full && goal.approach && !defer && `Ideas you may use or ignore: ${goal.approach}`,
+    defer &&
+      `goals(action="board", taskId="${task.id}", text="requirements") or scope, history, approach, brief.${criteria ? " Read requirements before work." : ""}${history ? " Read history before using prior results." : ""}${scope ? " Check scope before overlapping other work." : ""}`,
+    task.note && `Change requested: ${task.note}`,
+    dependents(store, task).length && PASSED_ON,
+    "Ask before changing agreed outcomes, even after refusal. Owner approval for publishing, pricing, spending or outreach. After testing, goal_report done: result, evidence by ID, leftovers. Save decisions in project notes.",
     ...platformProof(goal),
-    ...(goal.check || goal.doneWhen.length === 0
-      ? []
-      : [
-          `Nobody checks this goal after you, so say \`met\` for each requirement your part covers.`,
-        ]),
-  ].join("\n\n");
+    !goal.check && lines.length && "Include met for each requirement you cover.",
+  ]
+    .filter(Boolean)
+    .join(defer ? "\n" : "\n\n");
 }
 
 export interface GoalReport {
@@ -2533,7 +2537,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           ? "It publishes, so it waits for you."
           : `Without an answer it starts by itself ${REVIEW_MS / 60_000} minutes after this, or after it is ready.`;
     const how = (id: string) =>
-      `Check at source. ${next} Edit the brief or answer itemId ${id} with only the verified changes. The session sees your answer, not this review.`;
+      `Check at source. ${next} Edit the brief or answer itemId ${id} with only the verified changes (aim for one sentence). The session already gets the brief. Omit the review recap.`;
     const itemId =
       verdict === "go" || (verdict === null && !strict)
         ? null

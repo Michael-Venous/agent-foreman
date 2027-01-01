@@ -37,6 +37,20 @@ const report = (threadId: string, rest: Omit<Parameters<typeof applyReport>[2], 
 const view = (goalId: string) => store.view(store.getGoal(goalId)!);
 
 describe("concise work assignments", () => {
+  it("fits a routine assignment inline without mandatory lookups", () => {
+    const g = goal(["No dropped frames", "Match the approved cut"], false);
+    const t = start(g.id, "lead");
+    store.updateTask(t.id, {
+      brief: "Verify the new master against cuts.json and report frame count and timing errors.",
+      judge: { measure: "dropped frames", target: "0", minimum: "0" },
+    });
+    const prompt = taskPrompt(store, g, store.getTask(t.id)!, true, false, true);
+    expect(prompt.length).toBeLessThan(1500);
+    expect(prompt).toContain("cuts.json");
+    expect(prompt).toContain("Match the approved cut");
+    expect(prompt).not.toContain("Read requirements");
+  });
+
   it("keeps hard limits and corrections, and scopes each optional lookup to the assignee", () => {
     const g = goal(["quality ".repeat(120), "all approved platforms"]);
     const before = start(g.id, "prior");
@@ -61,7 +75,10 @@ describe("concise work assignments", () => {
       expect(prompt).toContain(word);
     for (const word of ["Optional path", "/proof.exr", "all approved platforms"])
       expect(prompt).not.toContain(word);
+    expect(prompt.length).toBeLessThan(1500);
     expect(taskReferences(store, "wrong", t.id)).toBeNull();
+    expect(taskReferences(store, "wrong", t.id, "scope")).toBeNull();
+    expect(taskReferences(store, "lead", t.id, "scope")).toContain(current.result);
     const criteria = taskReferences(store, "lead", t.id)!;
     expect(criteria).toContain("all approved platforms");
     expect(criteria).not.toContain("previous");
