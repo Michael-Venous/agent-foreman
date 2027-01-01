@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ChatAttachmentId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -16,6 +17,7 @@ import {
   goalsReminder,
   installing,
   matchSession,
+  finishedWorkerIdle,
   sessionState,
   type GoalActionInput,
   type GoalActor,
@@ -688,7 +690,11 @@ describe("goal actions", () => {
     store.updateTask(taskId, { status: "working", startedAt: 1 });
     applyReport(store, "worker", { state: "look", text: "Old still", about: "still", hold: true });
     const lookItem = only().items.findLast((i) => i.kind === "look" && i.status === "open")!;
-    applyReport(store, "worker", { state: "question", ask: "owner", text: "Any color preference?" });
+    applyReport(store, "worker", {
+      state: "question",
+      ask: "owner",
+      text: "Any color preference?",
+    });
     const plainQuestion = only().items.findLast(
       (i) => i.kind === "question" && i.status === "open",
     )!;
@@ -922,4 +928,37 @@ describe("platforms of requirements", () => {
       ["M4", "RX 7600"],
     ]);
   });
+});
+
+it("waits for the final report and keeps pinned, busy and repurposed sessions", () => {
+  const done = Date.now();
+  const at = (delta: number) => DateTime.makeUnsafe(done + delta);
+  const idle = (changes: object, elapsed = 90_000) =>
+    finishedWorkerIdle(
+      {
+        deletedAt: null,
+        archivedAt: null,
+        pendingRuntimeRequest: null,
+        activeRunId: null,
+        latestRunId: "run",
+        status: "completed",
+        latestRunRequestedAt: at(-10000),
+        latestRunCompletedAt: at(1000),
+        ...changes,
+      } as unknown as Parameters<typeof sessionState>[0],
+      done,
+      done + elapsed,
+    );
+  expect(idle({})).toBe(true);
+  expect(idle({}, 60_000)).toBe(false);
+  for (const changes of [
+    { pinnedAt: at(0) },
+    { pendingBackgroundTasks: [{ kind: "command" }] },
+    { latestUserAuthoredMessageAt: at(-11000) },
+    { latestRunRequestedAt: at(500) },
+    { status: "running" },
+    { pendingRuntimeRequest: {} },
+    { latestRunCompletedAt: null },
+  ])
+    expect(idle(changes)).toBe(false);
 });

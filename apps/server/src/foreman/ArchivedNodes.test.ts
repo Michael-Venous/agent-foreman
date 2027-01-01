@@ -160,3 +160,30 @@ it("keeps the node that holds an open goal in its frame until the goal is done",
   expect(pruneTemporaryNodes(graph, goals)).toHaveLength(1);
   expect(onGraph()).toEqual([]);
 });
+
+it("clears finished idle work before goal closure without archiving, and checks again on reuse", () => {
+  const goal = goals.createGoal({ title: "Backlog", result: "x" });
+  const ids = ["done", "busy", "working", "jobs", "reused", "frozen", "asked"].map(
+    (x) => "goal-session:" + x,
+  );
+  for (const id of ids) {
+    session(id, false);
+    const task = spawned(goal.id, id, id.endsWith("working") ? "working" : "done");
+    if (id.endsWith("jobs")) goals.addJobWait(id, ["pending"]);
+    if (id.endsWith("reused")) goals.createTask(goal.id, { title: "again", threadId: id });
+    if (id.endsWith("frozen")) graph.setFrozen(id, true, "keep");
+    if (id.endsWith("asked"))
+      goals.addItem({ goalId: goal.id, taskId: task.id, kind: "question", text: "Which?" });
+  }
+  const idle = new Set(ids.filter((id) => !id.endsWith("busy")));
+  expect(pruneTemporaryNodes(graph, goals, idle)).toEqual(["goal-session:done"]);
+  expect(pruneTemporaryNodes(graph, goals, idle)).toEqual([]);
+  expect(onGraph().toSorted()).toEqual(ids.slice(1).toSorted());
+  expect(
+    sessions
+      .prepare(
+        "SELECT count(*) AS n FROM orchestration_v2_projection_threads WHERE archived_at IS NULL",
+      )
+      .get(),
+  ).toEqual({ n: ids.length });
+});

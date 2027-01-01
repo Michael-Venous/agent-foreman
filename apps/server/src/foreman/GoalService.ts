@@ -54,7 +54,7 @@ import {
   wants,
   type GoalDevice,
 } from "./GoalHardware.ts";
-import { pruneTemporaryNodes } from "./ArchivedNodes.ts";
+import { finishedWorkers, pruneTemporaryNodes } from "./ArchivedNodes.ts";
 import { coverageLine, platformStates, setPlatforms } from "./GoalPlatforms.ts";
 import {
   editRequirements,
@@ -152,6 +152,21 @@ export function sessionState(
     latestRunCompletedAt: ms(shell.latestRunCompletedAt),
     lastOwnerMessageAt: ms(shell.latestUserAuthoredMessageAt),
   };
+}
+
+/** A task can finish before its final message. Keep later conversations on the graph. */
+export function finishedWorkerIdle(shell: OrchestrationV2ThreadShell, doneAt: number, now: number) {
+  if (shell.pinnedAt || shell.status !== "completed" || shell.pendingBackgroundTasks?.length)
+    return false;
+  const state = sessionState(shell, false, now);
+  if (!state.exists || !state.idle || !state.latestRunCompletedAt || !state.latestRunRequestedAt)
+    return false;
+  if (
+    state.latestRunRequestedAt > doneAt ||
+    (state.lastOwnerMessageAt ?? 0) >= state.latestRunRequestedAt - 5000
+  )
+    return false;
+  return now - Math.max(doneAt, state.latestRunCompletedAt) >= 60_000;
 }
 
 /** An exact ID or title wins, then the only title containing the reference. */
@@ -1918,7 +1933,20 @@ export const layer = Layer.effect(
     ).pipe(Effect.forkScoped);
     yield* Effect.forever(
       Effect.sleep("1 minute").pipe(
-        Effect.andThen(turn.withPermits(1)(Effect.sync(() => pruneTemporaryNodes(graph, store)))),
+        Effect.andThen(
+          turn.withPermits(1)(
+            Effect.gen(function* () {
+              const idle = new Set<string>();
+              for (const [id, doneAt] of finishedWorkers(graph, store)) {
+                const shell = yield* threads
+                  .getThreadShell(ThreadId.make(id))
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (shell && finishedWorkerIdle(shell, doneAt, Date.now())) idle.add(id);
+              }
+              return pruneTemporaryNodes(graph, store, idle);
+            }),
+          ),
+        ),
         Effect.tap((removed) =>
           removed.length > 0
             ? Effect.logInfo("foreman.goals.temporaryNodesRemoved", { removed })

@@ -37,6 +37,15 @@ export function archivedNodes(
   goals: GoalStore | null,
   workspaceId: string | null,
 ): readonly ArchivedNode[] {
+  return removableNodes(graph, goals, workspaceId, new Set());
+}
+
+function removableNodes(
+  graph: T3NodeGraphStore,
+  goals: GoalStore | null,
+  workspaceId: string | null,
+  finished: ReadonlySet<string>,
+): readonly ArchivedNode[] {
   const { nodes, edges, assignments } = graph.getSnapshot(workspaceId);
   const archived = new Set(listArchivedThreadIds(graph.stateDir));
   const runs = activeRuns(graph.stateDir);
@@ -64,7 +73,7 @@ export function archivedNodes(
     return null;
   };
   return [...onGraph]
-    .filter((id) => archived.has(id))
+    .filter((id) => archived.has(id) || finished.has(id))
     .map((nodeId) => ({ nodeId, keptBecause: why(nodeId) }));
 }
 
@@ -84,12 +93,34 @@ export function removeArchivedNodes(
   return { archived, removedIds };
 }
 
+/** Only board-created work, with no later named reuse. A board task can finish
+ * while its agent is still writing its report, so the caller also checks the shell. */
+export function finishedWorkers(graph: T3NodeGraphStore, goals: GoalStore) {
+  const workers = new Map<string, number>();
+  for (const workspace of graph.getSnapshot().workspaces) {
+    for (const { nodeId } of graph.getSnapshot(workspace.id).nodes) {
+      if (!nodeId.startsWith("goal-session:") || workers.has(nodeId)) continue;
+      const tasks = goals.tasksOfThread(nodeId);
+      if (!tasks.length || !tasks.every((t) => t.temporary && t.status === "done" && !t.pause))
+        continue;
+      if (goals.jobWaitsOf(nodeId).length) continue;
+      workers.set(nodeId, Math.max(...tasks.map((t) => t.updatedAt)));
+    }
+  }
+  return workers;
+}
+
 /**
- * Takes archived sessions that the board made for one task off every graph once nothing needs them.
+ * Takes archived or independently confirmed idle sessions that the board made for one task off every graph once nothing needs them.
  * A session that got more work by name is a lasting one, so it stays. So does a node with a wire, a
  * manager, and one whose frame would lose an open goal: that is how the owner arranged them.
  */
-export function pruneTemporaryNodes(graph: T3NodeGraphStore, goals: GoalStore): readonly string[] {
+export function pruneTemporaryNodes(
+  graph: T3NodeGraphStore,
+  goals: GoalStore,
+  idle: ReadonlySet<string> = new Set(),
+): readonly string[] {
+  const finished = new Set([...finishedWorkers(graph, goals).keys()].filter((id) => idle.has(id)));
   const temporary = (id: string) => {
     const tasks = goals.tasksOfThread(id);
     return tasks.length > 0 && tasks.every((t) => t.temporary);
@@ -110,7 +141,7 @@ export function pruneTemporaryNodes(graph: T3NodeGraphStore, goals: GoalStore): 
     const gone = new Set<string>();
     const home = (goal: Goal) =>
       homeFrame(goals.listTasks(goal.id), nodeOf, (id) => (gone.has(id) ? null : holder(id)));
-    for (const { nodeId, keptBecause } of archivedNodes(graph, goals, workspaceId)) {
+    for (const { nodeId, keptBecause } of removableNodes(graph, goals, workspaceId, finished)) {
       if (keptBecause !== null || !ours.has(nodeId) || lasting.has(nodeId)) continue;
       const mine = new Set(goals.tasksOfThread(nodeId).map((t) => t.goalId));
       const open = all.filter((g) => mine.has(g.id) && g.status !== "done");
@@ -119,9 +150,8 @@ export function pruneTemporaryNodes(graph: T3NodeGraphStore, goals: GoalStore): 
       if (open.some((goal, i) => home(goal) !== before[i])) gone.delete(nodeId);
     }
     if (gone.size === 0) continue;
-    for (const id of removeArchivedNodes(graph, goals, { workspaceId, nodeIds: [...gone] })
-      .removedIds)
-      removed.add(id);
+    graph.removeNodes([...gone], workspaceId);
+    for (const id of gone) removed.add(id);
   }
   return [...removed];
 }
