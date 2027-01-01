@@ -2157,24 +2157,13 @@ export class T3NodeGraphStore {
         delSched.run(id);
       }
 
-      // Strip pruned member IDs from any frame annotations.
-      const annRows = this.db
-        .prepare("SELECT workspace_id, id, members_json FROM node_annotations WHERE members_json IS NOT NULL")
-        .all() as Array<{ workspace_id: string; id: string; members_json: string }>;
-      const updateAnn = this.db.prepare(
-        "UPDATE node_annotations SET members_json = ? WHERE workspace_id = ? AND id = ?",
-      );
-      for (const row of annRows) {
-        try {
-          const members = JSON.parse(row.members_json) as unknown;
-          if (!Array.isArray(members)) continue;
-          const filtered = members.filter((m) => typeof m !== "string" || !nodeIds.has(m));
-          if (filtered.length !== members.length) {
-            updateAnn.run(JSON.stringify(filtered), row.workspace_id, row.id);
-          }
-        } catch {
-          // Ignore malformed annotation JSON.
-        }
+      // Frame membership lives in the annotation payload. Use the same
+      // placement logic as removeNodes so nested frames keep their layout.
+      for (const { id } of this.getSnapshot().workspaces) {
+        const graph = this.placedGraph(id);
+        if (!graph.annotations.some((a) => a.members?.some((m) => nodeIds.has(m)))) continue;
+        this.writeFrames(id, graph.annotations, removeFromFrames(graph, [...nodeIds]));
+        this.touchWorkspace(id);
       }
       this.db.exec("COMMIT");
     } catch (error) {

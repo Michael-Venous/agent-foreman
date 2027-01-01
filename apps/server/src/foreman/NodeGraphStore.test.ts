@@ -214,3 +214,26 @@ describe("T3NodeGraphStore", () => {
     }
   });
 });
+
+it("prunes deleted sessions across workspaces without losing surviving frame members", () => {
+  const dir = makeTempDir();
+  const store = new T3NodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing.db"));
+  try {
+    const first = store.getSnapshot().workspaceId;
+    for (const id of ["old", "keep"]) store.addNode(id);
+    store.upsertAnnotation({
+      id: "films", kind: "frame", text: "Films", color: "blue",
+      x: 0, y: 0, width: 500, height: 300, members: ["old", "keep"],
+    });
+    const second = store.createWorkspace("Copy", first).workspaceId;
+    store.cleanupDeletedThreads(["old", "old", "off-map"]);
+    store.cleanupDeletedThreads(["old"]);
+    for (const id of [first, second]) {
+      const snapshot = store.getSnapshot(id);
+      expect(snapshot.nodes.map((n) => n.nodeId)).toEqual(["keep"]);
+      expect(snapshot.annotations[0]?.members).toEqual(["keep"]);
+    }
+  } finally {
+    store.close();
+  }
+});
