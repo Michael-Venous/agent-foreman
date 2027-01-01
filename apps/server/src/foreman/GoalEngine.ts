@@ -625,7 +625,6 @@ export function taskPrompt(
   const part = changedPart(store, task);
   // A self-contained brief and judge can stand in for the broader project result.
   const specific = defer && !!task.brief?.trim() && !!task.judge;
-  const criteria = specific && lines.join("\n").length > 800;
   const history = defer && background.join("\n").length > 500;
   const scope = full && defer && others.join(", ").length > 250;
   return [
@@ -633,7 +632,6 @@ export function taskPrompt(
     full && `Goal: ${goal.title}`,
     (full || changed) && !specific && `Result: ${goal.result}`,
     lines.length &&
-      !criteria &&
       `${full || changed ? "Done when" : "The goal is done when"}:\n${lines.join("\n")}`,
     (full || changed) && goal.boundaries && `Boundaries: ${goal.boundaries}`,
     ...goalRules.agreedText(store, goal.id),
@@ -645,10 +643,13 @@ export function taskPrompt(
       `Other sessions handle, so leave it to them:\n${list(others)}`,
     !history && background.length && `Already done:\n${list(background)}`,
     full && goal.approach && !defer && `Ideas you may use or ignore: ${goal.approach}`,
-    defer &&
-      `goals(action="board", taskId="${task.id}", text="requirements") or scope, history, approach, brief.${criteria ? " Read requirements before work." : ""}${history ? " Read history before using prior results." : ""}${scope ? " Check scope before overlapping other work." : ""}`,
+    history &&
+      `If you need prior results: goals(action="board", taskId="${task.id}", text="history").`,
+    scope &&
+      `Before overlapping other work, check ownership: goals(action="board", taskId="${task.id}", text="scope").`,
     task.note && `Change requested: ${task.note}`,
     dependents(store, task).length && PASSED_ON,
+    defer && "Use the supplied brief and criteria directly. Look up only missing details.",
     "Ask before changing agreed outcomes, even after refusal. Owner approval for publishing, pricing, spending or outreach. After testing, goal_report done: result, evidence by ID, leftovers. Save decisions in project notes.",
     ...platformProof(goal),
     !goal.check && lines.length && "Include met for each requirement you cover.",

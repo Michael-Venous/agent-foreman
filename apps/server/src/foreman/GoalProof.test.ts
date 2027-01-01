@@ -48,7 +48,7 @@ describe("concise work assignments", () => {
     expect(prompt.length).toBeLessThan(1500);
     expect(prompt).toContain("cuts.json");
     expect(prompt).toContain("Match the approved cut");
-    expect(prompt).not.toContain("Read requirements");
+    expect(prompt).not.toContain("goals(");
   });
 
   it("keeps hard limits and corrections, and scopes each optional lookup to the assignee", () => {
@@ -73,9 +73,11 @@ describe("concise work assignments", () => {
     const prompt = taskPrompt(store, current, work, true, false, true);
     for (const word of ["Verify output", "Use revision B", "Do not publish", "minimum: 90", t.id])
       expect(prompt).toContain(word);
-    for (const word of ["Optional path", "/proof.exr", "all approved platforms"])
+    for (const word of ["Optional path", "/proof.exr", "or scope, history"])
       expect(prompt).not.toContain(word);
-    expect(prompt.length).toBeLessThan(1500);
+    expect(prompt).toContain("all approved platforms");
+    expect(prompt).toContain('text="history"');
+    expect(prompt.match(/goals\(/g)).toHaveLength(1);
     expect(taskReferences(store, "wrong", t.id)).toBeNull();
     expect(taskReferences(store, "wrong", t.id, "scope")).toBeNull();
     expect(taskReferences(store, "lead", t.id, "scope")).toContain(current.result);
