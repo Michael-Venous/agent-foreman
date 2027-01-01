@@ -25,7 +25,7 @@ import {
   type NodeGraphSnapshot,
 } from "../../../foreman/NodeGraphStore.ts";
 import { goalRules } from "../../../foreman/GoalLive.ts";
-import { STARTED, applyReport } from "../../../foreman/GoalEngine.ts";
+import { STARTED, applyReport, taskReferences } from "../../../foreman/GoalEngine.ts";
 import { isJob } from "../../../foreman/SubmittedJobs.ts";
 import { deviceSession } from "../../../foreman/DeviceLineage.ts";
 import { loansOf } from "../../../foreman/GoalLoans.ts";
@@ -95,6 +95,12 @@ const handlers = {
       const { goals, threadId } = yield* goalsCaller("goals");
       const { changes = [], ...change } = input;
       const { action } = change;
+      if (action === "board" && input.taskId && !input.goalId) {
+        const result = taskReferences(goals.store, threadId, input.taskId, input.text);
+        return result === null
+          ? yield* goalsFailure("Choose a task assigned to this session.")
+          : { result };
+      }
       if (action === "board")
         return {
           result: describeGoals(

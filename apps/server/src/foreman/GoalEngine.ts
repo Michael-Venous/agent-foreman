@@ -489,14 +489,11 @@ const facts = (tasks: readonly GoalTask[]) => {
 
 const judged = (task: GoalTask, judge: GoalJudge) => {
   const stands = goalRules.standing(task);
-  const checkpoint = judge.hours
-    ? " The manager handles this work estimate. For more time on unchanged work ask the manager without parts. Keep owner deadlines and spending limits."
-    : "";
-  return `Judged on: ${goalRules.judgeLine(judge)}.${checkpoint}${stands ? ` So far: ${stands}.` : ""} Score only comparable rounds in the same units and workload. Mark rejected trials, failed quality gates and isolated timings diagnostic:true. Use files without a number for unrelated milestones. Report the final matching measure with "done".`;
+  return `Judged on: ${goalRules.judgeLine(judge)}.${stands ? ` So far: ${stands}.` : ""} Compare like for like. Mark rejected trials diagnostic:true. Report the final measure with done.`;
 };
 
 const CLEANUP =
-  "Before reporting done, follow the blender-projects/cleanup.md checklist. Preserve owner versions, source files, dependencies, evidence and active caches. Verify the retained files after organizing. Provide cleanup {removed, kept, verified} with space reclaimed (zero is fine), reasons for retention, dependency checks and rebake needs. Never delete uncertain files. Report blockers before finishing.";
+  "Follow blender-projects/cleanup.md before done. Keep active or uncertain files. Report cleanup {removed, kept, verified} with space, dependencies and rebake needs.";
 
 const changedPart = (store: GoalStore, task: GoalTask) =>
   [
@@ -516,8 +513,6 @@ const changedPart = (store: GoalStore, task: GoalTask) =>
 const OUTCOME =
   "Write for the owner in about 60 words. Lead with what actually happened, name any unresolved issue and who has it, and state the effect of accepting. Give numbers units and meaning. Put supporting detail in evidence. Ask at most one question with a clear recommendation. Use everyday words, without ids, error messages or file paths. Resolve routine technical choices yourself.";
 
-const PROOF = `In \`evidence\`, item is the id of the requirement a proof is for. Leave item out for a point that only your own part has.`;
-
 /** Nothing for a goal whose requirements name no platforms. */
 const platformProof = (goal: Goal) =>
   goal.doneWhen.some((c) => c.platforms)
@@ -526,6 +521,41 @@ const platformProof = (goal: Goal) =>
       ]
     : [];
 
+const priorResults = (store: GoalStore, task: GoalTask) =>
+  task.after.flatMap((ref) => {
+    const dependency = store.getTask(ref) ?? store.getGoal(ref);
+    if (!dependency?.summary) return [];
+    // A goal's facts are with the tasks that made them.
+    const made = "goalId" in dependency ? [dependency] : store.listTasks(dependency.id);
+    return [[`${dependency.title}: ${dependency.summary}`, ...facts(made)].join("\n  ")];
+  });
+
+/** Exact project references on demand, without unrelated board tasks or the assignment again. */
+export function taskReferences(
+  store: GoalStore,
+  threadId: string,
+  taskId: string,
+  section?: string,
+) {
+  const task = store.getTask(taskId);
+  if (!task || task.threadId !== threadId) return null;
+  const goal = store.getGoal(task.goalId);
+  if (!goal) return null;
+  switch (section?.trim().toLowerCase()) {
+    case "history":
+      return list(priorResults(store, task)) || "No previous results.";
+    case "approach":
+      return goal.approach || "No optional approach.";
+    case "brief":
+      return changedPart(store, task) || task.title;
+    case undefined:
+    case "requirements":
+      return requirementLines(goal).join("\n") || "No project requirements.";
+    default:
+      return "Choose requirements, history, approach or brief in text.";
+  }
+}
+
 export function taskPrompt(
   store: GoalStore,
   goal: Goal,
@@ -533,14 +563,8 @@ export function taskPrompt(
   full: boolean,
   /** The goal's text changed since a session that knows the goal may have read it. */
   changed = false,
+  concise = false,
 ): string {
-  const background = task.after.flatMap((ref) => {
-    const dependency = store.getTask(ref) ?? store.getGoal(ref);
-    if (!dependency?.summary) return [];
-    // A goal's facts are with the tasks that made them.
-    const made = "goalId" in dependency ? [dependency] : store.listTasks(dependency.id);
-    return [[`${dependency.title}: ${dependency.summary}`, ...facts(made)].join("\n  ")];
-  });
   if (task.kind === "check") {
     const work = store.listTasks(goal.id).filter((t) => t.kind === "work" && t.status === "done");
     const proofs = latestProofs({ ...goal, proofs: store.listProofs(goal.id) });
@@ -580,39 +604,46 @@ export function taskPrompt(
       ...platformProof(goal),
     ].join("\n\n");
   }
+  const background = priorResults(store, task);
   const others = store
     .listTasks(goal.id)
     .filter((t) => t.id !== task.id && t.kind === "work" && !FINISHED.has(t.status));
+  const lines = requirementLines(goal);
+  // Never shorten owner changes, publication gates, checks or the independent reviewer's plan.
+  const risk = goalRules.needsReview(task, store.listAgreed(goal.id).at(-1)?.files);
+  const defer = concise && !changed && risk !== "publishes" && risk !== "story";
+  const later = defer && task.judge && lines.length > 1 && lines.join("\n").length > 800;
+  const history = defer && background.join("\n").length > 500;
+  const part = changedPart(store, task);
   return [
     `[Goal task ${task.id}] ${task.title}`,
-    // Without the list, a follow-up numbers its proof by its own brief.
-    ...(full
-      ? [`Goal: ${goal.title}`, ...goalText(goal)]
-      : changed
-        ? goalText(goal)
-        : goal.doneWhen.length > 0
-          ? [`The goal is done when:\n${requirementLines(goal).join("\n")}`]
-          : []),
+    ...(full ? [`Goal: ${goal.title}`] : []),
+    ...(full || changed ? [`Result: ${goal.result}`] : []),
+    ...(lines.length && !later
+      ? [`${full || changed ? "Done when" : "The goal is done when"}:\n${lines.join("\n")}`]
+      : []),
+    ...((full || changed) && goal.boundaries ? [`Boundaries: ${goal.boundaries}`] : []),
     ...goalRules.agreedText(store, goal.id),
-    ...(changedPart(store, task) ? [changedPart(store, task)] : []),
+    ...(part ? [part] : []),
     ...(hardwareLine(task) ? [hardwareLine(task)!] : []),
     ...(full && others.length > 0
       ? [`Other sessions handle, so leave it to them:\n${list(others.map((t) => t.title))}`]
       : []),
-    ...(background.length > 0 ? [`Already done:\n${list(background)}`] : []),
-    ...(full && goal.approach ? [`Ideas you may use or ignore: ${goal.approach}`] : []),
+    ...(history
+      ? [`Prior work: ${task.after.join(", ")}.`]
+      : background.length
+        ? [`Already done:\n${list(background)}`]
+        : []),
+    ...(full && goal.approach && !defer ? [`Ideas you may use or ignore: ${goal.approach}`] : []),
+    ...(later || history || (full && defer && goal.approach)
+      ? [
+          `goals(action="board", taskId="${task.id}", text="requirements") also accepts "history", "approach" or "brief".${later ? " Read relevant requirements before work." : ""}${history ? " Read history before using prior results." : ""}`,
+        ]
+      : []),
     ...(task.note ? [`Change requested: ${task.note}`] : []),
     ...(dependents(store, task).length > 0 ? [PASSED_ON] : []),
-    OUTCOME,
-    ...(full
-      ? [
-          PROOF,
-          ...platformProof(goal),
-          `You own the method. Fix small safe things you notice, as separate changes, and list them as extras. Show bigger ideas with quick proof instead of building them. Publishing, spending, prices and contacting people need the owner's OK in this goal.`,
-          `When a model refuses, or a policy limit or guardrail blocks agreed content, stop that part and report "question" with change: "outcome". Never put another story, character, ending or visual direction in its place.`,
-          `Use goal_report: "look" for stills on a big visual direction (keep working), "question" when only someone else can decide, "done" when your part is finished and tested, with anything still to be done by someone as \`leftovers\`. Before "done", save decisions and owner feedback in the project notes; this chat may be cleared after it.`,
-        ]
-      : [PROOF, ...platformProof(goal), `Report with goal_report when done.`]),
+    "Use goal_report. Ask before changing agreed outcomes, even after refusal. Publishing, spending, pricing and outreach require owner approval. When tested, report done with a brief result, evidence by requirement ID and leftovers. Save decisions in project notes.",
+    ...platformProof(goal),
     ...(goal.check || goal.doneWhen.length === 0
       ? []
       : [
@@ -1994,7 +2025,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         threadId,
         key: key(task, `start:${task.nudges}`),
         text: [
-          taskPrompt(store, goal, task, full, changed),
+          taskPrompt(store, goal, task, full, changed, true),
           ...marked(goal, `${task.brief}\n${task.note ?? ""}`),
           ...back,
           ...news,
@@ -2502,7 +2533,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           ? "It publishes, so it waits for you."
           : `Without an answer it starts by itself ${REVIEW_MS / 60_000} minutes after this, or after it is ready.`;
     const how = (id: string) =>
-      `Check the points at their source. ${next} Change its brief, or use answer with itemId ${id} and what you decided. Its session gets your answer but hasn't seen this review, so write out what it should do.`;
+      `Check at source. ${next} Edit the brief or answer itemId ${id} with only the verified changes. The session sees your answer, not this review.`;
     const itemId =
       verdict === "go" || (verdict === null && !strict)
         ? null
@@ -3589,7 +3620,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         ? [`The owner hasn't answered your look “${over.text.slice(0, 160)}”. Carry on without it.`]
         : []),
     ];
-    keeper.remember(task, { hardware, part: changedPart(store, task), goal: about, news: once });
+    const sameBrief =
+      !part!.mark &&
+      !words!.mark &&
+      task.brief.length > 500 &&
+      task.kind === "work" &&
+      runtime.needsReview(task) !== "publishes";
+    const brief = changedPart(store, task);
+    const reminder = sameBrief
+      ? brief.replace(
+          task.brief,
+          () =>
+            `Same assignment. Read it with goals(action="board", taskId="${task.id}", text="brief").`,
+        )
+      : brief;
+    keeper.remember(task, { hardware, part: brief, goal: about, news: once });
     const run = yield* attempt(
       task,
       goal,
@@ -3599,7 +3644,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         text: [
           `[Goals] “${task.title}” was paused and goes on now. Continue from where it stood. If the owner told you something newer in this chat, that counts first.`,
           ...(about ? [about] : []),
-          ...(changedPart(store, task) ? [changedPart(store, task)] : []),
+          ...(reminder ? [reminder] : []),
           ...(task.note ? [`Change requested: ${task.note}`] : []),
           ...marked(goal, `${task.brief}\n${task.note ?? ""}`),
           ...(hardware ? [hardware] : []),

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { applyReport, needsOwner, taskPrompt } from "./GoalEngine.ts";
+import { applyReport, needsOwner, taskPrompt, taskReferences } from "./GoalEngine.ts";
 import { coverageOf, setPlatforms } from "./GoalPlatforms.ts";
 import { editRequirements, latestProofs, noteReworded, unmatched } from "./GoalProof.ts";
 import { GoalStore, criterion, getGoalStoreForStateDir, getPrimaryGoalStore } from "./GoalStore.ts";
@@ -35,6 +35,50 @@ const start = (goalId: string, threadId: string, kind: "work" | "check" = "work"
 const report = (threadId: string, rest: Omit<Parameters<typeof applyReport>[2], "text">) =>
   applyReport(store, threadId, { text: "Result", leftovers: [], ...rest }, at++);
 const view = (goalId: string) => store.view(store.getGoal(goalId)!);
+
+describe("concise work assignments", () => {
+  it("keeps hard limits and corrections, and scopes each optional lookup to the assignee", () => {
+    const g = goal(["quality ".repeat(120), "all approved platforms"]);
+    const before = start(g.id, "prior");
+    store.updateTask(before.id, {
+      status: "done",
+      summary: "previous ".repeat(120),
+      files: ["/proof.exr"],
+      build: "build42",
+    });
+    store.updateGoal(g.id, { boundaries: "Do not publish", approach: "Optional path" });
+    const current = store.getGoal(g.id)!;
+    const t = start(g.id, "lead");
+    store.updateTask(t.id, {
+      after: [before.id],
+      brief: "Verify output",
+      note: "Use revision B",
+      judge: { measure: "frames", target: "100", minimum: "90" },
+    });
+    const work = store.getTask(t.id)!;
+    const prompt = taskPrompt(store, current, work, true, false, true);
+    for (const word of ["Verify output", "Use revision B", "Do not publish", "minimum: 90", t.id])
+      expect(prompt).toContain(word);
+    for (const word of ["Optional path", "/proof.exr", "all approved platforms"])
+      expect(prompt).not.toContain(word);
+    expect(taskReferences(store, "wrong", t.id)).toBeNull();
+    const criteria = taskReferences(store, "lead", t.id)!;
+    expect(criteria).toContain("all approved platforms");
+    expect(criteria).not.toContain("previous");
+    expect(taskReferences(store, "lead", t.id, "history")).toContain("/proof.exr");
+    expect(taskReferences(store, "lead", t.id, "history")).toContain("build42");
+    expect(taskReferences(store, "lead", t.id, "approach")).toBe("Optional path");
+    expect(taskReferences(store, "lead", t.id, "brief")).toContain("Verify output");
+    for (const full of [
+      taskPrompt(store, current, work, true),
+      taskPrompt(store, current, work, true, true, true),
+      taskPrompt(store, current, { ...work, title: "Publish film" }, true, false, true),
+    ]) {
+      expect(full).toContain("all approved platforms");
+      expect(full).toContain("/proof.exr");
+    }
+  });
+});
 
 describe("proof on the board", () => {
   it("keeps the memory figure when the water shader is reported (Aquaris, 24 December)", () => {

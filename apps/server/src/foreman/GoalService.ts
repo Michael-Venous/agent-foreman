@@ -462,7 +462,7 @@ export const goalActionFields = {
   rank: Schema.optional(Schema.Finite).annotate({ description: "Lower runs first." }),
   brief: Schema.optional(Schema.String).annotate({
     description:
-      "What the session has to do. A line that starts with “Admin:” is bookkeeping, and a change to it asks for no new review.",
+      "Aim for 1–3 sentences. Give the deliverable, unique constraints and input paths. The board adds goal, judge, hardware and prior work. “Admin:” lines are bookkeeping.",
   }),
   phase: text.annotate({
     description:
@@ -539,7 +539,7 @@ export const goalActionFields = {
     }),
   ).annotate({
     description:
-      "How it is judged; give it for work over an hour. measure or a reference picture's path, what customers have now, target, minimum, `lower: true` when less is better, time limit in hours of work, and fallback: what ships if it misses.",
+      "For work over an hour use short values with units: measure, reference, baseline (now), target, minimum, hours and fallback. Use lower:true when less is better.",
   }),
   provider: text.annotate({
     description: "For a new temporary session. Existing sessions keep their selected provider.",

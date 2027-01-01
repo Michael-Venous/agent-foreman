@@ -2686,17 +2686,13 @@ function splitClaudeSleepTimerSteps(tail: string): string[] | undefined {
 // to reach for t3_background_wait.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
-### Background work you wait on
-
-To wait for a background command or Monitor, call \`t3_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn. For \`gpu submit\` jobs give the job IDs, with no shell of your own: that wait survives an app restart. If only the user can end it (a sign-in), add \`needsUserAction: true\`. Do not mark work you leave running, or PRs.
+Before ending a turn to await a background command or Monitor, call \`t3_background_wait\` with taskIds. For gpu submit use job IDs directly to survive restarts. Set needsUserAction only when required. Exclude PRs and unattended work.
 `;
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
 // returns only as a summary.
 const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
-### Text the user must read mid-turn
-
-Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
+Tool updates may be summarized. Use send_to_user only for essential verbatim mid-turn text.
 `;
 
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.

@@ -619,6 +619,19 @@ const chat = (id: string) => {
 };
 
 describe("a paused goal", () => {
+  it("does not resend an unchanged long brief on resume", async () => {
+    const g = goal("Cars");
+    const brief = "Check this scene. ".repeat(50);
+    const film = task(g, "inspect", { threadId: "a", brief });
+    await tick();
+    expect(told("a")[0]).toContain(brief.trim());
+    await act({ action: "pause", goalId: g.id }, "manager");
+    end("a");
+    await act({ action: "resume", goalId: g.id }, "manager");
+    await tick();
+    expect(told("a")[1]).not.toContain(brief.trim());
+    expect(told("a")[1]).toContain(`taskId="${film.id}", text="brief"`);
+  });
   // The cars session on 25 December, 04:20 to 04:24.
   it("stops its session, stays quiet while the owner chats, and goes on with one message", async () => {
     const g = goal("Cars");
