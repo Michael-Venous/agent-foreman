@@ -505,7 +505,7 @@ export const goalActionFields = {
     ),
   ).annotate({
     description:
-      "Manager-approved repeat batches. Give allowed devices, minutes per batch and scope. It lasts until the task ends or pauses. validMinutes is ignored. Include portable runner, permitted inputs and output for colab. Null revokes future requests. Start with devices [] for off-device preparation.",
+      "Repeat batches use free approved hosts together. Give devices, minutes per batch and scope. It lasts until the task ends or pauses. validMinutes is ignored. Include portable runner, permitted inputs and output for colab. Null revokes future requests. Start with devices [] for off-device preparation.",
   }),
   resetScore: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -1065,7 +1065,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         );
       if (input.batchGrant && (plan.shared || plan.allDevices || task?.kind === "check"))
         return yield* refuse(
-          `Repeat batches are for exclusive single-device work, and this ${task?.kind === "check" ? "is a check" : plan.shared ? "shares its device (shared: false ends that)" : "needs all its devices at once (allDevices: false ends that)"}.`,
+          `Repeat batches are for exclusive work, and this ${task?.kind === "check" ? "is a check" : plan.shared ? "shares its device (shared: false ends that)" : "needs all its devices at once (allDevices: false ends that)"}.`,
         );
       const grant = input.batchGrant ? yield* attempt(() => grantFor(input.batchGrant!)) : null;
       if (input.batchGrant?.validMinutes !== undefined)

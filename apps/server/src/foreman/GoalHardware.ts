@@ -60,10 +60,14 @@ const names: Partial<Record<GoalDevice, string>> = { mac: "Mac", colab: "Colab" 
 export const deviceName = (device: GoalDevice) => names[device] ?? device;
 export const deviceList = (list: readonly GoalDevice[], word: "and" | "or") =>
   list.map(deviceName).join(` ${word} `);
+/** Local batches use the same ranked spare capacity as flexible tasks. */
+export const deviceLimit = (task: GoalTask) =>
+  task.progress.batch?.request?.devices?.length ?? task.maxDevices;
+
 /** The devices a task wants, in words. */
-export const wants = (task: Pick<GoalTask, "devices" | "allDevices" | "maxDevices">) =>
-  task.maxDevices > 1 && task.devices?.length
-    ? `up to ${Math.min(task.maxDevices, task.devices.length)} of ${task.devices.map(deviceName).join(", ")}`
+export const wants = (task: GoalTask) =>
+  deviceLimit(task) > 1 && task.devices?.length
+    ? `up to ${Math.min(deviceLimit(task), task.devices.length)} of ${task.devices.map(deviceName).join(", ")}`
     : deviceList(task.devices ?? [], task.allDevices ? "and" : "or");
 
 type Needs = Pick<GoalTask, "devices" | "allDevices" | "shared" | "has">;
@@ -270,15 +274,17 @@ export function hardwareLine(task: GoalTask): string | null {
   if (task.shared)
     return `Hardware: the manager lets you share the ${wants(task)} with the task it belongs to. Run only jobs of a few minutes there, through \`gpu\`; the other session's jobs go first.${heavy}`;
   const flexible =
-    task.maxDevices > 1
+    deviceLimit(task) > 1
       ? " Idle extras can be reassigned between jobs. Check t3_resources before each job and use gpu drop for finished cards."
       : "";
   const limit = window?.request
-    ? ` Approved batch: ${window.request.label}. Use --eta up to ${window.request.minutes}m and release promptly.`
+    ? ` Approved batch: ${window.request.label}. Use --eta up to ${window.request.minutes}m.`
     : "";
   if (task.has.includes("colab"))
     return `Hardware: assigned ${deviceList(task.has, "and")}. Request an L4 first on the paid account. Verify actual CUDA hardware and units. Keep one notebook controller under gpu run colab through cleanup. From the holding session record gpu notebook active --gpu L4 --rate RATE (use actual values), then gpu notebook closed after verification and teardown, or blocked on sign-in failure. Batch compatible jobs with measured headroom and throughput gains. Never overlap profiling. Follow ~/Assistant/guides/COLAB.md. Release on refusal and request a fallback. No top-ups.${limit}${flexible}`;
   const mine = deviceList(task.has, "and");
+  if (window?.request?.devices)
+    return `Hardware: assigned ${mine}.${limit} Each host returns after its last queued job. Drop unused hosts with gpu drop.${heavy}`;
   return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone${limit ? "." + limit : flexible ? "." + flexible : " until this task is done."} Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
     task.has.length > 1 ? "one" : "it"
   } earlier, run \`gpu drop ${task.has[0]}\` so the next task can start.${heavy}`;

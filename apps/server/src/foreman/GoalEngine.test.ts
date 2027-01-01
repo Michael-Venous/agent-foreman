@@ -3948,6 +3948,58 @@ describe("approved follow-up batches", () => {
     store.setProgress(t.id, { batch: { ...batch, until: now, unavailable: "sign in" } });
     expect(list()).toEqual([]);
   });
+  async function localBatch() {
+    const t = task(goal("Product"), "build", { threadId: "a", devices: [] });
+    const hosts = ["mac", "3080", "5060", "7600", "laptop"] as const;
+    await act(
+      {
+        action: "save_task",
+        taskId: t.id,
+        batchGrant: { devices: hosts, minutes: 5, scope: "builds" },
+      },
+      "manager",
+    );
+    await tick();
+    applyReport(
+      store,
+      "a",
+      { state: "ready", devices: [...hosts], text: "builds", minutes: 3 },
+      now,
+    );
+    await tick();
+    return t.id;
+  }
+
+  it("grants independent batch hosts together and keeps a partial return across restart", async () => {
+    devices.get("laptop")!.held = true;
+    const id = await localBatch();
+    const initial = store.getTask(id)!;
+    expect(initial.has).toEqual(["mac", "3080", "5060", "7600"]);
+    expect(initial.told).toEqual(initial.has);
+    // Same board write for job completion and gpu drop. Don't reacquire the returned host.
+    const has = initial.has.slice(1);
+    store.updateTask(id, { devices: [...has, "laptop"], has, told: has, dropped: initial.devices });
+    devices.get("laptop")!.held = false;
+    engine = makeGoalEngine(store, runtime);
+    await tick();
+    expect(store.getTask(id)!.has).toEqual([...has, "laptop"]);
+    devices.get("3080")!.user = "a";
+    await minutes(4);
+    expect(store.getTask(id)!.has).toEqual(["3080"]);
+    devices.get("3080")!.user = null;
+    await tick();
+    expect(store.getTask(id)!.has).toEqual([]);
+  });
+
+  it("yields only idle batch extras to a higher ranked task", async () => {
+    const urgent = goal("Urgent");
+    const id = await localBatch();
+    devices.get("5060")!.user = "a";
+    const rush = task(urgent, "rush", { threadId: "b", devices: ["5060", "3080"] });
+    await tick();
+    expect(store.getTask(rush.id)!.has).toEqual(["3080"]);
+    expect(store.getTask(id)!.has).toEqual(["mac", "5060", "7600", "laptop"]);
+  });
   async function configure() {
     const g = goal();
     const t = task(g, "preview", { threadId: "a", devices: [] });

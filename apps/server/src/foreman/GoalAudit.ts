@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import * as DateTime from "effect/DateTime";
 import { devices } from "./HardwarePolicy.ts";
-import type { GoalDevice } from "./GoalHardware.ts";
+import { deviceLimit, type GoalDevice } from "./GoalHardware.ts";
 import type { GoalTask } from "./GoalStore.ts";
 
 declare const __T3_GOAL_BASE__: string;
@@ -126,7 +126,7 @@ export class GoalAudit {
       eligible: eligible === null ? null : mask(eligible),
       chosen: mask(chosen),
       before: event === "release" || event === "give" ? mask(t.has) : undefined,
-      maxDevices: t.maxDevices,
+      maxDevices: deviceLimit(t),
       allDevices: t.allDevices,
       shared: t.shared,
       heavy: t.heavy,

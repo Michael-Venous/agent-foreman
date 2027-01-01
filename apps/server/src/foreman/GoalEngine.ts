@@ -28,6 +28,7 @@ import {
   KEEP_MS,
   accessOf,
   deviceList,
+  deviceLimit,
   deviceName,
   hardwareLine,
   heavyBlocks,
@@ -3205,7 +3206,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const extras = new Map<GoalDevice, GoalTask>();
     for (const t of running) {
       if (
-        t.maxDevices <= 1 ||
+        deviceLimit(t) <= 1 ||
         t.allDevices ||
         t.shared ||
         t.status !== "working" ||
@@ -3262,7 +3263,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         : task.has.filter((d) => task.devices?.includes(d) && !plan.owners.has(d));
       const kept = task.allDevices
         ? has
-        : has.filter((d, i) => i < task.maxDevices || !idleCard(d));
+        : has.filter((d, i) => i < deviceLimit(task) || !idleCard(d));
       if (kept.length !== task.has.length) store.updateTask(task.id, { has: kept });
       for (const device of kept)
         if (extras.get(device)?.id !== task.id) plan.owners.set(device, store.getTask(task.id)!);
@@ -3467,22 +3468,21 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     // Re-read after dispatch: gpu drop may have narrowed the device list while we awaited a turn.
     const recipients: GoalTask[] = [];
     for (const snapshot of active.flatMap((v) => v.tasks)) {
-      if (snapshot.maxDevices <= 1) continue;
+      if (deviceLimit(snapshot) <= 1) continue;
       let task = store.getTask(snapshot.id)!;
       if (
         task.status !== "working" ||
         !task.has.length ||
         atRest(store, task) ||
         task.shared ||
-        task.allDevices ||
-        task.progress.batch
+        task.allDevices
       )
         continue;
       const selected = new Set(task.has.filter((d) => plan.owners.get(d)?.id === task.id));
       const eligibleExtras = store.audit ? [...selected] : undefined;
       if (selected.size && !lenders.has(task.id) && !ownerAsk(store, task)) {
         for (const d of [...new Set([...task.has, ...(task.devices ?? [])])]) {
-          if (selected.size >= task.maxDevices && !eligibleExtras) break;
+          if (selected.size >= deviceLimit(task) && !eligibleExtras) break;
           if (
             !task.devices?.includes(d) ||
             plan.owners.has(d) ||
@@ -3493,7 +3493,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           )
             continue;
           eligibleExtras?.push(d);
-          if (selected.size < task.maxDevices) selected.add(d);
+          if (selected.size < deviceLimit(task)) selected.add(d);
         }
       }
       // Changing which jobs are active must not reorder grants or send a spurious update.

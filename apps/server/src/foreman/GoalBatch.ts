@@ -2,8 +2,8 @@ import * as DateTime from "effect/DateTime";
 import { deviceList, notebookOpen, type GoalDevice, type HardwareState } from "./GoalHardware.ts";
 import type { GoalStore, GoalTask } from "./GoalStore.ts";
 
-// Only the manager or owner writes a grant. A ready signal asks for a single
-// exclusive slot in normal queue order. It never takes a lock or launches a job.
+// Only the manager or owner writes a grant. A ready signal asks for free
+// exclusive slots in normal queue order. It never takes a lock or launches a job.
 export interface BatchPolicy {
   readonly devices: readonly GoalDevice[];
   readonly minutes: number;
@@ -28,6 +28,8 @@ export interface BatchGrant extends BatchPolicy {
     readonly label: string;
     readonly at: number;
     readonly grantedAt?: number;
+    /** Local hosts requested together. Older requests and portable alternatives use one slot. */
+    readonly devices?: readonly GoalDevice[];
     readonly grantedDevice?: GoalDevice;
   } | null;
 }
@@ -81,7 +83,7 @@ export function batchInstructions(task: GoalTask) {
   if (!grant) return "";
   const pack = grant.portable;
   return [
-    `Repeat device batches are approved ${batchEnd(grant)}, for ${grant.scope} only. Prepare offline, then goal_report state ready, minutes up to ${grant.minutes}, devices from ${grant.devices.join(", ")}, text naming the prepared batch. Wait for assignment and use t3_resources. Drop immediately after verifying results. No new permissions or additional work.`,
+    `Repeat device batches are approved ${batchEnd(grant)}, for ${grant.scope} only. Prepare offline, then goal_report state ready, minutes up to ${grant.minutes}, devices from ${grant.devices.join(", ")}, text naming the prepared batch. Wait for assignment and use t3_resources. Drop unused devices promptly. No new permissions or additional work.`,
     ...(pack
       ? [
           `Portable runner ${pack.runner}. Only ${pack.inputs}. Results ${pack.output}. Verify paid account and CUDA, check inputs and preserve originals. If Colab fails, confirm remote teardown or no allocation, drop colab, then report state unavailable with the reason to request an approved local alternative. No top-ups.`,
@@ -98,7 +100,7 @@ function whyNoBatch(task: GoalTask, now: number): string | null {
   const ask = 'Ask the manager with "question".';
   if (!grant) return `The manager gave this task no batch grant. ${ask}`;
   if (task.kind !== "work" || task.shared || task.allDevices)
-    return `Batches are for work that uses one device alone${task.shared ? ", and this task shares its device" : task.allDevices ? ", and this task needs several at once" : ""}. ${ask}`;
+    return `Batches are for exclusive work${task.shared ? ", and this task shares its device" : task.allDevices ? ", and this task needs several at once" : ""}. ${ask}`;
   if (task.held) return `This task is on hold: ${task.held}`;
   if (task.pause) return "This task is paused.";
   if (task.status !== "working") return `This task is ${task.status}, not at work.`;
@@ -148,7 +150,12 @@ export function requestBatch(
   const unavailable = failed ? report.text.slice(0, 240) : grant.unavailable;
   const devices = [...new Set(requested)].filter((d) => d !== "colab" || !unavailable);
   const request = devices.length
-    ? { minutes, label: failed ? grant.request!.label : report.text.slice(0, 240), at: now }
+    ? {
+        minutes,
+        label: failed ? grant.request!.label : report.text.slice(0, 240),
+        at: now,
+        ...(!devices.includes("colab") ? { devices } : {}),
+      }
     : null;
   if (!request && !failed) throw new Error("No eligible device remains. Ask the manager.");
   const batch = { ...grant, ...(unavailable ? { unavailable } : {}), request };
@@ -169,7 +176,7 @@ export function requestBatch(
     requested,
   );
   return request
-    ? `Queued ${request.label} for ${devices.join(" or ")}. End your turn until assigned. No device job yet.`
+    ? `Queued ${request.label} for ${devices.join(request.devices ? ", " : " or ")}. End your turn until assigned. No device job yet.`
     : "Colab unavailable. Manager notified. No other device was authorized.";
 }
 
@@ -192,22 +199,24 @@ export function expireBatches(
       request.grantedAt === undefined ? Infinity : request.grantedAt + request.minutes * 60000,
     );
     if (now < expires) continue;
-    if (
-      task.has.some((d) => {
-        const h = hardware.devices.get(d);
-        // A notebook that nobody reported closed may still run, and cost units.
-        return (
-          !h || h.held || h.user !== null || h.job || h.queue.length || notebookOpen(hardware, d)
-        );
-      })
-    )
-      continue;
+    const keep = task.has.filter((d) => {
+      const h = hardware.devices.get(d);
+      return (
+        !h || h.held || h.user !== null || h.job || h.queue.length || notebookOpen(hardware, d)
+      );
+    });
+    // Close the window to new assignments, even while another job finishes.
+    if (keep.length && keep.length === task.devices.length) continue;
     expired.push(task);
     store.updateTask(task.id, {
-      devices: [],
-      has: [],
-      wait: "Batch expired without an active job",
-      progress: { ...task.progress, batch: { ...batch, request: null } },
+      devices: keep,
+      has: keep,
+      ...(keep.length
+        ? {}
+        : {
+            wait: "Batch expired without an active job",
+            progress: { ...task.progress, batch: { ...batch, request: null } },
+          }),
     });
   }
   return expired;
