@@ -71,6 +71,9 @@ describe("GoalHardware heavy host serialization", () => {
       "main",
       "render",
     ]);
+    expect(loadsHosts({ heavy: true, devices: ["5060"] }, ["5060"])).toEqual(["worker"]);
+    expect(loadsHosts({ heavy: true, devices: ["3090", "5060"] }, ["5060"])).toEqual(["worker"]);
+    expect(loadsHosts({ heavy: true, devices: ["5060", "mac"] }, ["mac"])).toEqual([]);
     expect(loadsHosts({ heavy: true, devices: ["3080", "mac"] }, ["mac"])).toEqual([]);
     expect(loadsHosts({ heavy: true, devices: ["mac"] }, ["mac"])).toEqual(["main"]);
   });
@@ -147,6 +150,17 @@ describe("GoalHardware heavy host serialization", () => {
     );
     expect(hardwareLine(renderHeavy)).toContain("the render PC's memory");
     expect(hardwareLine(mainHeavy)).toContain("the main PC's memory");
+    const worker = makeTask({ devices: ["5060"], has: ["5060"], heavy: true });
+    expect(heavyBlocks(plan, worker, ["5060"])).toBe(false);
+    expect(hardwareLine(worker)).toContain("the worker PC's memory");
+    expect(
+      hardwareLine({
+        ...worker,
+        devices: ["3090", "3080"],
+        has: ["3090", "3080"],
+        allDevices: true,
+      }),
+    ).toContain("the main PC's and render PC's memory");
 
     // Without a render heavy holder, a main heavy holder does not block a render heavy task.
     plan.heavy.delete("render");
@@ -180,6 +194,7 @@ describe("makeComputerWatch memory and swap pressure", () => {
     expect(read("render", 219).clear).not.toContain("disk:render");
     expect(read("render", 220).clear).toContain("disk:render");
     expect(read("render", 300, 0.07).notices).toHaveLength(1);
+    expect(read("worker", 205).notices[0]?.text).toContain("the worker PC is low on disk: 5 GiB");
     expect(read("mac", 99).notices).toEqual([]);
   });
 

@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-/** What the owner keeps free on the main and render PC: 200 GiB. */
+/** What the owner keeps free on the main, render and worker PC: 200 GiB. */
 export const DISK_FLOOR = 200 * 1024 ** 3;
 
 export interface PlannedFile {

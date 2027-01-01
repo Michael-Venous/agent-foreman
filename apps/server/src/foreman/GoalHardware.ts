@@ -12,7 +12,17 @@ export { goalDevices };
 export type GoalDevice = (typeof goalDevices)[number];
 const ON_MAIN: ReadonlySet<GoalDevice> = new Set(["4060", "3090"]);
 const ON_RENDER: ReadonlySet<GoalDevice> = new Set(["3080", "7600"]);
-export type HeavyHost = "main" | "render";
+const ON_WORKER: ReadonlySet<GoalDevice> = new Set(["5060"]);
+export type HeavyHost = "main" | "render" | "worker";
+/** The PC a card is in. Null for the Mac, the laptop and Colab. */
+const hostOf = (device: GoalDevice): HeavyHost | null =>
+  ON_MAIN.has(device)
+    ? "main"
+    : ON_RENDER.has(device)
+      ? "render"
+      : ON_WORKER.has(device)
+        ? "worker"
+        : null;
 
 export interface HardwareState {
   readonly devices: ReadonlyMap<
@@ -80,12 +90,11 @@ export function loadsHosts(
   if (!task.heavy) return [];
   const active = has.length > 0 ? has : task.shared ? (task.devices ?? []) : [];
   if (active.length === 1 && active[0] === "colab") return [];
-  const hosts: HeavyHost[] = [];
-  if (active.some((d) => ON_MAIN.has(d))) hosts.push("main");
-  if (active.some((d) => ON_RENDER.has(d))) hosts.push("render");
+  const hosts = (["main", "render", "worker"] as const).filter((host) =>
+    active.some((d) => hostOf(d) === host),
+  );
   if (hosts.length > 0) return hosts;
-  if (has.length === 0 || !task.devices?.some((d) => ON_MAIN.has(d) || ON_RENDER.has(d)))
-    return ["main"];
+  if (has.length === 0 || !task.devices?.some((d) => hostOf(d) !== null)) return ["main"];
   return [];
 }
 
@@ -102,7 +111,7 @@ export interface Plan {
   /** Still granted until a ready task actually takes them. */
   readonly extras?: Map<GoalDevice, GoalTask>;
   readonly kept: Map<GoalDevice, { readonly task: GoalTask; readonly whole: boolean }>;
-  /** The running task that takes each host PC's memory (main PC and render PC). */
+  /** The running task that takes each host PC's memory (main, render and worker PC). */
   readonly heavy: Map<HeavyHost, GoalTask>;
   /** Running tasks that wait for other work, so that work may borrow their devices. */
   readonly lenders: ReadonlySet<string>;
@@ -162,7 +171,7 @@ export function memoryWait(task: GoalTask, hardware: HardwareState, now: number)
   const device = task.devices?.[0];
   if (!device || task.devices?.length !== 1 || device === "colab")
     return "Waiting for a memory-qualified device";
-  const host = ON_MAIN.has(device) ? "main" : ON_RENDER.has(device) ? "render" : device;
+  const host = hostOf(device) ?? device;
   const sample = hardware.computers.get(host);
   const free =
     sample && now >= sample.at && now - sample.at < 6 * 60_000 ? sample.freeGiB : undefined;
@@ -247,12 +256,7 @@ export function hardwareLine(task: GoalTask): string | null {
   if (task.devices === null) return null;
   const window = task.progress.batch;
   const heavyHosts = loadsHosts(task, task.has.length > 0 ? task.has : task.devices);
-  const hostMemory =
-    heavyHosts.length === 1 && heavyHosts[0] === "render"
-      ? "the render PC's memory"
-      : heavyHosts.length === 2
-        ? "the main PC's and render PC's memory"
-        : "the main PC's memory";
+  const hostMemory = `the ${heavyHosts.map((host) => `${COMPUTERS[host]}'s`).join(" and ")} memory`;
   const heavy =
     task.heavy && heavyHosts.length > 0
       ? ` It may take much of ${hostMemory}; no other heavy goal task runs there meanwhile.`
@@ -297,9 +301,14 @@ const SWAP_SEVERE_GB = 18;
 const SWAP_CLEAR_GB = 10;
 /** The owner keeps 200 GB free on the main PC, so the 12% backstop (~173 GB) wakes the manager only if the disk cleanup sweep didn't act first. */
 const LOW_DISK: Record<string, number> = { main: 0.12 };
-const COMPUTERS: Record<string, string> = {
+/** The PCs the owner keeps 200 GiB free on. */
+const HOST_PCS: Record<HeavyHost, string> = {
   main: "main PC",
   render: "render PC",
+  worker: "worker PC",
+};
+const COMPUTERS: Record<string, string> = {
+  ...HOST_PCS,
   mac: "Mac",
   laptop: "laptop",
 };
@@ -346,7 +355,7 @@ export function makeComputerWatch() {
     for (const [host, reading] of hardware.computers) {
       const name = COMPUTERS[host] ?? host;
       const least = LOW_DISK[host] ?? LOW;
-      const bytes = host === "main" || host === "render" ? reading.diskFreeBytes : undefined;
+      const bytes = host in HOST_PCS ? reading.diskFreeBytes : undefined;
       if (reading.disk !== null || bytes !== undefined) {
         const key = `disk:${host}`;
         const margin = bytes === undefined ? undefined : (bytes - DISK_FLOOR) / 1024 ** 3;

@@ -524,7 +524,7 @@ export const goalActionFields = {
   }),
   heavy: Schema.optional(Schema.Boolean).annotate({
     description:
-      "Takes much of its host PC's memory (main PC or render PC). One such task runs per host at a time.",
+      "Takes much of its host PC's memory (main, render or worker PC). One such task runs per host at a time.",
   }),
   judge: Schema.optional(
     Schema.Struct({
@@ -1963,7 +1963,7 @@ export const layer = Layer.effect(
           Promise.all(
             // The others are reached over SSH, so ask them less often.
             (minute++ % 5 === 0
-              ? ["main", "render", "mac", "laptop"]
+              ? ["main", "render", "worker", "mac", "laptop"]
               : ["main", ...(renderOverdue() ? ["render"] : [])]
             ).map((host) => readComputer(host).catch(() => undefined)),
           ),

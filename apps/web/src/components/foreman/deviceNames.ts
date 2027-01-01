@@ -8,6 +8,7 @@ export const deviceNames: Record<string, string> = {
   mac: "Mac mini",
   laptop: "Laptop",
   colab: "Google Colab",
+  "5060": "5060 Ti",
 } satisfies Record<ReservationDevice, string>;
 
 /** Colab reserves a notebook. Google chooses the actual GPU at connection time. */

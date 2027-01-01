@@ -20,6 +20,7 @@ export type Metrics = Record<string, Machine | null>;
 export const machines = [
   { key: "main", name: "Main PC", ids: ["3090", "4060"] },
   { key: "render", name: "Render PC", ids: ["3080", "7600"] },
+  { key: "worker", name: "Worker PC", ids: ["5060"] },
   { key: "mac", name: "Mac mini", ids: ["mac"] },
   { key: "laptop", name: "Laptop", ids: ["laptop"] },
   { key: "colab", name: "Google Colab", ids: ["colab"] },

@@ -530,7 +530,7 @@ export async function resourceReport(id: string, planned = false) {
 
 const gpuBin = join(homedir(), ".local/bin/gpu");
 // Each machine has its own reading, so an offline one never delays the others.
-const machines = ["main", "render", "mac", "laptop"].map((host) => ({
+const machines = ["main", "render", "worker", "mac", "laptop"].map((host) => ({
   host,
   reading: liveReading(
     async () => {
@@ -596,9 +596,10 @@ const computers = new Map<
   string,
   HardwareState["computers"] extends ReadonlyMap<string, infer V> ? V : never
 >();
-/** How busy each card of the render PC was at its latest reading. */
+/** How busy each card of the render and worker PC was at its latest reading. */
 const cardUse = new Map<string, { readonly at: number; readonly percent: number }>();
 const RENDER_CARDS = ["3080", "7600"];
+const REMOTE_CARDS: Record<string, readonly string[]> = { render: RENDER_CARDS, worker: ["5060"] };
 /** Whether a job on the render PC is past its estimate, so its cards are worth a closer look. */
 export const renderOverdue = (
   devices: readonly LocalDeviceStatus[] | undefined = locks.peek().value,
@@ -614,7 +615,7 @@ export async function readComputer(host: string) {
   if (!reading) return;
   const at = wallTime();
   computers.set(host, parseComputerReading(reading, at));
-  for (const id of host === "render" ? RENDER_CARDS : []) {
+  for (const id of REMOTE_CARDS[host] ?? []) {
     const percent = reading.cards?.[id]?.utilization;
     if (typeof percent === "number") cardUse.set(id, { at, percent });
   }
