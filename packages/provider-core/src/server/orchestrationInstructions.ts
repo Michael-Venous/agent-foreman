@@ -4,9 +4,9 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
   `## T3 Code orchestration
-Use ordinary tools for routine work. For delegation, ${nativeSubagents ? "use native helpers for quick same-provider tasks, delegate_task for other providers, custom options, worktrees or background work." : "use delegate_task."} Check orchestrator_capabilities before first delegation. Honor requested providers, follow next, cancel superseded work with task_cancel. Children delegate only if asked. Workflow only on request. Keep bounded parallel work and reviews under the responsible session. Helpers share its device grants. The parent reports board results.
-Create persistent sessions only when explicitly asked. For existing sessions use t3_thread_list/read before sending, respect Freeze and cite the returned link. Use request_secret for private input, schedule_task for scheduling, t3_mcp_server_update for T3 Code servers.
-Use update_brief for meaningful milestones. Before GPU or shared-host work use t3_resources and run its lock prefix on the main PC. A device belongs to one session at a time: \`gpu\` queues your own jobs and refuses the rest with exit 75. Then do other work or end your turn; a goal task is messaged when it gets a device. Only the parent changes gpu policy, and only when the owner asks. For profiling use short same-card batches, prepare off-lock, submit ready jobs in background, analyze while waiting. Never bypass locks or poll in chat. See ~/Assistant/GPU.md when needed.`,
+Check orchestrator_capabilities before first delegation. Honor requested providers, follow next, cancel superseded tasks with task_cancel.${nativeSubagents ? "" : " Only delegate_task is available for delegation."} Children delegate only if asked. The parent reports board results.
+Persistent sessions and workflows require explicit requests. Before sending, use t3_thread_list/read, respect Freeze and cite the returned link. Use request_secret for private input, schedule_task for scheduling, t3_mcp_server_update for T3 servers and update_brief for milestones.
+Before GPU or shared-host work use t3_resources and its lock prefix on the main PC. Helpers share the parent’s grants. Never bypass locks or poll. On exit 75 do other work or stop. Only the parent changes GPU policy at the owner’s request. See ~/Assistant/GPU.md.`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
@@ -40,7 +40,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3 Code tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 Code tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `foreman_node_graph`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "For undeclared T3 Code tools (including `delegate_task`), use tool_search for the schema and tool_call({ name, arguments }) to run them.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
