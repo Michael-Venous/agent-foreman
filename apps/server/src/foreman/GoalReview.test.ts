@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { noProgress } from "./GoalStore.ts";
 import {
   csvRows,
   folderFor,
@@ -65,9 +66,27 @@ describe("which work is reviewed", () => {
     expect(why("Clean the render PC, Mac and laptop", 1)).toBeNull();
   });
 
-  it("takes long work and work that nobody timed, and leaves the rest and all checks", () => {
+  it("does not treat a missing estimate alone as a risk", () => {
     expect(why("Build the solver", 6)).toBe("long");
-    expect(why("Build the solver")).toBe("unknown");
+    expect(why("Build the solver")).toBeNull();
+    const task = {
+      kind: "work" as const,
+      title: "Review Part B",
+      devices: [],
+      judge: { measure: "checks", hours: 3 },
+    };
+    const batch = { devices: ["7600"] as const, minutes: 10, scope: "Screens" };
+    expect(needsReview({ ...task, progress: { ...noProgress, batch } })).toBe("long");
+    expect(needsReview({ ...task, progress: { ...noProgress, qualification: true } })).toBe("long");
+    const start = { at: 2, asked: 1, plan: "plan", verdict: "change" as const, itemId: "open" };
+    expect(needsReview({ ...task, progress: { ...noProgress, start } })).toBe("long");
+    expect(needsReview(task)).toBeNull();
+    expect(needsReview({ ...task, heavy: true })).toBe("long");
+    expect(needsReview({ ...task, devices: ["7600"] })).toBe("long");
+    expect(needsReview({ ...task, judge: null, devices: ["7600"] })).toBe("unknown");
+    expect(needsReview({ ...task, title: "Publish Part B" })).toBe("publishes");
+    expect(needsReview({ ...task, title: "Bake clouds" })).toBe("renders");
+    expect(needsReview({ ...task, title: "Film 30" }, [{ path: "story.md" }])).toBe("story");
     expect(why("Fix a label", 1)).toBeNull();
     expect(why("Publish it", 6, "check")).toBeNull();
   });

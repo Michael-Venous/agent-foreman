@@ -115,7 +115,8 @@ export const lacksStory = (
 export type Reason = "publishes" | "story" | "renders" | "long" | "unknown";
 /** Why a task is reviewed before it starts, or null for ordinary work. */
 export function needsReview(
-  task: Pick<GoalTask, "kind" | "title" | "judge">,
+  task: Pick<GoalTask, "kind" | "title" | "judge"> &
+    Partial<Pick<GoalTask, "devices" | "heavy" | "progress">>,
   /** The files kept of what the owner agreed. */
   agreed: ReadonlyArray<{ readonly path: string }> = [],
 ): Reason | null {
@@ -124,7 +125,13 @@ export function needsReview(
   if (produces(task.title) && agreed.some(isStory)) return "story";
   if (RENDERS.test(task.title)) return "renders";
   const hours = task.judge?.hours;
-  if (hours === undefined) return "unknown";
+  // Respect a decision already sent to the manager across a live policy change.
+  if (task.progress?.start?.itemId) return hours === undefined ? "unknown" : "long";
+  // A missing estimate alone says nothing about cost. A long deadline for a
+  // device-free task (including a review) needn't trigger another reviewer.
+  const costly = task.heavy || task.progress?.batch || task.progress?.qualification;
+  if (hours === undefined) return costly || task.devices?.length ? "unknown" : null;
+  if (!costly && task.devices?.length === 0) return null;
   return hours >= LONG_HOURS ? "long" : null;
 }
 

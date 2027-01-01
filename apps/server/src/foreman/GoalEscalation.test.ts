@@ -414,7 +414,7 @@ describe("the agreed story", () => {
       "renders",
     );
     expect(needsReview(work("Render the crash"))).toBe("renders");
-    expect(needsReview(work("Write scene 3"), story)).toBe("unknown");
+    expect(needsReview(work("Write scene 3"), story)).toBeNull();
     const goal = { title: "The King film", result: "Done" };
     expect(lacksStory(goal, work("Animate scene 3"), [])).toBe(true);
     expect(lacksStory(goal, work("Animate scene 3"), story)).toBe(false);
