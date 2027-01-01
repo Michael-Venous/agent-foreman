@@ -269,7 +269,6 @@ it("answers a choice in fixed fields with what that button means", async () => {
   await vi.waitFor(() => expect(panel()?.innerText).toContain("Sell it for 15 instead of 12?"));
   expect(panel()!.innerText).toContain("The price becomes 15");
   expect(panel()!.scrollWidth).toBeLessThanOrEqual(panel()!.clientWidth);
-  await page.screenshot({ path: "../../../.shots/decision.png" });
   await userEvent.click(page.getByRole("button", { name: /^Yes/ }));
   await vi.waitFor(() => {
     const sent = vi.mocked(requestJson).mock.calls.flatMap(([, init]) => init?.body ?? []);
