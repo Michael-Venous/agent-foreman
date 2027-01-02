@@ -1437,3 +1437,57 @@ it("shows all open tasks under their session on the graph, with completed work s
   await screen.getByText("Completed tasks by session").click();
   await expect.element(screen.getByText("Plan", { exact: true })).toBeVisible();
 });
+
+it("offers an Open session button on check cards and targets the right session", async () => {
+  mocks.board = {
+    goals: [
+      makeGoal("g-check-open", {
+        title: "Nebula film",
+        status: "active",
+        managerId: "mgr-1",
+        tasks: [
+          makeTask("t-work", "Render nebula preview", {
+            status: "working",
+            threadId: "lead-1",
+          }),
+        ],
+        items: [
+          makeItem("i-task-q", {
+            taskId: "t-work",
+            kind: "question",
+            text: "Keep the softer exposure?",
+            files: [],
+          }),
+          makeItem("i-goal-q", {
+            taskId: null,
+            kind: "question",
+            text: "Pause the next batch until tomorrow?",
+            files: [],
+          }),
+        ],
+      }),
+    ],
+    managerId: "mgr-1",
+    cleanup: { approved: false, running: false, last: null },
+  };
+
+  await using screen = await render(<GoalsDrawer overGraph={false} />);
+
+  const openButtons = screen.getByRole("button", { name: "Open session" }).elements();
+  expect(openButtons).toHaveLength(2);
+  // Task check points to the task's session ("Engine" for lead-1); goal-level question points to manager ("Session" for mgr-1).
+  expect(openButtons[0]?.getAttribute("title")).toBe("Open Engine");
+  expect(openButtons[1]?.getAttribute("title")).toBe("Open Session");
+
+  // Collapsing a check card keeps a compact Open session icon button in the header.
+  await screen.getByText("Render nebula preview").click();
+  const collapsedButtons = screen.getByRole("button", { name: "Open session" }).elements();
+  expect(collapsedButtons).toHaveLength(2);
+  expect(collapsedButtons[0]?.getAttribute("title")).toBe("Open Engine");
+  await userEvent.click(collapsedButtons[0]!);
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/env-1/lead-1"));
+
+  // Clicking the goal-level question's Open session button opens the manager session.
+  await userEvent.click(collapsedButtons[1]!);
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/env-1/mgr-1"));
+});

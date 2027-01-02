@@ -416,19 +416,30 @@ export function More({ label, children }: { label: string; children: ReactNode }
 }
 
 /** Keep large galleries and video players unloaded until requested. */
-function Gallery({ label, children }: { label: string; children: ReactNode }) {
+function Gallery({
+  label,
+  trailing,
+  children,
+}: {
+  label: string;
+  trailing?: ReactNode;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div className="space-y-1.5 text-xs">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex items-center gap-1 py-0.5 text-primary hover:underline"
-      >
-        <ChevronRightIcon className={cn("size-3.5", open && "rotate-90")} />
-        {label}
-      </button>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex items-center gap-1 py-0.5 text-primary hover:underline"
+        >
+          <ChevronRightIcon className={cn("size-3.5", open && "rotate-90")} />
+          {label}
+        </button>
+        {trailing}
+      </div>
       {open ? children : null}
     </div>
   );
@@ -615,6 +626,7 @@ export function DoneWhen({ goal }: { goal: Goal }) {
 /** One claim with its proof, the build it is about, and the owner's answer. */
 export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const { busy, error, run, act } = useAction();
+  const { title: sessionTitle, open: openSession } = useSessions();
   const environmentId = usePrimaryEnvironmentId();
   const [expanded, setExpanded] = useState(true);
   const [replying, setReplying] = useState(false);
@@ -634,6 +646,11 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
   const task = need.task ? { taskId: need.task.id } : {};
   const threadId = need.task?.threadId ?? goal.managerId;
   const finished = kind === "review" || kind === "result";
+  const latestWorkThreadId =
+    liveTasks(goal).findLast((t) => t.kind === "work" && !!t.threadId)?.threadId ?? null;
+  const sessionThreadId =
+    need.task?.threadId ??
+    (finished ? (latestWorkThreadId ?? goal.managerId) : (goal.managerId ?? latestWorkThreadId));
   const goalLevel = finished && !need.task;
   const judged = (need.task ? [need.task] : finished ? liveTasks(goal) : []).filter(
     (t) => !!t.judge,
@@ -764,6 +781,18 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               </Button>
             )}
           </div>
+        ) : null}
+        {!expanded && sessionThreadId && kind !== "session" ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Open session"
+            title={`Open ${sessionTitle(sessionThreadId)}`}
+            onClick={() => openSession(sessionThreadId)}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+          >
+            <ExternalLinkIcon />
+          </Button>
         ) : null}
         {canPauseGoal ? (
           <Button
@@ -1054,7 +1083,14 @@ export function Check({ need, named }: { need: OwnerNeed; named: boolean }) {
               </Button>
             </div>
           )}
-          <Gallery label={detailsLabel}>
+          <Gallery
+            label={detailsLabel}
+            trailing={
+              sessionThreadId && kind !== "session" ? (
+                <SessionLink threadId={sessionThreadId}>Open session</SessionLink>
+              ) : null
+            }
+          >
             <div className="space-y-2 border-l border-border pl-2 [overflow-wrap:anywhere]">
               {need.task && !goalName && heading !== goal.title ? (
                 <p className="text-muted-foreground">Goal: {goal.title}</p>
