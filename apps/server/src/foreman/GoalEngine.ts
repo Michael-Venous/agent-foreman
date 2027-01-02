@@ -518,7 +518,7 @@ const OUTCOME =
 const platformProof = (criteria: readonly { readonly platforms?: readonly string[] }[]) =>
   criteria.some((c) => c.platforms)
     ? [
-        `Platform requirements: report 1 entry per platform (\`platform\`, \`met\`); use \`platform: "all"\` only when comparing all platforms. Report gaps as \`met: false\`.`,
+        `Platform requirements: report 1 entry per platform you tested (\`platform\`, \`met\`); omit platforms you didn't test. Use \`platform: "all"\` only when comparing all platforms. Report failures/gaps on tested platforms as \`met: false\`.`,
       ]
     : [];
 

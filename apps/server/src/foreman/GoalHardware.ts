@@ -281,7 +281,7 @@ export function hardwareLine(task: GoalTask): string | null {
     ? ` Batch: ${window.request.label} (--eta <=${window.request.minutes}m).`
     : "";
   if (task.has.includes("colab"))
-    return `Hardware: assigned ${deviceList(task.has, "and")}. Request L4 first on paid account; verify CUDA & units; keep 1 controller under \`gpu run colab\` through cleanup. Record \`gpu notebook active --gpu L4 --rate RATE\`, then \`closed\` after teardown (or \`blocked\`). Batch compatible jobs only when faster; Never overlap profiling. See ~/Assistant/guides/COLAB.md. Release on refusal; no top-ups.${limit}${flexible}`;
+    return `Hardware: assigned ${deviceList(task.has, "and")}. Request L4 first on paid account; verify CUDA & units; keep 1 controller under \`gpu run colab\` through cleanup. Record \`gpu notebook active --gpu L4 --rate RATE\`, then \`closed\` after teardown (or \`blocked\`). Batch compatible jobs only when faster; Never overlap profiling. See ~/Assistant/guides/COLAB.md. Run \`gpu drop colab\` on refusal/teardown; no top-ups.${limit}${flexible}`;
   const mine = deviceList(task.has, "and");
   if (window?.request?.devices)
     return `Hardware: assigned ${mine}.${limit} Hosts return after last queued job; \`gpu drop\` unused.${heavy}`;
