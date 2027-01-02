@@ -229,12 +229,8 @@ export function keep(plan: Plan, task: GoalTask): readonly GoalDevice[] {
   return devices.filter((d) => open(plan, task, d) && !plan.owners.has(d));
 }
 
-/** Says what a ready task waits for. */
-export function waitText(plan: Plan, task: GoalTask, nameOf: (task: GoalTask) => string): string {
-  const after = (tasks: readonly GoalTask[]) => {
-    const list = [...new Set(tasks.map(nameOf))];
-    return list.length > 0 ? `, after ${list.join(" and ")}` : "";
-  };
+/** What keeps a ready task from starting: full memory somewhere, or devices, and whose work it is. */
+function waitsFor(plan: Plan, task: GoalTask) {
   const devices = task.shared ? [] : (task.devices ?? []);
   const missing = devices.filter((d) => !open(plan, task, d));
   if (missing.length === 0 || (!task.allDevices && missing.length < devices.length)) {
@@ -245,14 +241,28 @@ export function waitText(plan: Plan, task: GoalTask, nameOf: (task: GoalTask) =>
     const blockers = openDevices
       .map((candidate) => heavyBlocker(plan, task, candidate))
       .filter((b): b is NonNullable<typeof b> => b !== null);
-    if (blockers.length > 0) {
-      const hosts = [...new Set(blockers.map((b) => COMPUTERS[b.host] ?? b.host))];
-      return `Waiting for memory on the ${hosts.join(" and ")}${after(blockers.map((b) => b.task))}`;
-    }
+    if (blockers.length > 0)
+      return {
+        hosts: [...new Set(blockers.map((b) => COMPUTERS[b.host] ?? b.host))],
+        missing,
+        others: blockers.map((b) => b.task),
+      };
   }
   const others = missing.flatMap((d) => plan.owners.get(d) ?? plan.kept.get(d)?.task ?? []);
+  return { hosts: [], missing, others };
+}
+
+/** Whether other tasks have what it waits for, so that it goes on by itself after them. */
+export const inLine = (plan: Plan, task: GoalTask) => waitsFor(plan, task).others.length > 0;
+
+/** Says what a ready task waits for. */
+export function waitText(plan: Plan, task: GoalTask, nameOf: (task: GoalTask) => string): string {
+  const { hosts, missing, others } = waitsFor(plan, task);
+  const list = [...new Set(others.map(nameOf))];
+  const after = list.length > 0 ? `, after ${list.join(" and ")}` : "";
+  if (hosts.length > 0) return `Waiting for memory on the ${hosts.join(" and ")}${after}`;
   const held = others.length === 0 ? ", reserved by its owner" : "";
-  return `Waiting for the ${deviceList(missing, task.allDevices ? "and" : "or")}${held}${after(others)}`;
+  return `Waiting for the ${deviceList(missing, task.allDevices ? "and" : "or")}${held}${after}`;
 }
 
 /** What a session is told about its hardware. Null when nobody planned any. */
@@ -262,9 +272,7 @@ export function hardwareLine(task: GoalTask): string | null {
   const heavyHosts = loadsHosts(task, task.has.length > 0 ? task.has : task.devices);
   const hostMemory = `the ${heavyHosts.map((host) => `${COMPUTERS[host]}'s`).join(" and ")} memory`;
   const heavy =
-    task.heavy && heavyHosts.length > 0
-      ? ` Heavy (${hostMemory} reserved exclusively).`
-      : "";
+    task.heavy && heavyHosts.length > 0 ? ` Heavy (${hostMemory} reserved exclusively).` : "";
   if (task.devices.length === 0)
     return window
       ? "Hardware: none held. Use goal_report ready (devices, minutes, text) for grant batches; else ask manager."

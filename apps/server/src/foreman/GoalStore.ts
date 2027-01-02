@@ -159,7 +159,7 @@ export interface GoalProgress {
   /** The reviewer said to change, and the session has not answered yet. */
   readonly due: boolean;
   readonly verdict: string | null;
-  /** Small points of a reviewer who said go. They wait for the next message to its session. */
+  /** What a reviewer left for its session: a change while `due`, else small points. It goes with the next message. */
   readonly advice?: string | null;
   readonly final: number | null;
   /** The review before it started, or null when it had none yet. */

@@ -487,7 +487,11 @@ describe("goal engine", () => {
     await tick();
     expect(lead(after.id)).toBe("b");
 
-    const named = store.createGoal({ title: "N", result: "n", approach: "Project session: a. Go." });
+    const named = store.createGoal({
+      title: "N",
+      result: "n",
+      approach: "Project session: a. Go.",
+    });
     approveGoal(store, named, "go", "manager");
     const first = task(named, "named", { temporary: true });
     const own = goal();
@@ -2200,7 +2204,10 @@ describe("hardware", () => {
     expect(wait(film.id)).toBe("Waiting for the 3080, after Build");
     await minutes(8);
     expect(wakes()).toEqual([]);
-    await minutes(300);
+    await minutes(230);
+    // So far it is only next in line.
+    expect(wakes()).toEqual([]);
+    await minutes(70);
     expect(wakes()).toEqual([expect.stringMatching(/“film”.*Waiting for the 3080, after Build/)]);
     // It was told to stop, so nobody asks it for a report.
     expect(told("b")).toHaveLength(1);
@@ -2226,8 +2233,22 @@ describe("hardware", () => {
     store.updateTask(film.id, { devices: ["mac"] });
     await tick();
     end("b");
-    await minutes(12);
+    await minutes(241);
     expect(wakes().filter((w) => w.includes("has stopped"))).toHaveLength(2);
+  });
+
+  it("wakes the manager after ten minutes when no other work has the device it waits for", async () => {
+    sessions.set("manager", { ...idle, idle: false, busy: "Working" });
+    const film = task(goal("Film"), "film", { threadId: "b", devices: [] });
+    await tick();
+    devices.get("3080")!.held = true;
+    store.updateTask(film.id, { devices: ["3080"] });
+    await tick();
+    end("b");
+    await minutes(8);
+    expect(wakes()).toEqual([]);
+    await minutes(4);
+    expect(wakes()).toEqual([expect.stringMatching(/“film”.*3080, reserved by its owner/)]);
   });
 
   it("keeps an announced time while a device is missing, and a planned wait to itself", async () => {
@@ -2686,28 +2707,84 @@ describe("reviews before a start", () => {
     expect(status(film.id)).toBe("working");
     finish();
     await settle();
-    expect(wakes()).toEqual([expect.stringContaining("It has started already.")]);
-    expect(sent.map((s) => s.threadId)).toEqual(["a"]);
+    expect(wakes()).toEqual([]);
+    expect(sent.map((s) => s.threadId)).toEqual(["a", "a"]);
+    expect(sent[1]!.text).toMatch(/would change it[^]*Test the cause first/);
+    await tick();
+    expect(sent).toHaveLength(2);
   });
 
-  it("gives the manager time to change the plan, and doesn't review that answer again", async () => {
+  it("gives a change to the session that does the work, and logs its answer", async () => {
     verdict = "Test the cause first.\nVERDICT: CHANGE";
     const g = goal();
     const film = task(g, "film", { threadId: "a", ...long });
     await settle();
+    expect(status(film.id)).toBe("working");
+    expect([wakes(), items(g)]).toEqual([[], []]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.text).toMatch(/would change it[^]*Test the cause first/);
+    expect(log).toMatchObject([{ verdict: "change", changed: "" }]);
+    const reply = applyReport(store, "a", { state: "plan", text: "The cause first now" }, now);
+    expect(reply).toBe("Recorded. Carry on.");
+    await settle();
+    expect(log).toMatchObject([{ changed: "The cause first now" }]);
+    expect(sheets).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("keeps a change for the next message when it can't be sent", async () => {
+    let finish = () => {};
+    slow = new Promise((resolve) => void (finish = resolve));
+    verdict = "Test the cause first.\nVERDICT: CHANGE";
+    task(goal(), "film", { threadId: "a", ...long });
+    await tick();
+    now += 15 * MINUTE;
+    await tick();
+    failSends = true;
+    finish();
+    await settle();
+    failSends = false;
+    expect(sent).toHaveLength(1);
+    const reply = applyReport(store, "a", { state: "done", text: "did it", files: ["x"] }, now);
+    expect(reply).toMatch(/Not saved yet[^]*Test the cause first/);
+  });
+
+  it("reviews a plan again that changed before its session saw the review", async () => {
+    verdict = "Test the cause first.\nVERDICT: CHANGE";
+    const film = task(goal(), "film", { threadId: "a", devices: ["3090"], ...long });
+    devices.set("3090", { held: true, user: "other", queue: [] });
+    await settle();
+    verdict = "Fine.\nVERDICT: GO";
+    store.updateTask(film.id, { brief: "The cause, then film" });
+    await settle();
+    devices.set("3090", { held: false, user: null, queue: [] });
+    await settle();
+    expect(status(film.id)).toBe("working");
+    expect(sent[0]!.text).not.toContain("would change it");
+    expect(log).toMatchObject([
+      { verdict: "change", changed: "The plan changed first" },
+      { verdict: "go" },
+    ]);
+  });
+
+  it("gives the manager time to change the plan, and doesn't review that answer again", async () => {
+    verdict = "Test the cause first.\nVERDICT: ASK OWNER";
+    const g = goal();
+    const film = task(g, "film", { threadId: "a", ...long });
+    await settle();
     expect(wait(film.id)).toBe("Reviewed, and waiting for the manager's answer");
-    expect(wakes()).toEqual([expect.stringMatching(/would change the plan[^]*Test the cause/)]);
+    expect(wakes()).toEqual([expect.stringMatching(/for the owner to decide[^]*Test the cause/)]);
     expect(items(g)).toMatchObject([{ status: "open", forManager: true }]);
     store.updateTask(film.id, { brief: "Test the cause, then film" });
     await tick();
     expect(status(film.id)).toBe("working");
     expect(sheets).toHaveLength(1);
-    expect(log).toMatchObject([{ verdict: "change", changed: "The manager changed the plan" }]);
+    expect(log).toMatchObject([{ verdict: "ask owner", changed: "The manager changed the plan" }]);
     expect(items(g)).toMatchObject([{ status: "closed" }]);
   });
 
   it("starts on the manager's answer, or without one", async () => {
-    verdict = "Hm.\nVERDICT: CHANGE";
+    verdict = "Hm.\nVERDICT: ASK OWNER";
     const g = goal();
     const one = task(g, "one", { threadId: "a", ...long });
     const two = task(g, "two", { threadId: "b", ...long });
@@ -2736,7 +2813,7 @@ describe("reviews before a start", () => {
   });
 
   it("gives the manager's answer to a session that started without it, or once it goes on", async () => {
-    verdict = "Hm.\nVERDICT: CHANGE";
+    verdict = "Hm.\nVERDICT: ASK OWNER";
     const g = goal();
     const film = task(g, "film", { threadId: "a", ...long });
     const cut = task(g, "cut", { threadId: "b", ...long });
@@ -3086,7 +3163,7 @@ describe("reviews before a start", () => {
   });
 
   it("notes a brief that changed after a late start as the manager's answer", async () => {
-    verdict = "Hm.\nVERDICT: CHANGE";
+    verdict = "Hm.\nVERDICT: ASK OWNER";
     const g = goal();
     const film = task(g, "film", { threadId: "a", ...long });
     await settle();
@@ -3680,15 +3757,15 @@ describe("facts and waits", () => {
         await tick();
       }
     };
-    await wait(40);
+    await wait(250);
     expect(wakes()).toEqual([]);
     task(goal("Three"), "three", { threadId: "c", devices: ["3090"] });
-    await wait(29);
+    await wait(239);
     expect(wakes()).toEqual([]);
     await wait(5);
     expect(wakes()).toEqual([expect.stringContaining(`the 3090 of “film” (${film.id})`)]);
     engine = makeGoalEngine(store, runtime);
-    await wait(60);
+    await wait(300);
     expect(wakes()).toHaveLength(1);
   });
 });

@@ -41,6 +41,7 @@ import {
   makeIdleWatch,
   pick,
   satisfied,
+  inLine,
   waitText,
   waitsForDevice,
   wants,
@@ -221,7 +222,8 @@ const REVIEWER_OUT_MS = 30 * 60_000;
 /** Each takes some memory and usage, and several goals can become ready at once. */
 const REVIEWS_AT_ONCE = 3;
 const REVIEW_TRIES = 3;
-const QUEUE_MS = 30 * 60_000;
+/** A place in line needs nobody: the board hands the device over. Only a wait this long may need a new plan. */
+const QUEUE_MS = 4 * 3_600_000;
 const QUEUE_TASKS = 2;
 /** The work counted between two looks at a task; a longer gap means the server was away. */
 const STEP_MS = 60_000;
@@ -904,11 +906,13 @@ export function openGates(store: GoalStore, goalId: string): void {
 const newsOf = (store: GoalStore, taskId: string) =>
   JSON.parse(store.getMeta(newsKey(taskId)) || "[]") as readonly string[];
 
-/** The small points of a review that said go, for the next message its session gets anyway. */
+/** What a review left for its session: a change it has to answer, or the small points of a go. */
 const adviceText = (task: GoalTask) =>
   task.progress.advice
     ? [
-        `The independent reviewer says go, with small points. Check each at its source and fold in what holds and fits your part. They change nothing that was agreed and need no answer.\n\n${task.progress.advice}`,
+        task.progress.due
+          ? `The independent reviewer read this plan and would change it. Check each point at its source and adopt what holds. Then use goal_report "plan" to say in a sentence or two what you changed and which points were wrong. What was agreed with the owner, the result and the devices stay as they are. If a point would change one of those, or you disagree on something costly, ask with "question" first.\n\n${task.progress.advice}`
+          : `The independent reviewer says go, with small points. Check each at its source and fold in what holds and fits your part. They change nothing that was agreed and need no answer.\n\n${task.progress.advice}`,
       ]
     : [];
 
@@ -1369,7 +1373,7 @@ export function applyReport(
   // Read in the same turn, so a small fix is neither missed nor worth a message of its own.
   if (advice && report.state === "done" && task.status === "working") {
     store.setProgress(task.id, { advice: null });
-    return `Not saved yet. A review came back that you haven't seen. Do its small fixes now or skip them, then report "done" again.\n\n${advice}`;
+    return `Not saved yet. A review came back that you haven't seen. Settle its points first, then report "done" again.\n\n${advice}`;
   }
   const reply = record(store, threadId, task, goal, report, now, said);
   if (report.state === "answered") ownerSpoke(store, goal.id, now);
@@ -2609,7 +2613,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     return item.id;
   };
 
-  /** Records a review of a plan that came back. After the task started it is only passed on. */
+  /**
+   * Records a review of a plan that came back. A change goes to the session that does the work, with
+   * its first message or right away once it started. The manager gets what publishes or is the owner's.
+   */
   const takeReview = Effect.fnUntraced(function* (goal: Goal, taskId: string) {
     const review = reviews.get(taskId);
     if (!review || review.result === null) return;
@@ -2636,8 +2643,10 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           : `Without an answer it starts by itself ${REVIEW_MS / 60_000} minutes after this, or after it is ready.`;
     const how = (id: string) =>
       `Check at source. ${next} Edit the brief or answer itemId ${id} with only the verified changes (aim for one sentence). The session already gets the brief. Omit the review recap.`;
+    const direct = verdict === "change" && !publishes;
+    if (direct) yield* cameOf(taskId, "Nothing before the next review");
     const itemId =
-      verdict === "go" || (verdict === null && !strict)
+      verdict === "go" || direct || (verdict === null && !strict)
         ? null
         : tellReview(goal, task, said, (id) =>
             verdict === null
@@ -2648,8 +2657,29 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           );
     store.setProgress(taskId, {
       start: { at, asked: review.asked, plan: review.about, verdict, itemId },
-      advice: review.result instanceof Error ? null : goalRules.pointsOf(review.result.answer),
+      advice: direct
+        ? said
+        : review.result instanceof Error
+          ? null
+          : goalRules.pointsOf(review.result.answer),
+      ...(direct ? { due: true, unanswered: at } : {}),
     });
+    const now = store.getTask(taskId)!;
+    if (!direct || now.status !== "working" || !now.threadId) return;
+    const sent = yield* runtime
+      .send({
+        threadId: now.threadId,
+        key: `goal-progress:${taskId}:${now.round}:plan:${at}`,
+        text: `[Goals] ${adviceText(now)[0]}`,
+        mode: "auto",
+        from: managerOf(store, goal),
+      })
+      .pipe(
+        Effect.as(true),
+        // It goes with the next message instead.
+        Effect.catch(() => Effect.succeed(false)),
+      );
+    if (sent) store.setProgress(taskId, { advice: null });
   });
 
   /** When the owner last spoke where a review reads it: this session's chat and the manager's. */
@@ -2709,7 +2739,8 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const spoke = publishes && past !== null && (spokeAt ?? 0) > past.asked;
     let reviewed = past?.plan === plan && !spoke;
     if (past && !reviewed) {
-      store.setProgress(taskId, { advice: null });
+      store.setProgress(taskId, { advice: null, due: false });
+      if (past.verdict === "change" && !open) yield* cameOf(taskId, "The plan changed first");
       if (open)
         yield* settleReview(open, spoke ? "The owner spoke since" : "The manager changed the plan");
       // That was the answer to the review, so the new plan needs no second one.
@@ -3655,7 +3686,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     yield* hungJobs(plan, lacking);
     const found = computerWatch(hardware);
     const idle = yield* idleNotice(plan, lacking);
-    const stopped = pauseNotices(lacking);
+    const stopped = pauseNotices(plan, lacking);
     const queues = queueNotices(plan, lacking, idle?.also ? [idle.key, ...idle.also] : []);
     report({
       notices: [
@@ -3815,7 +3846,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         .filter(({ holder }) => !told(holder.id))
         .map(({ holder, tasks }) => ({
           key: `queue:${holder.id}`,
-          text: `${tasks.size} tasks have waited over ${QUEUE_MS / 60_000} minutes for the ${deviceList(holder.has, "and")} of “${holder.title}” (${holder.id}): ${[
+          text: `${tasks.size} tasks have waited over ${QUEUE_MS / 3_600_000} hours for the ${deviceList(holder.has, "and")} of “${holder.title}” (${holder.id}): ${[
             ...tasks,
           ]
             .map((t) => `“${t.title}” (${t.id})`)
@@ -4079,14 +4110,18 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       ];
     });
 
-  /** Sessions that do nothing until they get a device, unless the manager planned or knows it. */
-  const pauseNotices = (lacking: readonly GoalTask[]) => {
+  /**
+   * Sessions that do nothing until they get a device, unless the manager planned or knows it. Behind
+   * other work that is only a place in line, until it takes very long.
+   */
+  const pauseNotices = (plan: Plan, lacking: readonly GoalTask[]) => {
     const known = Object.keys(JSON.parse(store.getMeta("notices") ?? "{}") as object);
     const waits = new Set(lacking.map((t) => pausedKey(t.id)));
     return {
       notices: lacking.flatMap((task) => {
         const since = paused.get(task.id);
         if (since === undefined || runtime.now() - since < PAUSED_MS) return [];
+        if (inLine(plan, task) && runtime.now() - since < QUEUE_MS) return [];
         if (known.some((key) => key.startsWith("idle:") && key.endsWith(`:${task.id}`))) return [];
         return [
           {
