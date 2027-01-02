@@ -4,9 +4,9 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
   `## T3 Code orchestration
-Check orchestrator_capabilities before first delegation. Honor requested providers, follow next, cancel superseded tasks with task_cancel.${nativeSubagents ? "" : " Only delegate_task is available for delegation."} Children delegate only if asked. The parent reports board results.
-Persistent sessions and workflows require explicit requests. Before sending, use t3_thread_list/read, respect Freeze and cite the returned link. Use request_secret for private input, schedule_task for scheduling, t3_mcp_server_update for T3 servers and update_brief for milestones.
-Before GPU or shared-host work use t3_resources and its lock prefix on the main PC. Helpers share the parent’s grants. Never bypass locks or poll. On exit 75 do other work or stop. Only the parent changes GPU policy at the owner’s request. See ~/Assistant/GPU.md.`,
+Check orchestrator_capabilities before first delegation. Honor requested providers, follow next, cancel superseded tasks via task_cancel.${nativeSubagents ? "" : " Delegate via delegate_task only."} Children delegate only if asked; parent reports board results.
+Persistent sessions/workflows require explicit requests. Before messaging threads, use t3_thread_list/read, respect Freeze, and cite the link. Use request_secret, schedule_task, t3_mcp_server_update, update_brief for milestones.
+GPU/shared-host work: use t3_resources lock prefix on main PC (helpers inherit parent grants). Never bypass locks or poll; on exit 75 do other work or stop. Only parent changes GPU policy at owner request. See ~/Assistant/GPU.md.`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
@@ -17,38 +17,36 @@ ${t3CodeOrchestrationSections().join("\n\n")}
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T3 Code browser
-Use shared Chrome MCP, then isolated Firefox. Use preview_* only on request or if Chrome is unavailable. Show in-chat interactive visuals with html_preview then html_render.
+Use Chrome MCP, then Firefox; preview_* only on request or without Chrome. Visuals: html_preview then html_render.
 `;
 
 const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
 
 const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
 
-For visible iOS Simulator or Android Emulator work, including remote hosts, use device_list for missing IDs, then device_open with hostId and deviceId.${loadTools} Use its agent-device command for all interaction, launches and recording. Open the app before input or snapshots. Inspect with device_screenshot. Reopen to recover the command. Pass both IDs and device_open to delegates.
-Only an explicit owner request overrides this or permits using or closing another session. Never substitute adb, simctl, idb, SSH or wrappers for interaction. Builds, installs, sync, logs, tests and unsupported operations are fine. On failure quote the error, follow its advice once, then stop and report if unresolved. Report unavailable platforms.`;
+Visible iOS Simulator / Android Emulator (local or remote): device_list for missing IDs, then device_open(hostId, deviceId).${loadTools} Use its agent-device command for launches, input, recording. Open app before input/snapshots; inspect via device_screenshot; reopen to recover command; pass IDs and device_open to delegates.
+Only explicit owner request overrides or touches another session. Never substitute adb/simctl/idb/SSH/wrappers for interaction (builds, installs, sync, logs, tests OK). On failure quote error, follow advice once, then stop and report. Report unavailable platforms.`;
 
 /** Device guidance for sessions holding the `device` capability, from top-level threads to delegated children. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");
 
 /** Claude Code defers MCP tools behind ToolSearch, so Claude's copy says how to load them. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstructions(
-  ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
+  ` Load via ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "For undeclared T3 Code tools (including `delegate_task`), use tool_search for the schema and tool_call({ name, arguments }) to run them.";
+  "Undeclared T3 tools (including `delegate_task`): call tool_search for schema, then tool_call({ name, arguments }).";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
-const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the T3 Code tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). On Windows, run \`T3_ACP_MCP_CALL\` instead and pipe the JSON to stdin, as in PowerShell \`'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -\`, writing non-ASCII characters as \`\\uXXXX\` escapes.`;
+const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback (only if T3 tools absent & \`T3_ACP_MCP_NODE\` set): \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\`; Windows PowerShell: \`'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -\` (escape non-ASCII as \`\\uXXXX\`).`;
 
 const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Default
-
-Carry out the request. Ask only for material decisions you cannot resolve.`;
+Carry out the request; ask only for unresolvable material decisions.`;
 
 const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Plan
-
-Read only. Investigate first, ask for missing decisions and return a plan. Do not implement until the mode changes.`;
+Read only. Investigate, ask missing decisions, return a plan; do not implement until mode changes.`;
 
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;

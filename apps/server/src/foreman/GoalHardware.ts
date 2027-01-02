@@ -263,31 +263,29 @@ export function hardwareLine(task: GoalTask): string | null {
   const hostMemory = `the ${heavyHosts.map((host) => `${COMPUTERS[host]}'s`).join(" and ")} memory`;
   const heavy =
     task.heavy && heavyHosts.length > 0
-      ? ` It may take much of ${hostMemory}; no other heavy goal task runs there meanwhile.`
+      ? ` Heavy (${hostMemory} reserved exclusively).`
       : "";
   if (task.devices.length === 0)
     return window
-      ? "Hardware: no device held. For prepared work within your grant use goal_report ready with devices, minutes and text. Otherwise ask the manager."
-      : `Hardware: this task has no device, so run no \`gpu\` jobs, tests included. If it turns out to need one, ask the manager with goal_report.${heavy}`;
+      ? "Hardware: none held. Use goal_report ready (devices, minutes, text) for grant batches; else ask manager."
+      : `Hardware: has no device—run no \`gpu\` jobs (tests included); ask manager via goal_report if needed.${heavy}`;
   if (!satisfied(task))
-    return `Hardware: waiting for the ${wants(task)}. You get a message when it is yours. Until then run no \`gpu\` jobs: do other work, then end your turn.${heavy}`;
+    return `Hardware: waiting for the ${wants(task)} (you'll be woken when assigned). Run no \`gpu\` jobs; do other work then stop.${heavy}`;
   if (task.shared)
-    return `Hardware: the manager lets you share the ${wants(task)} with the task it belongs to. Run only jobs of a few minutes there, through \`gpu\`; the other session's jobs go first.${heavy}`;
+    return `Hardware: share the ${wants(task)} (short \`gpu\` jobs only; owner goes first).${heavy}`;
   const flexible =
     deviceLimit(task) > 1
-      ? " Idle extras can be reassigned between jobs. Check t3_resources before each job and use gpu drop for finished cards."
+      ? " Idle extras may reassign; check t3_resources before each job and `gpu drop` finished cards."
       : "";
   const limit = window?.request
-    ? ` Approved batch: ${window.request.label}. Use --eta up to ${window.request.minutes}m.`
+    ? ` Batch: ${window.request.label} (--eta <=${window.request.minutes}m).`
     : "";
   if (task.has.includes("colab"))
-    return `Hardware: assigned ${deviceList(task.has, "and")}. Request an L4 first on the paid account. Verify actual CUDA hardware and units. Keep one notebook controller under gpu run colab through cleanup. From the holding session record gpu notebook active --gpu L4 --rate RATE (use actual values), then gpu notebook closed after verification and teardown, or blocked on sign-in failure. Batch compatible jobs with measured headroom and throughput gains. Never overlap profiling. Follow ~/Assistant/guides/COLAB.md. Release on refusal and request a fallback. No top-ups.${limit}${flexible}`;
+    return `Hardware: assigned ${deviceList(task.has, "and")}. Request L4 first on paid account; verify CUDA & units; keep 1 controller under \`gpu run colab\` through cleanup. Record \`gpu notebook active --gpu L4 --rate RATE\`, then \`closed\` after teardown (or \`blocked\`). Batch compatible jobs only when faster; Never overlap profiling. See ~/Assistant/guides/COLAB.md. Release on refusal; no top-ups.${limit}${flexible}`;
   const mine = deviceList(task.has, "and");
   if (window?.request?.devices)
-    return `Hardware: assigned ${mine}.${limit} Each host returns after its last queued job. Drop unused hosts with gpu drop.${heavy}`;
-  return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone${limit ? "." + limit : flexible ? "." + flexible : " until this task is done."} Run its jobs through \`gpu\`, which queues your own and refuses other sessions. If you finish with ${
-    task.has.length > 1 ? "one" : "it"
-  } earlier, run \`gpu drop ${task.has[0]}\` so the next task can start.${heavy}`;
+    return `Hardware: assigned ${mine}.${limit} Hosts return after last queued job; \`gpu drop\` unused.${heavy}`;
+  return `Hardware: the ${mine} ${task.has.length > 1 ? "are" : "is"} yours alone${limit ? "." + limit : flexible ? "." + flexible : " until this task is done."} Use \`gpu\`; \`gpu drop ${task.has[0]}\` if done early.${heavy}`;
 }
 
 /**

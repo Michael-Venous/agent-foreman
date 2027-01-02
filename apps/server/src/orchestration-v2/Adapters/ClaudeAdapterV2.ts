@@ -2686,13 +2686,13 @@ function splitClaudeSleepTimerSteps(tail: string): string[] | undefined {
 // to reach for t3_background_wait.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
-Before ending a turn to await a background command or Monitor, call \`t3_background_wait\` with taskIds. For gpu submit use job IDs directly to survive restarts. Set needsUserAction only when required. Exclude PRs and unattended work.
+Before ending a turn to await a shell/Monitor/gpu submit, call \`t3_background_wait\` with taskIds or job IDs (survives restarts). Set needsUserAction only if needed; skip PRs/unattended work.
 `;
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
 // returns only as a summary.
 const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
-Tool updates may be summarized. Use send_to_user only for essential verbatim mid-turn text.
+Tool updates may summarize; use send_to_user only for essential verbatim mid-turn text.
 `;
 
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.

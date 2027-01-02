@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  agreedText,
   allowed,
   heldReminder,
   names,
@@ -1477,5 +1478,33 @@ describe("what the owner already decided isn't asked again", () => {
     });
     expect(open()).toMatchObject([{ forManager: false, parts }]);
     expect(films().status).not.toBe("done");
+  });
+
+  it("deduplicates repeated or subsumed owner quotes in agreedText while preserving distinct decisions", () => {
+    const g = store.createGoal({
+      title: "Series",
+      result: "Ship videos",
+      status: "active",
+      approval: "Start now",
+    });
+    store.addAgreed({ goalId: g.id, words: "Start now", parts: null });
+    store.addAgreed({
+      goalId: g.id,
+      words: "Full judgment and full permission. You may go in my YouTube channel and manage videos.",
+      parts: null,
+    });
+    store.addAgreed({
+      goalId: g.id,
+      words: "Full judgment and full permission. You may go in my YouTube channel and manage videos.",
+      parts: null,
+    });
+    store.addAgreed({
+      goalId: g.id,
+      words: "Keep all of it as we agreed.",
+      parts: ["Thumbnail strategy"],
+    });
+    const text = agreedText(store, g.id).join("\n");
+    expect(text.match(/Full judgment and full permission/g)).toHaveLength(1);
+    expect(text).toContain("Thumbnail strategy");
   });
 });

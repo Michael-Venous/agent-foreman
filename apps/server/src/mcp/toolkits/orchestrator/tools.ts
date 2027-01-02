@@ -525,7 +525,7 @@ const T3NodeGraphResult = Schema.Struct({
 
 const T3NodeGraphTool = Tool.make("foreman_node_graph", {
   description:
-    "Inspect or manage the T3 Code Node Graph and persistent wired teams. Actions: `status` (consolidated team state + briefs), `dispatch` (assign 1 or N wired workers with wait-for-all batch reporting; do not poll), `cancel_assignment`, `set_report_mode` (`on_assignment`|`always`|`off`), `snapshot`, `subtree`, `connect`, `disconnect`, `freeze`, `unfreeze`, `archived` (preview: archived sessions still on this graph, and why any must stay), `remove_archived` (takes the previewed ones named in childIds off this graph; deletes no session). Respects Freeze and preserves worker sessions.",
+    "Inspect/manage Node Graph & wired teams. Actions: `status`, `dispatch` (1/N workers, barrier batch reporting; don't poll), `cancel_assignment`, `set_report_mode` (`on_assignment`|`always`|`off`), `snapshot`, `subtree`, `connect`, `disconnect`, `freeze`, `unfreeze`, `archived` (preview), `remove_archived` (childIds; deletes no session). Respects Freeze.",
   parameters: T3NodeGraphInput,
   success: T3NodeGraphResult,
   failure: OrchestratorMcpFailure,
@@ -554,7 +554,7 @@ const BriefTool = Tool.make("update_brief", {
 
 const ResourcesTool = Tool.make("t3_resources", {
   description:
-    "See whose each device is and which ones you may use. Append your workload to the returned shell prefix. The target defaults to your goal task's devices; any = local GPUs. Remote hosts require SSH. colab locks one notebook slot. Request L4 first. Group compatible work only when efficient and keep profiling isolated. Verify the paid runtime in Colab and follow ~/Assistant/guides/COLAB.md. profile = short timed batches. background = submit and return a job ID for gpu wait.",
+    "Check device ownership and get the shell lock prefix. Defaults to your goal task's devices (`any`=local GPUs; remote hosts need SSH). `colab`: 1 notebook slot, request L4 first, verify paid runtime (`~/Assistant/guides/COLAB.md`), keep profiling isolated. `profile`=short timed batches; `background`=submit & return job ID.",
   parameters: Schema.Struct({
     target: Schema.optional(Schema.Literals(["any", ...reservationDevices] as const)),
     task: Schema.optional(TrimmedNonEmptyString),
@@ -573,7 +573,7 @@ const ResourcesTool = Tool.make("t3_resources", {
 
 const GoalsTool = Tool.make("goals", {
   description:
-    "board: overview, full goal by goalId, or your own task by taskId alone (text: requirements, scope, history, approach, brief). agreed: approved versions by goalId. save_goal: draft with title and result, edit by goalId. Prefix doneWhen lines with their IDs to retain proof. save_task: reuse project sessionId unless independently scheduled. Keep briefs and judge fields terse. under places nodes. after sets dependencies. itemId assigns a question or leftover. ownerGate requires acceptance before successors. Set devices, maxDevices, allDevices and heavy for exclusive hardware. Running tasks receive hardware, brief and judge edits. hold waiting work with a reason, release to unblock. pause a goal or task until resume. Task pause with until also wakes you when dependencies finish or pause. batch runs changes in order (#1 references first new ID). Wait for events. Quote owner words exactly in text for approve, accept, finish, approved result, boundaries or criteria changes and agreed-part answers. finish closes even with running work. Accepting final work closes the goal. redo sends text back. withdraw retires one obsolete proposal by itemId with replacement explained, granting no exception. answer closes itemId. Questions and plan reviews forward text to the session. For looks relay only owner words. For leftovers give the responsible taskId or reason to drop.",
+    "board: overview, full goal (`goalId`), or own task (`taskId`, `text`: requirements|scope|history|approach|brief). agreed: versions by `goalId`. save_goal: create/edit (`doneWhen` ID prefixes keep proof). save_task: reuse project `sessionId` unless independent; keep brief & judge terse; `under` places nodes; `after` sets deps; `itemId` assigns question/leftover; `ownerGate` gates successors; `devices`/`maxDevices`/`allDevices`/`heavy` for exclusive hardware (edits reach running tasks). hold/release waiting work (`until` required). pause/resume goal or task (`until` wakes on dep end/pause). batch: ordered `changes` (#1=first new ID). Quote owner words verbatim in `text` for approve/accept/finish/agreed edits. redo sends `text` back; withdraw retires `itemId` with replacement; answer closes `itemId` (forwards questions/reviews; relays owner words for looks; assigns taskId or drop reason for leftovers).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "board",
@@ -608,9 +608,9 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "With a manager batch grant, use ready after preparation with minutes and eligible devices to queue one approved phase. Report unavailable only after confirming Colab is closed and releasing its lock. Use diagnostic:true for rejected or incomparable measurements. Report on your goal task. `done`: finished and tested. `round`: each measured round, with `value` and its proof; code keeps the best. `plan`: your answer when the reviewer says to change. `look`: files to show the owner while you keep working. `idea`: a bigger improvement to offer. `question`: only someone else can decide; with `parts` and `change`, for anything you can't or won't make as agreed: the reason and what is still possible in `text`, before you build a replacement. A model refusal or policy limit on agreed content is a `question` with change outcome; stop there and never replace the content yourself. `answered` and `changed`: the owner answered you or changed a part in chat, with their exact words quoted in `text`; your own changes are a `question`. `withdraw`: retire your superseded proposal by its id in about and explain what replaces it in text. This grants no exception. `waiting`: a long job needs `minutes`. Checkers use `failing` once, for the first confirmed failure, then `pass` or `fail`. `text` is read by a busy person: result first, 1-3 sentences. This counts most for `look`, `question`, `idea` and `done`, which the owner sees. " +
+    "Report on your goal task. States: `ready` (prepared batch grant: minutes, devices, text), `unavailable` (after Colab teardown + lock drop), `done` (finished & tested), `round` (measured `value` + proof; `diagnostic:true` for rejected/incomparable), `plan` (reply to reviewer change), `look` (preview while working), `idea`, `question` (needs decision; use `parts`+`change` for agreed deviations/refusals—never silently replace), `answered`/`changed` (quote owner's exact chat words in `text`), `withdraw` (retire superseded `about` ID with replacement), `waiting` (needs `minutes`), checkers: `failing` (first confirmed failure), `pass`/`fail`. Keep `text` 1–3 sentences, result first. " +
     OWNER_TEXT +
-    " A `look` or `done` without a choice needs only what happened and what it means.",
+    " `look`/`done` without a choice only needs result and impact.",
   parameters: Schema.Struct({
     devices: Schema.optional(Schema.Array(Schema.Literals(reservationDevices))),
     cleanup: Schema.optional(
@@ -620,8 +620,7 @@ const GoalReportTool = Tool.make("goal_report", {
         verified: TrimmedNonEmptyString,
       }),
     ).annotate({
-      description:
-        "Blender production handoff with done. Include saved space, retained files and reasons, dependency checks and rebake needs.",
+      description: "Blender delivery with `done`: space freed, kept files/reasons, deps & rebake checks.",
     }),
     diagnostic: Schema.optional(Schema.Boolean),
     state: Schema.Literals([
@@ -643,7 +642,7 @@ const GoalReportTool = Tool.make("goal_report", {
     ]),
     text: TrimmedNonEmptyString,
     files: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description: "Absolute paths of results, stills or videos.",
+      description: "Absolute paths of results/media.",
     }),
     evidence: Schema.optional(
       Schema.Array(
@@ -657,44 +656,42 @@ const GoalReportTool = Tool.make("goal_report", {
       ),
     ).annotate({
       description:
-        "Proof per requirement of the goal. item: its id, such as r-1a2b3c; leave it out for a point only your own part has. proof: the build, test or clip that shows it. met: a checker's verdict; true needs proof. platform: where the requirement names platforms, the one this shows, or all for the comparison across them.",
+        "Proof per goal requirement (`item`: r-xxxxxx; omit for task-only points). `proof`: build/test/clip; `met`: verdict (`true` needs proof); `platform`: platform name or `all` for cross-platform.",
     }),
     extras: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description: "Small improvements you also made.",
+      description: "Extra small improvements.",
     }),
     leftovers: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description:
-        "What still has to be done, outside the done-when list. A `pass` needs it, [] for nothing. The goal closes once each has an owner or a reason to drop it.",
+      description: "Remaining follow-ups outside done-when (`pass` requires it; [] if none).",
     }),
     value: Schema.optional(Schema.Finite).annotate({
-      description: "The measured number of a round, or the final one with done.",
+      description: "Measured round or final value.",
     }),
     measure: Schema.optional(Schema.String).annotate({
-      description: "What value measures, when the task names no measure.",
+      description: "What `value` measures if task has none.",
     }),
-    lower: Schema.optional(Schema.Boolean).annotate({ description: "Lower values are better." }),
+    lower: Schema.optional(Schema.Boolean).annotate({ description: "Lower is better." }),
     build: Schema.optional(Schema.String).annotate({
-      description: "Commit or version of the result, and where it is installed.",
+      description: "Commit/version and install location.",
     }),
     about: Schema.optional(Schema.String).annotate({
       description:
-        "What a look shows, such as a scene. A newer look about the same replaces it. On `answered`: the id of the question. On `question`: the id of your older one that this replaces. On `changed`: the one part the owner changed, such as Film 18. On `ready` while a look waits: the other film, scene or part this batch is for.",
+        "Look subject (replaces same); question ID on `answered`/`question`/`withdraw`; changed part on `changed`; film/part on `ready` while a look holds.",
     }),
     caption: Schema.optional(Schema.String).annotate({
-      description: `On \`look\` and \`question\`. ${CAPTION_TEXT}`,
+      description: `On \`look\`/\`question\`. ${CAPTION_TEXT}`,
     }),
     reference: Schema.optional(Schema.String).annotate({
-      description: "Path of the picture or clip to compare a look with.",
+      description: "Comparison image/clip path for `look`.",
     }),
     hold: Schema.optional(Schema.Boolean).annotate({
-      description:
-        "On `look`, before a render over an hour: what needs this OK waits for the owner, up to 4 hours. The rest of your work goes on.",
+      description: "On `look` before >1h render: holds dependent step up to 4h; other work continues.",
     }),
     parts: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description: `On \`question\`: the agreed parts that can't be made as agreed, one each, named in a few plain words the owner knows. They stop until the owner answers. ${YES_ALLOWS}`,
+      description: `On \`question\`: agreed parts that pause until owner decides. ${YES_ALLOWS}`,
     }),
     version: Schema.optional(Schema.Finite).annotate({
-      description: "On `done`: the version of the agreed result you compared yours with.",
+      description: "On `done`: agreed version compared against.",
     }),
     deviations: Schema.optional(
       Schema.Array(
@@ -706,19 +703,19 @@ const GoalReportTool = Tool.make("goal_report", {
       ),
     ).annotate({
       description:
-        "On `done`: each part that isn't as agreed and how it differs, also when a helper made it so; [] for none. Say in plain words what is different for the owner, then the cause; logs and numbers belong in evidence. kind: unmet when it is missing, failed or blocked; proposed when you made it, or want it, another way. The manager gets both, and only the owner can allow either.",
+        "On `done`: any deviation from agreed ([] if none), plain impact + cause. `unmet`=missing/failed/blocked; `proposed`=alternative. Only owner allows either.",
     }),
     releaseBlocked: Schema.optional(Schema.Boolean).annotate({
       description:
-        "On `done` of a task marked as a qualification, when its whole suite finished and something failed. Needs evidence with met: false and proof for each failed requirement, deviations only of kind unmet, and the blockers in leftovers. Every failed requirement stays unmet and the release stays blocked.",
+        "On qualification `done` when suite finished with failures: needs `met:false` evidence+proof, `unmet` deviations, blockers in `leftovers`. Keeps release blocked.",
     }),
     ask: Schema.optional(Schema.Literals(["owner", "manager"])).annotate({
       description:
-        "Questions go to the manager unless you say owner. Use owner for what only they can decide, including explicit deadlines, spending, publishing, prices, contacting people and changes to agreed results.",
+        "Default `manager`. Use `owner` only for owner decisions (deadlines, spend, publish, pricing, outreach, agreed changes).",
     }),
     change: Schema.optional(Schema.Literals(["unmet", "method", "outcome"])).annotate({
       description:
-        "On `question` about agreed `parts`. unmet: not met yet; fix it first, the manager hears it when the same part fails again. method: another way to the same agreed result, for the manager, who can't waive it. outcome: the result itself would change, such as the story, characters, ending, look, features or quality; only the owner decides, and the part stops until then. Left out counts as outcome.",
+        "On agreed `question`: `unmet` (fix first; escalates on repeat), `method` (manager; same result), `outcome` (default; changes result/story/quality—owner only, pauses part).",
     }),
     minutes: Schema.optional(Schema.Finite),
   }),

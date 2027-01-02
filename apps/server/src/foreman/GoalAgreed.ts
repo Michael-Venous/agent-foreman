@@ -651,24 +651,51 @@ export function heldText(store: GoalStore, goalId: string): readonly string[] {
       ];
 }
 
+/** Drop earlier decisions whose text is already contained in a newer decision for the same/broader scope. */
+function dedupeDecisions<T extends { readonly words: string; readonly parts: readonly string[] | null }>(
+  items: readonly T[],
+): readonly T[] {
+  const kept: T[] = [];
+  const norm = items.map((v) => ({
+    full: plain(v.words),
+    head: plain(cut(v.words, 240)),
+    parts: v.parts ? new Set(v.parts.map(plain)) : null,
+  }));
+  const covers = (later: ReadonlySet<string> | null, earlier: ReadonlySet<string> | null) =>
+    later === null || (earlier !== null && [...earlier].every((p) => later.has(p)));
+  for (let i = 0; i < items.length; i++) {
+    const cur = norm[i]!;
+    let superseded = false;
+    for (let j = i + 1; j < items.length; j++) {
+      const nxt = norm[j]!;
+      if (!covers(nxt.parts, cur.parts)) continue;
+      if (
+        (cur.full.length > 0 && nxt.full.includes(cur.full)) ||
+        (cur.head.length >= 60 && nxt.full.includes(cur.head))
+      ) {
+        superseded = true;
+        break;
+      }
+    }
+    if (!superseded) kept.push(items[i]!);
+  }
+  return kept;
+}
+
 /** What a session has to deliver, by version, with the decisions since the approval. */
 export function agreedText(store: GoalStore, goalId: string): readonly string[] {
   const versions = store.listAgreed(goalId);
   const now = versions.at(-1);
   if (!now) return heldText(store, goalId);
-  const decided = decisionsSince(store, goalId).map(
-    (v) => `- ${v.parts ? `${cut(v.parts.join(", "), 100)}: ` : ""}“${cut(v.words, 300)}”`,
+  const decided = dedupeDecisions(decisionsSince(store, goalId)).map(
+    (v) => `- ${v.parts ? `${cut(v.parts.join(", "), 100)}: ` : ""}“${cut(v.words, 260)}”`,
   );
   return [
     [
-      `The agreed result is version ${now.version}. If a part can't or shouldn't be made as agreed, ask first with goal_report "question", \`parts\` and \`change\`; "done" takes the version and \`deviations\`.`,
-      ...(decided.length > 0
-        ? [`The owner decided since the approval:\n${decided.join("\n")}`]
-        : []),
+      `The agreed result is version ${now.version}. Ask first (goal_report "question", \`parts\`, \`change\`) before differing; "done" needs \`version\` and \`deviations\`.`,
+      ...(decided.length > 0 ? [`Owner decisions since approval:\n${decided.join("\n")}`] : []),
       ...(now.files.length > 0
-        ? [
-            `Agreed text: ${now.files.map(({ path }) => path).join(", ")}. The board keeps a copy (goals "agreed" with goalId ${goalId}).`,
-          ]
+        ? [`Agreed files: ${now.files.map(({ path }) => path).join(", ")} (goals "agreed", goalId ${goalId}).`]
         : []),
     ].join("\n"),
     ...heldText(store, goalId),

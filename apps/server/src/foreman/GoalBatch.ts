@@ -83,14 +83,14 @@ export function batchInstructions(task: GoalTask) {
   if (!grant) return "";
   const pack = grant.portable;
   return [
-    `Repeat device batches are approved ${batchEnd(grant)}, for ${grant.scope} only. Prepare offline, then goal_report state ready, minutes up to ${grant.minutes}, devices from ${grant.devices.join(", ")}, text naming the prepared batch. Wait for assignment and use t3_resources. Drop unused devices promptly. No new permissions or additional work.`,
+    `Batch grant (${batchEnd(grant)}): ${grant.scope}. Prep offline, then goal_report ready (minutes <=${grant.minutes}, devices in [${grant.devices.join(", ")}], text=batch). Wait for assignment; use t3_resources; drop unused devices promptly. No extra work/permissions.`,
     ...(pack
       ? [
-          `Portable runner ${pack.runner}. Only ${pack.inputs}. Results ${pack.output}. Verify paid account and CUDA, check inputs and preserve originals. If Colab fails, confirm remote teardown or no allocation, drop colab, then report state unavailable with the reason to request an approved local alternative. No top-ups.`,
+          `Portable: runner ${pack.runner}; inputs ${pack.inputs}; output ${pack.output}. Verify paid account/CUDA & inputs; keep originals. On Colab failure: confirm teardown/no allocation, drop colab, report unavailable with reason. No top-ups.`,
         ]
       : []),
     ...(task.wait?.startsWith("Batch expired") ? [task.wait] : []),
-    ...(grant.unavailable ? [`Colab blocked for this grant: ${grant.unavailable}`] : []),
+    ...(grant.unavailable ? [`Colab blocked: ${grant.unavailable}`] : []),
   ].join("\n");
 }
 

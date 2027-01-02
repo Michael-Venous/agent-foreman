@@ -11,7 +11,7 @@ const AGENT_FEEDBACK_INSTRUCTIONS = {
 
 /** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
 export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Use T3 Code forge tools when available. Link PRs you create or change and issues you take on. For pending checks or reviews, watch_pull_request and hand back. Unwatch before final handback.
+Use T3 forge tools when available; link PRs you create/change and issues you take on. For pending checks/reviews, watch_pull_request and hand back; unwatch before final handback.
 </pull_request_linking>`;
 
 /** Omit model and effort when the harness manages them dynamically. */

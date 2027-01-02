@@ -434,62 +434,51 @@ export const goalActionFields = {
   title: text,
   result: text,
   handoff: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "On save_goal, route an administrative handoff to the manager before a final owner card. This never grants approval. Clear with false.",
+    description: "On save_goal: route admin handoff to manager before owner card (grants no approval). Clear with false.",
   }),
   outcome: text.annotate({
-    description:
-      "On save_goal for a reviewed or finished goal, the actual outcome in plain language, including unresolved work and its destination. No scores without units.",
+    description: "Plain-language outcome with unresolved work & owner; units on all numbers.",
   }),
   doneWhen: texts,
   platforms: texts.annotate({
-    description:
-      "On save_goal: two or more platforms that doneWhen lines must each be shown on, such as RX 7600, M4, Arc 140V. Each gets its own verdict, and one on all of them, after comparing, meets the line. It reopens lines that change. [] for none.",
+    description: "2+ platforms per doneWhen line; each gets a verdict plus `all` after comparison. [] clears.",
   }),
   requirements: texts.annotate({
-    description: "With platforms: ids of the doneWhen lines they are for. Omit for all lines.",
+    description: "With platforms: target doneWhen IDs (omit for all).",
   }),
   boundaries: text,
   approach: text,
   agreed: texts.annotate({
-    description:
-      "On save_goal: absolute paths of agreed plans, or path.md#Heading. The board keeps a copy and compares.",
+    description: "Absolute paths (or path.md#Heading) of agreed plans kept for comparison.",
   }),
   check: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "A fresh session checks the finished goal before the owner sees it. Off unless the owner asks for it.",
+    description: "Fresh post-work checker before owner sees goal (off unless requested).",
   }),
   rank: Schema.optional(Schema.Finite).annotate({ description: "Lower runs first." }),
   brief: Schema.optional(Schema.String).annotate({
-    description:
-      "Aim for 300 characters: deliverable, unique limits, input paths. Omit methods unless requested. Goal, judge and hardware are separate. “Admin:” lines are bookkeeping.",
+    description: "Aim for <=300c: deliverable, unique limits, input paths (no methods; goal/judge/hardware separate). “Admin:”=bookkeeping.",
   }),
   phase: text.annotate({
-    description:
-      "On save_task: the heading it is shown under in its goal, such as Development and fixes, Platform verification, Host integrations or Release and store prep. Display only, so it can change at any time; empty text clears it.",
+    description: "Display heading under goal (empty clears).",
   }),
   sessionId: Schema.optional(Schema.String).annotate({ description: "ID or title." }),
   under: text,
   context: Schema.optional(Schema.Literals(["auto", "keep", "compact", "clear"])).annotate({
-    description: "auto: keep for the same goal, clear for a new one.",
+    description: "auto: keep same goal, clear new goal.",
   }),
   after: texts,
   ownerGate: Schema.optional(Schema.Boolean),
   devices: Schema.optional(Schema.Array(Schema.Literals(goalDevices))).annotate({
-    description:
-      "Any one will do, best first. [] for no device jobs. Colab prefers L4. Include colab only for portable non-profiling batches with permission to use existing units.",
+    description: "Best first; []=no device. Include colab only for approved portable non-profiling batches (L4 first).",
   }),
   projectCleanup: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "Set true on the task delivering a Blender project, including folders and films. False exempts a non-delivery task such as a read-only audit. Final .blend files default to true.",
+    description: "True for Blender delivery (default for .blend outputs); false exempts read-only audits.",
   }),
   qualification: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "Set true on QA that qualifies a release. When its suite finishes and something fails, its session can then report done with the release blocked: the requirements stay unmet, its blockers become loose ends, and publishing work in the goal or built on it doesn't start until a later run passes.",
+    description: "Release QA: lets failed full suites report done+releaseBlocked, keeping release blocked until passing.",
   }),
   minFreeGiB: Schema.optional(Schema.NullOr(Schema.Finite)).annotate({
-    description:
-      "Minimum free host RAM to start a single-host task. Unknown or stale memory waits without a reservation. Recheck under the lock.",
+    description: "Min free host RAM before starting single-host task; recheck under lock.",
   }),
   batchGrant: Schema.optional(
     Schema.NullOr(
@@ -504,27 +493,22 @@ export const goalActionFields = {
       }),
     ),
   ).annotate({
-    description:
-      "Repeat batches use free approved hosts together. Give devices, minutes per batch and scope. It lasts until the task ends or pauses. validMinutes is ignored. Include portable runner, permitted inputs and output for colab. Null revokes future requests. Start with devices [] for off-device preparation.",
+    description: "Repeat batch grant (devices, minutes, scope; portable required for colab; validMinutes ignored; null revokes). Start with devices [].",
   }),
   resetScore: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "With judge on save_task: start a fresh comparison series. Keep all prior evidence.",
+    description: "With judge: start new comparison series, keeping prior evidence.",
   }),
   maxDevices: Schema.optional(Schema.Int).annotate({
-    description:
-      "Start on one, use up to this many free devices. Idle extras yield to waiting tasks. Default 1. Exclusive only, without allDevices or batchGrant.",
+    description: "Up to N free exclusive devices (default 1; idle extras yield; not with allDevices/batchGrant).",
   }),
   allDevices: Schema.optional(Schema.Boolean).annotate({
-    description: "It needs all of `devices` at once, so it starts when all are free.",
+    description: "Wait until all listed devices are free together.",
   }),
   shared: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "Exception: it may run short jobs on `devices` while they belong to another task, whose jobs go first.",
+    description: "Exception: share listed devices for short jobs behind owner task.",
   }),
   heavy: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "Takes much of its host PC's memory (main, render or worker PC). One such task runs per host at a time.",
+    description: "High host RAM (main/render/worker PC); 1 heavy task per host.",
   }),
   judge: Schema.optional(
     Schema.Struct({
@@ -538,22 +522,20 @@ export const goalActionFields = {
       lower: Schema.optional(Schema.Boolean),
     }),
   ).annotate({
-    description:
-      "For work over an hour use short values with units: measure, reference, baseline (now), target, minimum, hours and fallback. Use lower:true when less is better.",
+    description: "Work >1h: short values with units (<=250c total): measure, reference, now, target, minimum, hours, fallback, lower.",
   }),
   provider: text.annotate({
-    description: "For a new temporary session. Existing sessions keep their selected provider.",
+    description: "New temp session provider.",
   }),
   model: text.annotate({
-    description: "For a new temporary session. Change an existing session’s model in its chat.",
+    description: "New temp session model.",
   }),
   text,
   until: text.annotate({
-    description:
-      "On hold, required: what ends it. A task, goal or item id, job:<id> of a gpu submit job, or owner for their next word on this goal. You are woken once when it happens; the hold stays until release. On pause with taskId, optional and the same; you are also woken when that task or goal is paused itself. The pause stays until resume.",
+    description: "Required on hold (optional on task pause): task/goal/item ID, job:<id>, or `owner`. Wakes once when met.",
   }),
   askOwner: Schema.optional(Schema.Boolean).annotate({
-    description: `On answer to a session's open question to you: put it to the owner in text, in your own words instead of the session's. ${OWNER_TEXT} About agreed parts: ${YES_ALLOWS} Only their words can allow it.`,
+    description: `Escalate question to owner in text. ${OWNER_TEXT} Agreed parts: ${YES_ALLOWS}`,
   }),
   decision: Schema.optional(
     Schema.Struct({
@@ -564,37 +546,32 @@ export const goalActionFields = {
       reason: Schema.String,
     }),
   ).annotate({
-    description:
-      "With askOwner, for a yes or no: the same choice in parts, which the card shows. One short plain sentence each: the question, what yes and no lead to, and why you recommend it. Can replace text.",
+    description: "With askOwner: structured yes/no card (short plain sentences; can replace text).",
   }),
   covers: texts.annotate({
-    description:
-      "With askOwner: ids of the same task's other open questions that this one card settles too.",
+    description: "With askOwner: other open question IDs on same task settled by this card.",
   }),
   holdScope: Schema.optional(Schema.Literals(["task", "goal"])).annotate({
-    description:
-      "On hold with itemId, a question the owner still decides: task keeps back only its task and what follows it, so other tasks can go on; goal undoes that. Not for a changed outcome or a requirement of the goal.",
+    description: "On hold(itemId): `task` holds only that task+dependents; `goal` holds goal. Not for outcome/criteria changes.",
   }),
   shownParts: texts.annotate({
-    description: "From the board UI: the parts the card showed, so a changed card isn't answered.",
+    description: "Board UI: parts displayed on card.",
   }),
   picture: text.annotate({
-    description:
-      "With askOwner: path of the one picture or clip from that report that helps to decide. Needs caption.",
+    description: "With askOwner: path to 1 supporting image/clip (needs caption).",
   }),
   caption: text.annotate({ description: `With askOwner. ${CAPTION_TEXT}` }),
   letFinish: Schema.optional(Schema.Boolean).annotate({
-    description: "On `pause`: let turns under way end by themselves instead of stopping them.",
+    description: "On pause: let active turns finish.",
   }),
   accepted: Schema.optional(Schema.Boolean).annotate({
-    description: "On `answer` for a look: the owner's yes or no, if they said one.",
+    description: "On look answer: owner yes/no.",
   }),
   allParts: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "On `answer` from the board UI: apply the owner's reply to all remaining open parts on this item.",
+    description: "Board UI: apply answer to all open parts.",
   }),
   attachments: Schema.optional(Schema.Array(ChatAttachment)).annotate({
-    description: "Optional uploaded image attachments delivered with owner feedback.",
+    description: "Optional images with owner feedback.",
   }),
 };
 
@@ -1680,6 +1657,7 @@ export function describeGoals(
   loans: ReturnType<typeof loansOf> = {},
 ): string {
   if (views.length === 0) return "No goals yet.";
+  const doneLimit = full ? 5 : 3;
   return views
     .map((view) => {
       const met = view.doneWhen.filter((c) => c.met).length;
@@ -1689,6 +1667,25 @@ export function describeGoals(
       const proofs = latestProofs(view);
       const head = `${view.id} [${view.status}] ${view.title}`;
       if (!full && view.status === "done") return head;
+      const openItems = view.items.filter((i) => i.status === "open" && i.kind !== "extra");
+      const visibleTasks = view.tasks.filter((t) => t.status !== "cancelled");
+      const doneTasks = visibleTasks.filter((t) => t.status === "done");
+      const keepDone = new Set(
+        doneTasks
+          .toSorted((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, doneLimit)
+          .map((t) => t.id),
+      );
+      const shownTasks = visibleTasks.filter(
+        (t) => t.status !== "done" || keepDone.has(t.id) || Boolean(loans[t.id]),
+      );
+      const hiddenDone = visibleTasks.length - shownTasks.length;
+      const urgentItems = openItems.filter((i) => i.kind !== "leftover");
+      const leftoverItems = openItems.filter((i) => i.kind === "leftover");
+      const shownLeftovers =
+        !full && leftoverItems.length > 5 ? leftoverItems.slice(-5) : leftoverItems;
+      const hiddenLeftovers = leftoverItems.length - shownLeftovers.length;
+      const shownItems = [...urgentItems, ...shownLeftovers];
       const lines = [
         `${head}: ${view.result}`,
         ...(view.managerReview
@@ -1701,13 +1698,19 @@ export function describeGoals(
           : []),
         ...(full
           ? [
-              ...view.doneWhen.flatMap((c) => [
-                `  ${c.met ? "✓" : "·"} ${c.id}: ${c.text}`,
-                ...(c.platforms ? [`      Platforms: ${coverageLine(view, c)}`] : []),
-                ...proofs
-                  .filter((p) => p.criterionId === c.id)
-                  .map((p) => `      ${p.taskId}${proofPlace(p)}: ${proofLine(p, 200)}`),
-              ]),
+              ...view.doneWhen.flatMap((c) => {
+                const matched = proofs.filter((p) => p.criterionId === c.id);
+                const shownProofs = c.met && matched.length > 2 ? matched.slice(-2) : matched;
+                const omittedProofs = matched.length - shownProofs.length;
+                return [
+                  `  ${c.met ? "✓" : "·"} ${c.id}: ${c.text}`,
+                  ...(c.platforms ? [`      Platforms: ${coverageLine(view, c)}`] : []),
+                  ...shownProofs.map(
+                    (p) => `      ${p.taskId}${proofPlace(p)}: ${proofLine(p, c.met ? 140 : 180)}`,
+                  ),
+                  ...(omittedProofs > 0 ? [`      ... +${omittedProofs} earlier proofs`] : []),
+                ];
+              }),
               ...(unmatched(view).length > 0
                 ? [`  ${unmatched(view).length} more proofs match no requirement`]
                 : []),
@@ -1723,39 +1726,49 @@ export function describeGoals(
                 : []),
               ...(view.after.length > 0 ? [`  after ${view.after.join(", ")}`] : []),
             ]),
-        ...view.tasks
-          .filter((t) => t.status !== "cancelled")
-          .flatMap((t) => [
-            `  ${taskLine(t, names, full)}${
-              t.status === "done" && t.summary ? ` — ${cut(t.summary, full ? 600 : 160)}` : ""
-            }`,
-            ...(loans[t.id]
-              ? [
-                  `    Its ${loans[t.id]!.device} is lent to ${loans[t.id]!.borrower} until the owner answers`,
-                ]
-              : []),
-            ...(full && t.brief && !FINISHED.has(t.status)
-              ? [`    Brief: ${t.brief.replaceAll("\n", "\n    ")}`]
-              : []),
-            ...(FINISHED.has(t.status)
-              ? []
-              : t.words
-                  .filter((w) => w.kind === "before" || (full && w.kind === "decision"))
-                  .map(
-                    (w) =>
-                      `    ${w.kind === "before" ? "Waits for the owner first" : "The owner"}: ${goalRules.wordText(w)}`,
-                  )),
-            ...(full && t.phase ? [`    Phase: ${t.phase}`] : []),
-            ...(full && t.judge ? [`    Judged on: ${goalRules.judgeLine(t.judge)}`] : []),
-            ...(full && t.progress.verdict ? [`    Reviewer: ${t.progress.verdict}`] : []),
-            ...(full && t.note ? [`    Change requested: ${t.note}`] : []),
-          ]),
-        ...view.items
-          .filter((i) => i.status === "open" && i.kind !== "extra")
-          .map(
-            (i) =>
-              `  ${i.id} ${i.kind === "leftover" ? `loose end${i.fixId ? ` (with ${i.fixId})` : ""}` : i.kind}: ${cut(i.text, 400)}`,
-          ),
+        ...shownTasks.flatMap((t) => [
+          `  ${taskLine(t, names, full)}${
+            t.status === "done" && t.summary ? ` — ${cut(t.summary, full ? 240 : 120)}` : ""
+          }`,
+          ...(loans[t.id]
+            ? [
+                `    Its ${loans[t.id]!.device} is lent to ${loans[t.id]!.borrower} until the owner answers`,
+              ]
+            : []),
+          ...(full && t.brief && !FINISHED.has(t.status)
+            ? [`    Brief: ${cut(t.brief, 600).replaceAll("\n", "\n    ")}`]
+            : []),
+          ...(FINISHED.has(t.status)
+            ? []
+            : t.words
+                .filter((w) => w.kind === "before" || (full && w.kind === "decision"))
+                .map(
+                  (w) =>
+                    `    ${w.kind === "before" ? "Waits for the owner first" : "The owner"}: ${goalRules.wordText(w)}`,
+                )),
+          ...(full && !FINISHED.has(t.status) && t.phase ? [`    Phase: ${t.phase}`] : []),
+          ...(full && !FINISHED.has(t.status) && t.judge
+            ? [`    Judged on: ${goalRules.judgeLine(t.judge)}`]
+            : []),
+          ...(full && !FINISHED.has(t.status) && t.progress.verdict
+            ? [`    Reviewer: ${t.progress.verdict}`]
+            : []),
+          ...(full && !FINISHED.has(t.status) && t.note
+            ? [`    Change requested: ${t.note}`]
+            : []),
+        ]),
+        ...(hiddenDone > 0
+          ? [
+              `  ... +${hiddenDone} earlier done task${hiddenDone === 1 ? "" : "s"}${full ? " (inspect via taskId)" : ""}`,
+            ]
+          : []),
+        ...shownItems.map(
+          (i) =>
+            `  ${i.id} ${i.kind === "leftover" ? `loose end${i.fixId ? ` (with ${i.fixId})` : ""}` : i.kind}: ${cut(i.text, full ? 300 : 160)}`,
+        ),
+        ...(hiddenLeftovers > 0
+          ? [`  ... +${hiddenLeftovers} earlier loose ends (inspect via goalId)`]
+          : []),
       ];
       return lines.join("\n");
     })

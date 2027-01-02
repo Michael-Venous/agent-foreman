@@ -457,7 +457,7 @@ const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join
 
 const HANDOFF = `[Goals] This conversation is about to be cleared for a new goal. In your project's notes, save only what isn't there yet: decisions, owner feedback, unfinished work and how to resume it. Leave no jobs running. Then stop; no summary needed.`;
 
-const PASSED_ON = `Other goals build on this. The board gives them your result by itself, so don't send it to them.`;
+const PASSED_ON = `Other goals build on this; the board gives them your result by itself, so don't send it to them.`;
 
 /** The whole goal as a session is told it, in one piece. */
 const goalBlock = (store: GoalStore, goal: Goal) =>
@@ -490,11 +490,11 @@ const facts = (tasks: readonly GoalTask[]) => {
 
 const judged = (task: GoalTask, judge: GoalJudge) => {
   const stands = goalRules.standing(task);
-  return `Judged on: ${goalRules.judgeLine(judge)}.${stands ? ` So far: ${stands}.` : ""} Compare like for like. Mark rejected trials diagnostic:true. Report the final measure with done.`;
+  return `Judged on: ${goalRules.judgeLine(judge)}.${stands ? ` So far: ${stands}.` : ""} Compare like for like; mark rejected trials diagnostic:true; report final value with done.`;
 };
 
 const CLEANUP =
-  "Follow blender-projects/cleanup.md before done. Keep active or uncertain files. Report cleanup {removed, kept, verified} with space, dependencies and rebake needs.";
+  "Follow blender-projects/cleanup.md before done; keep active/uncertain files; report cleanup {removed, kept, verified}.";
 
 const changedPart = (store: GoalStore, task: GoalTask) =>
   [
@@ -515,10 +515,10 @@ const OUTCOME =
   "Write for the owner in about 60 words. Lead with what actually happened, name any unresolved issue and who has it, and state the effect of accepting. Give numbers units and meaning. Put supporting detail in evidence. Ask at most one question with a clear recommendation. Use everyday words, without ids, error messages or file paths. Resolve routine technical choices yourself.";
 
 /** Nothing for a goal whose requirements name no platforms. */
-const platformProof = (goal: Goal) =>
-  goal.doneWhen.some((c) => c.platforms)
+const platformProof = (criteria: readonly { readonly platforms?: readonly string[] }[]) =>
+  criteria.some((c) => c.platforms)
     ? [
-        `Requirements judged on each platform need one entry per platform, with its name as \`platform\` and its own \`met\`. That shows only that platform. The whole requirement is met by an entry with platform: "all", from whoever compared the results of every platform. Leave it out if that isn't your part. Report a failure or gap as met: false on its platform.`,
+        `Platform requirements: report 1 entry per platform (\`platform\`, \`met\`); use \`platform: "all"\` only when comparing all platforms. Report gaps as \`met: false\`.`,
       ]
     : [];
 
@@ -613,7 +613,7 @@ export function taskPrompt(
         : []),
       OUTCOME,
       `You did not do this work. If a report names a test count, first compare it with the full suite. Then try to find what is wrong: open the files, run what can be run, and look at visuals at full size (focus, resolution, flicker, artifacts, and against the version the owner prefers if the notes name one). Judge only the list above, not style or method. Change nothing. As soon as one failure is confirmed, send it once with goal_report "failing" and keep checking. Finish with "pass" and what the owner now has, or "fail" and every exact problem. Give your verdict on each requirement in \`evidence\`, with its id as item: met: true with the build, test or clip you saw it in as \`proof\`, or met: false and why. In a pass, met: false is only for what nobody can show yet; the owner sees it as open. A pass needs \`leftovers\`: whatever the reports or your check show still has to be done outside the list above, such as a submission or a follow-up someone promised, or [] for nothing. The goal stays open until each has an owner or a reason to drop it.`,
-      ...platformProof(goal),
+      ...platformProof(goal.doneWhen),
     ].join("\n\n");
   }
   const background = priorResults(store, task);
@@ -627,12 +627,25 @@ export function taskPrompt(
   const specific = defer && !!task.brief?.trim() && !!task.judge;
   const history = defer && background.join("\n").length > 500;
   const scope = full && defer && others.join(", ").length > 250;
+  const viewCriteria = defer && goal.doneWhen.length > 0 ? store.view(goal).doneWhen : null;
+  const openCriteria = viewCriteria ? viewCriteria.filter((c) => !c.met) : goal.doneWhen;
+  const metCriteria = viewCriteria ? viewCriteria.filter((c) => c.met) : [];
+  const openLines =
+    viewCriteria && metCriteria.length > 0
+      ? [
+          ...openCriteria.map(
+            (c) =>
+              `- ${c.id}: ${c.text}${c.platforms ? `\n  Judged on each platform: ${c.platforms.join(", ")}` : ""}`,
+          ),
+          `Already met (${metCriteria.length}): ${metCriteria.map((c) => c.id).join(", ")}.`,
+        ]
+      : lines;
   return [
     `[Goal task ${task.id}] ${task.title}`,
     full && `Goal: ${goal.title}`,
     (full || changed) && !specific && `Result: ${goal.result}`,
-    lines.length &&
-      `${full || changed ? "Done when" : "The goal is done when"}:\n${lines.join("\n")}`,
+    openLines.length &&
+      `${full || changed ? "Done when" : "The goal is done when"}:\n${openLines.join("\n")}`,
     (full || changed) && goal.boundaries && `Boundaries: ${goal.boundaries}`,
     ...goalRules.agreedText(store, goal.id),
     part,
@@ -650,9 +663,9 @@ export function taskPrompt(
     task.note && `Change requested: ${task.note}`,
     dependents(store, task).length && PASSED_ON,
     defer && "Use the supplied brief and criteria directly. Look up only missing details.",
-    "Ask before changing agreed outcomes, even after refusal. Owner approval for publishing, pricing, spending or outreach. After testing, goal_report done: result, evidence by ID, leftovers. Save decisions in project notes.",
-    ...platformProof(goal),
-    !goal.check && lines.length && "Include met for each requirement you cover.",
+    "Ask before changing agreed outcomes (even after refusal). Owner approval required for publish/pricing/spend/outreach. After testing, goal_report done (result, evidence by ID, leftovers); save decisions in project notes.",
+    ...platformProof(openCriteria),
+    !goal.check && openCriteria.length && "Include met for each requirement you cover.",
   ]
     .filter(Boolean)
     .join(defer ? "\n" : "\n\n");

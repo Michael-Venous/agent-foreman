@@ -97,6 +97,26 @@ describe("concise work assignments", () => {
       expect(full).toContain("/proof.exr");
     }
   });
+
+  it("summarizes already-met criteria on concise work prompts while keeping open ones in full", () => {
+    const g = goal(["Already finished phase 1 requirement", "Still open phase 2 requirement"], false);
+    const [doneCrit, openCrit] = g.doneWhen;
+    start(g.id, "phase1");
+    report("phase1", {
+      state: "done",
+      evidence: [{ item: doneCrit!.id, text: "Verified", proof: "p1.log", met: true }],
+    });
+    const phase2 = start(g.id, "phase2");
+    const concise = taskPrompt(store, store.getGoal(g.id)!, phase2, true, false, true);
+    expect(concise).toContain(`${openCrit!.id}: Still open phase 2 requirement`);
+    expect(concise).toContain(`Already met (1): ${doneCrit!.id}.`);
+    expect(concise).not.toContain("Already finished phase 1 requirement");
+    // Checkers and non-concise prompts still see every criterion in full.
+    const check = start(g.id, "checker", "check");
+    expect(taskPrompt(store, store.getGoal(g.id)!, check, true)).toContain(
+      "Already finished phase 1 requirement",
+    );
+  });
 });
 
 describe("proof on the board", () => {

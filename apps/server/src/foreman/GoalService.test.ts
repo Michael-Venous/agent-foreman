@@ -962,3 +962,38 @@ it("waits for the final report and keeps pinned, busy and repurposed sessions", 
   ])
     expect(idle(changes)).toBe(false);
 });
+
+it("caps older completed tasks and overview leftovers in describeGoals while keeping active work", () => {
+  const dir = mkdtempSync(join(tmpdir(), "goals-cap-"));
+  const s = new GoalStore(join(dir, "goals.sqlite"));
+  try {
+    const g = s.createGoal({ title: "Long goal", result: "Ship it", status: "active" });
+    const created: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      const t = s.createTask(g.id, {
+        title: `Done task ${i}`,
+        status: "done",
+        summary: `Summary for task ${i}`,
+      });
+      s.updateTask(t.id, { summary: `Summary for task ${i}` });
+      created.push(t.id);
+    }
+    s.createTask(g.id, { title: "Active task", status: "working" });
+    for (let i = 1; i <= 7; i++) {
+      s.addItem({ goalId: g.id, taskId: created[0]!, kind: "leftover", text: `Loose end ${i}` });
+    }
+    s.addItem({ goalId: g.id, taskId: created[0]!, kind: "question", text: "Urgent question" });
+    const overview = describeGoals(s.listGoals(), new Map(), false);
+    expect(overview).toContain("Active task");
+    expect(overview).toContain("Urgent question");
+    expect(overview).toContain("+4 earlier done tasks");
+    expect(overview).toContain("+2 earlier loose ends (inspect via goalId)");
+    const full = describeGoals(s.listGoals(), new Map(), true);
+    expect(full).toContain("Active task");
+    expect(full).toContain("+2 earlier done tasks (inspect via taskId)");
+    expect(full).toContain("Loose end 1");
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
