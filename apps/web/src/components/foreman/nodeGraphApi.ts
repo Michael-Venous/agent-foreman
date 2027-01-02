@@ -67,6 +67,8 @@ export interface NodeGraphSnapshot {
   readonly workspaceId: string;
   readonly workspaces: readonly NodeWorkspace[];
   readonly nodes: readonly NodeMember[];
+  /** Sessions listed on another session's card, each with that card. Older servers omit this. */
+  readonly helpers?: Readonly<Record<string, string>>;
   readonly edges: readonly NodeEdge[];
   readonly junctions: readonly NodeJunction[];
   readonly annotations: readonly NodeAnnotation[];
@@ -253,6 +255,13 @@ export const nodeGraphApi = {
     return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/nodes", {
       method: "POST",
       body: JSON.stringify({ nodeId, ...options }),
+    }).then((snapshot) => recordGraphSnapshot(snapshot, { broadcast: true }));
+  },
+  /** Takes a card off the map and lists its session on the card of the one it helps. */
+  foldNode(nodeId: string, lead: string, workspaceId?: string | null) {
+    return requestJson<NodeGraphSnapshot>("/api/foreman/node-graph/nodes/fold", {
+      method: "POST",
+      body: JSON.stringify({ nodeId, lead, workspaceId }),
     }).then((snapshot) => recordGraphSnapshot(snapshot, { broadcast: true }));
   },
   removeNodes(ids: readonly string[], workspaceId?: string | null) {

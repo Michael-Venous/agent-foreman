@@ -21,6 +21,8 @@ export interface PlaceHints {
   readonly beside?: string | null;
   /** The title of an agent's scheduled session: it goes in the frame it names, or in Reviews. */
   readonly scheduled?: string;
+  /** The session it helps. While that has a card, this one is listed on it and gets none. */
+  readonly lead?: string | null;
 }
 
 export interface Placement {

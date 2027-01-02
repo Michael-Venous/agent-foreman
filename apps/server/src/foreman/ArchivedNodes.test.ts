@@ -187,3 +187,37 @@ it("clears finished idle work before goal closure without archiving, and checks 
       .get(),
   ).toEqual({ n: ids.length });
 });
+
+it("takes finished and cancelled helpers off their lead's card, and keeps those with work left", () => {
+  session("lead", false);
+  const goal = goals.createGoal({ title: "Film", result: "x" });
+  goals.createTask(goal.id, { title: "lead", threadId: "lead" });
+  for (const status of ["done", "cancelled", "working"] as const) {
+    const id = `goal-session:${status}`;
+    sessions
+      .prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, NULL, 'now', NULL, NULL)")
+      .run(id);
+    graph.addNode(id, { lead: "lead" });
+    const task = goals.createTask(goal.id, { title: status, threadId: id, temporary: true });
+    goals.updateTask(task.id, { status });
+  }
+  // A finished worker that leads one still at work keeps its card.
+  sessions
+    .prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, NULL, 'now', NULL, NULL)")
+    .run("goal-session:first");
+  graph.addNode("goal-session:first");
+  const first = goals.createTask(goal.id, {
+    ...{ title: "first", threadId: "goal-session:first", temporary: true },
+  });
+  goals.updateTask(first.id, { status: "done" });
+  graph.addNode("goal-session:working-2", { lead: "goal-session:first" });
+  const idle = new Set([...Object.keys(graph.getSnapshot().helpers), "goal-session:first"]);
+  expect(pruneTemporaryNodes(graph, goals, idle).toSorted()).toEqual([
+    "goal-session:cancelled",
+    "goal-session:done",
+  ]);
+  expect(graph.getSnapshot().helpers).toEqual({
+    "goal-session:working": "lead",
+    "goal-session:working-2": "goal-session:first",
+  });
+});

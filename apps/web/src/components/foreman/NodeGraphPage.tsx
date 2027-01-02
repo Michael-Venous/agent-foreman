@@ -2,8 +2,9 @@ import { AttentionStrip } from "./AttentionStrip";
 import { placeOfCheck, useWantedCheck, wantCheck } from "./checkLink";
 import { GoalsButton, TaskPause, useTaskLayout } from "./Goals";
 import { goalAction, pickGoal, readGoalsNow, useGraphFrames, useLiveGoals } from "./goalsStore";
-import { taskOfSession, unloadedSession } from "./goalStatus";
+import { blocks, ownerNeeds, taskOfSession, unloadedSession } from "./goalStatus";
 import { shortWait } from "./checkSummary";
+import { CardHelpers, sortHelpers, type Helper } from "./CardHelpers";
 import { SessionCardText } from "./SessionCardText";
 import { folderPath, goalTree } from "./goalFolders";
 import { tidyGraph } from "./tidyGraph";
@@ -39,6 +40,7 @@ import {
   Undo2Icon,
   XIcon,
   TargetIcon,
+  UsersIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -256,6 +258,14 @@ function formatCompactRelativeTime(iso: string | null | undefined): string | nul
   return `${Math.floor(diffDay / 30)}mo`;
 }
 
+const NEEDS_YOU = {
+  kind: "needs_input",
+  dotClass: "bg-amber-400",
+  pingClass: "bg-amber-400/75",
+  textClass: "text-amber-300",
+  cardClass: "border-amber-400/75 bg-[#1b170e]/95 shadow-amber-500/10",
+} as const;
+
 function getShellStatus(
   shell: EnvironmentThreadShell | undefined,
   frozen: boolean,
@@ -289,14 +299,7 @@ function getShellStatus(
   }
   const state = activity(shell);
   if (state.group === "Needs you") {
-    return {
-      kind: "needs_input",
-      label: state.label,
-      dotClass: "bg-amber-400",
-      pingClass: "bg-amber-400/75",
-      textClass: "text-amber-300",
-      cardClass: "border-amber-400/75 bg-[#1b170e]/95 shadow-amber-500/10",
-    };
+    return { ...NEEDS_YOU, label: state.label };
   }
   if (state.group === "Waiting")
     return {
@@ -334,6 +337,25 @@ function getShellStatus(
     pingClass: null,
     textClass: "text-slate-400",
     cardClass: "border-slate-700/80 bg-[#12161f]/95 hover:border-slate-500",
+  };
+}
+
+/** A session's state in a few words. A quiet one says what its task waits for. */
+function sessionState(
+  status: ReturnType<typeof getShellStatus>,
+  work: ReturnType<typeof taskOfSession>,
+  unloaded: ReturnType<typeof unloadedSession>,
+): { readonly label: string; readonly waits: string | null } {
+  // A running turn or a frozen session says more than its paused task.
+  if (work?.paused && !status.pingClass && status.kind !== "frozen")
+    return { label: "Paused", waits: null };
+  const waits =
+    status.kind === "idle" || status.kind === "saved" ? (work?.task.wait ?? null) : null;
+  return {
+    label: waits
+      ? shortWait(waits)
+      : ((status.kind === "saved" ? unloaded?.label : null) ?? status.label),
+    waits,
   };
 }
 
@@ -875,9 +897,64 @@ export function NodeGraphPage() {
   edgesRef.current = edges;
 
   const nodeOfThread = useMemo(
-    () => threadNodes(new Set(snapshot?.nodes.map((n) => n.nodeId)), snapshot?.legacyMeta ?? {}),
+    () =>
+      threadNodes(
+        new Set(snapshot?.nodes.map((n) => n.nodeId)),
+        snapshot?.legacyMeta ?? {},
+        snapshot?.helpers,
+      ),
     [snapshot],
   );
+  /** By card: the sessions listed on it, and its session's subagents that are at work. */
+  const helpersByCard = useMemo(() => {
+    const lists = new Map<string, Helper[]>();
+    const add = (card: string, helper: Helper) =>
+      lists.set(card, [...(lists.get(card) ?? []), helper]);
+    const asked = new Set(
+      goals
+        .filter((goal) => goal.status !== "paused")
+        .flatMap(ownerNeeds)
+        .filter(blocks)
+        .map((need) => need.task?.threadId),
+    );
+    for (const [id, card] of Object.entries(snapshot?.helpers ?? {})) {
+      const shell = shellById.get(id);
+      const status = getShellStatus(shell, Boolean(snapshot?.frozen[id]));
+      const unloaded = unloadedSession(goals, id);
+      const needs = status.kind === "needs_input" || asked.has(id);
+      add(card, {
+        id,
+        title: shell?.title ?? unloaded?.title ?? "Session",
+        label:
+          needs && status.kind !== "needs_input"
+            ? "Needs your answer"
+            : sessionState(status, taskOfSession(goals, id), unloaded).label,
+        tone: needs
+          ? "needs"
+          : status.kind === "failed" || status.kind === "working"
+            ? status.kind
+            : "quiet",
+        session: true,
+      });
+    }
+    const cards = new Set(snapshot?.nodes.map((n) => n.nodeId));
+    for (const shell of shellById.values()) {
+      if (shell.lineage?.relationshipToParent !== "subagent" || !shell.lineage.parentThreadId)
+        continue;
+      const card = nodeOfThread(shell.lineage.parentThreadId);
+      const status = getShellStatus(shell, false);
+      if (!cards.has(card) || (status.kind !== "working" && status.kind !== "needs_input"))
+        continue;
+      add(card, {
+        id: shell.id,
+        title: shell.title,
+        label: status.label,
+        tone: status.kind === "working" ? "working" : "needs",
+        session: false,
+      });
+    }
+    return new Map([...lists].map(([card, list]) => [card, sortHelpers(list)]));
+  }, [goals, nodeOfThread, shellById, snapshot]);
   const threadOfNode = (nodeId: string) => snapshot?.legacyMeta[nodeId]?.threadId ?? nodeId;
   const managerId = goalBoard?.managerId ?? null;
   const managerNode = managerId ? nodeOfThread(managerId) : null;
@@ -2811,6 +2888,8 @@ export function NodeGraphPage() {
     }
   };
 
+  // The map covers the page, so a list on a card opens inside the map to be above it.
+  const [popups, setPopups] = useState<HTMLElement | null>(null);
   const nodeTitle = (nodeId: string) =>
     shellById.get(threadOfNode(nodeId))?.title ??
     snapshot?.legacyMeta[nodeId]?.title ??
@@ -3151,6 +3230,7 @@ export function NodeGraphPage() {
 
   return createPortal(
     <div
+      ref={setPopups}
       onClick={!isPopout ? closeModal : undefined}
       className={cn(
         "fixed inset-0 z-[200]",
@@ -3728,7 +3808,13 @@ export function NodeGraphPage() {
               const isLinkTarget =
                 linkPreview?.target === node.nodeId ||
                 (goalDrag?.over?.kind === "card" && goalDrag.over.id === node.nodeId);
-              const status = getShellStatus(liveShell, isFrozen);
+              const helpers = helpersByCard.get(node.nodeId) ?? [];
+              const own = getShellStatus(liveShell, isFrozen);
+              // A helper has no card of its own to turn amber, so its lead's card does.
+              const status =
+                helpers[0]?.tone === "needs" && own.kind !== "needs_input" && !isFrozen
+                  ? { ...own, ...NEEDS_YOU, label: "Helper asks" }
+                  : own;
               const badge = providerBadge(liveShell?.providerInstanceId ?? legacy?.flavor);
               const unloaded = liveShell
                 ? null
@@ -3749,18 +3835,9 @@ export function NodeGraphPage() {
                   ? nodeOfThread(inspectedThread) === node.nodeId
                   : trace?.sessions.includes(node.nodeId);
               const primary = links.find((dot) => dot.goal.id === work?.goal.id) ?? links[0];
-              // A running turn or a frozen session says more than its paused task.
-              const resting = work?.paused && !status.pingClass && !isFrozen;
-              // A quiet session says what its task waits for.
-              const waits =
-                !resting && (status.kind === "idle" || status.kind === "saved")
-                  ? (work?.task.wait ?? null)
-                  : null;
-              const nodeLabel = resting
-                ? "Paused"
-                : waits
-                  ? shortWait(waits)
-                  : ((status.kind === "saved" ? unloaded?.label : null) ?? status.label);
+              const { label, waits } = sessionState(status, work, unloaded);
+              // The list next to it has the number of subagents.
+              const nodeLabel = helpers.length ? label.replace(/ · \d+ sub$/, "") : label;
 
               return (
                 <div
@@ -3912,8 +3989,8 @@ export function NodeGraphPage() {
                       >
                         {nodeLabel}
                       </span>
-                      {/* The pause button needs the room, and the state matters more. */}
-                      {recency && !work ? (
+                      {/* The pause button and the helpers need the room, and the state matters more. */}
+                      {recency && !work && !helpers.length ? (
                         <>
                           <span className="shrink-0 text-slate-600">·</span>
                           <span className="shrink-0 tabular-nums text-[11px] text-slate-400">
@@ -3923,6 +4000,22 @@ export function NodeGraphPage() {
                       ) : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-[5px]">
+                      <CardHelpers
+                        container={popups}
+                        helpers={helpers}
+                        onOpen={(id) => {
+                          const env = shellById.get(id)?.environmentId ?? defaultEnvironmentId;
+                          if (env) openThreadTarget(env, id);
+                        }}
+                        onShowCard={(id) =>
+                          void nodeGraphApi
+                            .addNode(id, { workspaceId: selectedWorkspaceId })
+                            .then((next) => setSnapshot(next))
+                            .catch((err) =>
+                              setError(err instanceof Error ? err.message : String(err)),
+                            )
+                        }
+                      />
                       {work && (work.paused || work.task.status !== "waiting") ? (
                         <TaskPause goal={work.goal} task={work.task} onCard />
                       ) : null}
@@ -4028,6 +4121,17 @@ export function NodeGraphPage() {
                       (a) => a.childId === targetId && a.status === "active",
                     ) ?? null)
                   : null;
+                const leadId = (() => {
+                  if (!targetId || hasOwner || Object.values(snapshot?.helpers ?? {}).includes(targetId))
+                    return null;
+                  const task = goals
+                    .flatMap((goal) => goal.tasks)
+                    .find((t) => t.temporary && t.under && t.threadId === threadOfNode(targetId));
+                  const lead = task?.under ? nodeOfThread(task.under) : null;
+                  return lead !== targetId && snapshot?.nodes.some((n) => n.nodeId === lead)
+                    ? lead
+                    : null;
+                })();
                 const inFrame = targetId
                   ? annotations.some((a) => a.members?.includes(targetId))
                   : false;
@@ -4345,6 +4449,25 @@ export function NodeGraphPage() {
                           >
                             <SquareIcon className="size-3.5 text-slate-400" />
                             <span>Remove from frame</span>
+                          </button>
+                        ) : null}
+
+                        {leadId ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null);
+                              void nodeGraphApi
+                                .foldNode(targetId, leadId, selectedWorkspaceId)
+                                .then((next) => setSnapshot(next))
+                                .catch((err) =>
+                                  setError(err instanceof Error ? err.message : String(err)),
+                                );
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            <UsersIcon className="size-3.5 text-muted-foreground" />
+                            <span className="truncate">List on {nodeTitle(leadId)}</span>
                           </button>
                         ) : null}
 

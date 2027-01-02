@@ -123,7 +123,7 @@ const runtime: GoalRuntime = {
     Effect.sync(() => {
       const id = `new-${sessions.size}`;
       sessions.set(id, idle);
-      placed.push([id, { near: input.near, beside: input.beside }]);
+      placed.push([id, { near: input.near, beside: input.beside, lead: input.lead }]);
       return id;
     }),
   place: (id, hints) => Effect.sync(() => void placed.push([id, hints])),
@@ -471,6 +471,34 @@ describe("goal engine", () => {
     await tick();
     expect(placed).toContainEqual(["a", { near: [], beside: "manager" }]);
     expect(placed.find(([id]) => id.startsWith("new-"))?.[1].near?.[0]).toBe("a");
+  });
+
+  it("gives every new worker a lead when its goal has one", async () => {
+    const lead = (id: string) => store.getTask(id)!.under;
+    const g = goal();
+    task(g, "first", { threadId: "a" });
+    const b = task(g, "second", { threadId: "b" });
+    const any = task(g, "any", { temporary: true });
+    await tick();
+    expect(lead(any.id)).toBe("a");
+    expect(placed.find(([id]) => id === store.getTask(any.id)!.threadId)?.[1].lead).toBe("a");
+    store.updateTask(b.id, { status: "done" });
+    const after = task(g, "after", { temporary: true, after: [b.id] });
+    await tick();
+    expect(lead(after.id)).toBe("b");
+
+    const named = store.createGoal({ title: "N", result: "n", approach: "Project session: a. Go." });
+    approveGoal(store, named, "go", "manager");
+    const first = task(named, "named", { temporary: true });
+    const own = goal();
+    const alone = task(own, "alone", { temporary: true });
+    await tick();
+    const next = task(own, "next", { temporary: true });
+    await tick();
+    expect(lead(next.id)).toBe(store.getTask(alone.id)!.threadId);
+    expect(lead(first.id)).toBe("a");
+    expect(store.getTask(alone.id)!.threadId).not.toBeNull();
+    expect(lead(alone.id)).toBeNull();
   });
 
   it("routes a task timer to the manager once without authorizing a change", async () => {

@@ -461,7 +461,20 @@ export const layerT3NodeGraphRoutes = Layer.mergeAll(
         workspaceId: typeof body.workspaceId === "string" ? body.workspaceId : null,
         x: typeof body.x === "number" ? body.x : null,
         y: typeof body.y === "number" ? body.y : null,
+        // The owner asks for it here, so a session listed on another card gets its own.
+        card: true,
       }),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/foreman/node-graph/nodes/fold",
+    handleRoute((store, body) =>
+      store.foldNode(
+        String(body.nodeId ?? ""),
+        String(body.lead ?? ""),
+        typeof body.workspaceId === "string" ? body.workspaceId : null,
+      ),
     ),
   ),
   HttpRouter.add(

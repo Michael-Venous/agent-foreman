@@ -112,6 +112,8 @@ export interface NodeGraphSnapshot {
   readonly workspaceId: string;
   readonly workspaces: readonly NodeWorkspace[];
   readonly nodes: readonly NodeMember[];
+  /** Sessions without a card of their own, each with the card of the session it helps. */
+  readonly helpers: Readonly<Record<string, string>>;
   readonly edges: readonly NodeEdge[];
   readonly junctions: readonly NodeJunction[];
   readonly annotations: readonly NodeAnnotation[];
@@ -330,6 +332,7 @@ export class T3NodeGraphStore {
     `);
 
     this.ensureEdgeReportModeColumn();
+    this.ensureLeadColumn();
     this.ensureDefaultWorkspace();
     this.autoImportHapiIfEmpty();
   }
@@ -343,6 +346,15 @@ export class T3NodeGraphStore {
         "ALTER TABLE node_edges ADD COLUMN report_mode TEXT NOT NULL DEFAULT 'on_assignment'",
       );
     }
+  }
+
+  /** An older server ignores the column and shows every session as a card again. */
+  private ensureLeadColumn(): void {
+    const cols = this.db.prepare("PRAGMA table_info(node_members)").all() as Array<{
+      name?: string;
+    }>;
+    if (!cols.some((c) => c.name === "lead_id"))
+      this.db.exec("ALTER TABLE node_members ADD COLUMN lead_id TEXT");
   }
 
   getMeta(key: string): string | null {
@@ -1207,18 +1219,26 @@ export class T3NodeGraphStore {
       updatedAt: w.updated_at,
     }));
 
-    const nodes = (
+    const members = (
       this.db
         .prepare(
-          "SELECT node_id, x, y, added_at FROM node_members WHERE workspace_id = ? ORDER BY added_at ASC",
+          "SELECT node_id, x, y, added_at, lead_id FROM node_members WHERE workspace_id = ? ORDER BY added_at ASC",
         )
         .all(workspaceId) as Array<{
         node_id: string;
         x: number | null;
         y: number | null;
         added_at: number;
+        lead_id: string | null;
       }>
-    ).map((n) => ({
+    );
+    // Without its lead's card, a helper would be nowhere, so it shows as a card.
+    const cards = new Set(members.filter((m) => m.lead_id === null).map((m) => m.node_id));
+    const helps = (m: (typeof members)[number]) => m.lead_id !== null && cards.has(m.lead_id);
+    const helpers = Object.fromEntries(
+      members.filter(helps).map((m) => [m.node_id, m.lead_id!]),
+    );
+    const nodes = members.filter((m) => !helps(m)).map((n) => ({
       nodeId: n.node_id,
       x: typeof n.x === "number" && Number.isFinite(n.x) ? n.x : null,
       y: typeof n.y === "number" && Number.isFinite(n.y) ? n.y : null,
@@ -1304,6 +1324,7 @@ export class T3NodeGraphStore {
       workspaceId,
       workspaces,
       nodes,
+      helpers,
       edges,
       junctions,
       annotations,
@@ -1346,7 +1367,8 @@ export class T3NodeGraphStore {
 
   /**
    * Adds a session. Without a position it goes where it belongs: every way to create a session
-   * ends here, and a node that has a place keeps it.
+   * ends here, and a node that has a place keeps it. With a `lead` on this graph it is listed on
+   * that card instead, until someone asks for a `card`.
    */
   public addNode(
     nodeId: string,
@@ -1354,15 +1376,44 @@ export class T3NodeGraphStore {
       readonly workspaceId?: string | null;
       readonly x?: number | null;
       readonly y?: number | null;
+      readonly card?: boolean;
     },
   ): NodeGraphSnapshot {
     const workspaceId = this.resolveWorkspaceId(options?.workspaceId);
+    const { nodes, helpers } = this.getSnapshot(workspaceId);
+    const helped = helpers[nodeId];
+    if (helped !== undefined && !options?.card) return this.getSnapshot(workspaceId);
+    const lead = options?.lead && (helpers[options.lead] ?? options.lead);
+    if (
+      lead &&
+      helped === undefined &&
+      lead !== nodeId &&
+      nodes.some((n) => n.nodeId === lead) &&
+      !nodes.some((n) => n.nodeId === nodeId)
+    ) {
+      this.db
+        .prepare(
+          `INSERT INTO node_members (workspace_id, node_id, added_at, lead_id) VALUES (?, ?, ?, ?)
+           ON CONFLICT(workspace_id, node_id) DO UPDATE SET lead_id = excluded.lead_id`,
+        )
+        .run(workspaceId, nodeId, Date.now(), lead);
+      this.touchWorkspace(workspaceId);
+      return this.getSnapshot(workspaceId);
+    }
     this.atomic(() => {
+      if (helped !== undefined)
+        this.db
+          .prepare(
+            "UPDATE node_members SET lead_id = NULL, x = NULL, y = NULL WHERE workspace_id = ? AND node_id = ?",
+          )
+          .run(workspaceId, nodeId);
       const graph = this.placedGraph(workspaceId);
       const [x, y] = [options?.x, options?.y];
       const given = Number.isFinite(x) && Number.isFinite(y) ? { x: x!, y: y! } : null;
       const place =
-        given || graph.positions[nodeId] ? null : placeNode(graph, nodeId, options);
+        given || graph.positions[nodeId]
+          ? null
+          : placeNode(graph, nodeId, helped === undefined ? options : { near: [helped] });
       const at = given ?? place?.at ?? null;
       this.db
         .prepare(
@@ -1379,6 +1430,32 @@ export class T3NodeGraphStore {
     return this.getSnapshot(workspaceId);
   }
 
+  /** Takes a card off the map and lists its session on the card of the one it helps. */
+  public foldNode(
+    nodeId: string,
+    lead: string,
+    workspaceId?: string | null,
+  ): NodeGraphSnapshot {
+    const ws = this.resolveWorkspaceId(workspaceId);
+    const { nodes, helpers, edges } = this.getSnapshot(ws);
+    const card = (id: string) => nodes.some((n) => n.nodeId === id);
+    if (!card(nodeId) || !card(lead) || nodeId === lead)
+      throw new Error("Choose two different sessions that have a card on this map.");
+    if (Object.values(helpers).includes(nodeId))
+      throw new Error("This session has helpers of its own, so it keeps its card.");
+    if (edges.some((e) => e.owner === nodeId || e.child === nodeId))
+      throw new Error("This session has a wire, so it keeps its card.");
+    this.atomic(() => {
+      const graph = this.placedGraph(ws);
+      this.db
+        .prepare("UPDATE node_members SET lead_id = ? WHERE workspace_id = ? AND node_id = ?")
+        .run(lead, ws, nodeId);
+      this.writeFrames(ws, graph.annotations, removeFromFrames(graph, [nodeId]));
+      this.touchWorkspace(ws);
+    });
+    return this.getSnapshot(ws);
+  }
+
   public removeNodes(nodeIds: readonly string[], workspaceId?: string | null): NodeGraphSnapshot {
     const ws = this.resolveWorkspaceId(workspaceId);
     const removeMember = this.db.prepare(
@@ -1390,6 +1467,10 @@ export class T3NodeGraphStore {
     const removeRoute = this.db.prepare(
       "DELETE FROM node_edge_routes WHERE workspace_id = ? AND child_id = ?",
     );
+    // Helpers that stay get a card before their lead's card goes.
+    for (const [helper, lead] of Object.entries(this.getSnapshot(ws).helpers))
+      if (nodeIds.includes(lead) && !nodeIds.includes(helper))
+        this.addNode(helper, { workspaceId: ws, card: true });
     for (const id of nodeIds) {
       if (!id) continue;
       removeMember.run(ws, id);
@@ -1647,11 +1728,11 @@ export class T3NodeGraphStore {
     if (cloneFromWorkspaceId) {
       const source = this.resolveWorkspaceId(cloneFromWorkspaceId);
       for (const row of this.db
-        .prepare("SELECT node_id, x, y, added_at FROM node_members WHERE workspace_id = ?")
-        .all(source) as Array<{ node_id: string; x: number | null; y: number | null; added_at: number }>) {
+        .prepare("SELECT node_id, x, y, added_at, lead_id FROM node_members WHERE workspace_id = ?")
+        .all(source) as Array<{ node_id: string; x: number | null; y: number | null; added_at: number; lead_id: string | null }>) {
         this.db
-          .prepare("INSERT INTO node_members (workspace_id, node_id, x, y, added_at) VALUES (?, ?, ?, ?, ?)")
-          .run(id, row.node_id, row.x, row.y, row.added_at);
+          .prepare("INSERT INTO node_members (workspace_id, node_id, x, y, added_at, lead_id) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(id, row.node_id, row.x, row.y, row.added_at, row.lead_id);
       }
       for (const row of this.db
         .prepare("SELECT child_id, owner_id, created_at, created_by FROM node_edges WHERE workspace_id = ?")

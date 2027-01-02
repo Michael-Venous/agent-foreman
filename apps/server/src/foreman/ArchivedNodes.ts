@@ -46,10 +46,10 @@ function removableNodes(
   workspaceId: string | null,
   finished: ReadonlySet<string>,
 ): readonly ArchivedNode[] {
-  const { nodes, edges, assignments } = graph.getSnapshot(workspaceId);
+  const { nodes, helpers, edges, assignments } = graph.getSnapshot(workspaceId);
   const archived = new Set(listArchivedThreadIds(graph.stateDir));
   const runs = activeRuns(graph.stateDir);
-  const onGraph = new Set(nodes.map((n) => n.nodeId));
+  const onGraph = new Set([...nodes.map((n) => n.nodeId), ...Object.keys(helpers)]);
   const why = (id: string): string | null => {
     const frozen = graph.getFrozen(id);
     if (frozen) return `frozen${frozen.reason ? `: ${frozen.reason}` : ""}`;
@@ -98,11 +98,13 @@ export function removeArchivedNodes(
 export function finishedWorkers(graph: T3NodeGraphStore, goals: GoalStore) {
   const workers = new Map<string, number>();
   for (const workspace of graph.getSnapshot().workspaces) {
-    for (const { nodeId } of graph.getSnapshot(workspace.id).nodes) {
+    const { nodes, helpers } = graph.getSnapshot(workspace.id);
+    for (const nodeId of [...nodes.map((n) => n.nodeId), ...Object.keys(helpers)]) {
       if (!nodeId.startsWith("goal-session:") || workers.has(nodeId)) continue;
       const tasks = goals.tasksOfThread(nodeId);
-      if (!tasks.length || !tasks.every((t) => t.temporary && t.status === "done" && !t.pause))
-        continue;
+      const over = (t: (typeof tasks)[number]) =>
+        t.temporary && (t.status === "done" || t.status === "cancelled") && !t.pause;
+      if (!tasks.length || !tasks.every(over)) continue;
       if (goals.jobWaitsOf(nodeId).length) continue;
       workers.set(nodeId, Math.max(...tasks.map((t) => t.updatedAt)));
     }
@@ -127,8 +129,10 @@ export function pruneTemporaryNodes(
   };
   const removed = new Set<string>();
   for (const { id: workspaceId } of graph.getSnapshot().workspaces) {
-    const { nodes, edges, annotations, legacyMeta } = graph.getSnapshot(workspaceId);
-    const ours = new Set(nodes.map((n) => n.nodeId).filter(temporary));
+    const { nodes, helpers, edges, annotations, legacyMeta } = graph.getSnapshot(workspaceId);
+    const ours = new Set(
+      [...nodes.map((n) => n.nodeId), ...Object.keys(helpers)].filter(temporary),
+    );
     if (ours.size === 0) continue;
     const all = goals.listGoals();
     const lasting = new Set([
@@ -136,13 +140,18 @@ export function pruneTemporaryNodes(
       ...all.map((g) => g.managerId),
       goals.getMeta("manager"),
     ]);
-    const nodeOf = threadNodes(new Set(nodes.map((n) => n.nodeId)), legacyMeta);
+    const nodeOf = threadNodes(new Set(nodes.map((n) => n.nodeId)), legacyMeta, helpers);
     const holder = holders(annotations);
     const gone = new Set<string>();
     const home = (goal: Goal) =>
       homeFrame(goals.listTasks(goal.id), nodeOf, (id) => (gone.has(id) ? null : holder(id)));
-    for (const { nodeId, keptBecause } of removableNodes(graph, goals, workspaceId, finished)) {
+    // Helpers first, because a card stays while one of its helpers does.
+    const leaving = removableNodes(graph, goals, workspaceId, finished).toSorted(
+      (a, b) => Number(b.nodeId in helpers) - Number(a.nodeId in helpers),
+    );
+    for (const { nodeId, keptBecause } of leaving) {
       if (keptBecause !== null || !ours.has(nodeId) || lasting.has(nodeId)) continue;
+      if (Object.entries(helpers).some(([id, lead]) => lead === nodeId && !gone.has(id))) continue;
       const mine = new Set(goals.tasksOfThread(nodeId).map((t) => t.goalId));
       const open = all.filter((g) => mine.has(g.id) && g.status !== "done");
       const before = open.map(home);

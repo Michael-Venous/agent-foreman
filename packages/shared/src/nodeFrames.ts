@@ -319,11 +319,13 @@ export function holders(annotations: readonly NodeAnnotation[]): (member: string
 export function threadNodes(
   nodes: ReadonlySet<string>,
   legacyMeta: Readonly<Record<string, { readonly threadId: string | null }>>,
+  /** Sessions without a card, each with the card that lists it. */
+  helpers: Readonly<Record<string, string>> = {},
 ): (threadId: string) => string {
   const linked = new Map<string, string>();
   for (const [nodeId, { threadId }] of Object.entries(legacyMeta))
     if (threadId && nodes.has(nodeId) && !nodes.has(threadId)) linked.set(threadId, nodeId);
-  return (threadId) => linked.get(threadId) ?? threadId;
+  return (threadId) => linked.get(threadId) ?? helpers[threadId] ?? threadId;
 }
 
 /** The frame most of a goal's work is in, by the nodes of its sessions. */

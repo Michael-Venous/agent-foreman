@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
+import "~/index.css";
 import { render } from "../../../test/render";
 import type { NodeGraphSnapshot } from "./nodeGraphApi";
 
 const mocks = vi.hoisted(() => ({
-  shells: [] as ReadonlyArray<never>,
+  shells: [] as ReadonlyArray<unknown>,
   listeners: new Set<() => void>(),
   readGraph: vi.fn(),
+  addNode: vi.fn(),
   goals: [] as ReadonlyArray<unknown>,
 }));
 vi.mock("@tanstack/react-router", async (original) => ({
@@ -36,7 +38,7 @@ vi.mock("~/state/threads", () => ({ threadEnvironment: {} }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("./nodeGraphApi", async (original) => ({
   ...(await original<typeof import("./nodeGraphApi")>()),
-  nodeGraphApi: { get: mocks.readGraph },
+  nodeGraphApi: { get: mocks.readGraph, addNode: mocks.addNode },
   requestJson: vi.fn(async () => ({ goals: mocks.goals })),
 }));
 
@@ -81,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   mocks.goals = [];
+  mocks.shells = [];
   localStorage.removeItem(viewKey());
   frames = [];
 });
@@ -246,4 +249,68 @@ it("remembers the wire preference across other grid changes", async () => {
   } finally {
     localStorage.removeItem(key);
   }
+});
+
+it("lists helpers on their lead's card and turns it amber when one needs the owner", async () => {
+  const workspaceId = `map-${map}`;
+  const shell = (id: string, title: string, more: object = {}) => ({
+    ...{ id, title, environmentId: "env-1", archivedAt: null, providerInstanceId: "claude" },
+    ...{ latestRun: null, runtime: null, lineage: {}, createdAt: "2027-01-01T00:00:00Z" },
+    ...{ updatedAt: "2027-01-01T00:00:00Z", ...more },
+  });
+  const sub = { parentThreadId: "lead", relationshipToParent: "subagent" };
+  const busy = { runtime: { status: "running" } };
+  const shells = (asks: boolean) => [
+    shell("lead", "Cars", { runningSubagentCount: 1 }),
+    shell("quiet", "Check the paint"),
+    shell("asks", "Render the cut", { hasPendingUserInput: asks }),
+    shell("sub", "Read the log", { lineage: sub, ...busy }),
+    shell("old-sub", "Finished earlier", { lineage: sub }),
+  ];
+  mocks.shells = shells(false);
+  const base = { ...graph, activeWorkspaceId: workspaceId, workspaceId };
+  const nodes = [{ nodeId: "lead", x: 0, y: 0, addedAt: 1 }];
+  mocks.readGraph.mockResolvedValue({ ...base, nodes, helpers: { quiet: "lead", asks: "lead" } });
+  mocks.addNode.mockResolvedValue({
+    ...{ ...base, helpers: { asks: "lead" } },
+    nodes: [...nodes, { nodeId: "quiet", x: 220, y: 0, addedAt: 2 }],
+  });
+  const { screen } = await openMap();
+  await using _ = screen;
+  vi.mocked(window.requestAnimationFrame).mockRestore();
+  const count = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLButtonElement>("[data-card-helpers]");
+    if (!found) throw new Error("no helpers");
+    return found;
+  });
+  const card = () => document.querySelector("[data-node-id='lead']")!;
+  expect(document.querySelectorAll("[data-node-id]")).toHaveLength(1);
+  expect(count.textContent).toBe("3");
+  expect(count.dataset.cardHelpers).toBe("working");
+  expect(card().textContent).toContain("Working");
+  expect(card().textContent).not.toContain("sub");
+
+  flushSync(() => {
+    mocks.shells = shells(true);
+    for (const listener of mocks.listeners) listener();
+  });
+  expect(count.dataset.cardHelpers).toBe("needs");
+  expect(card().textContent).toContain("Helper asks");
+
+  count.click();
+  const rows = await vi.waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLElement>("[data-helper]")];
+    if (!found.length) throw new Error("no list");
+    return found;
+  });
+  // The list is in front of the map, which covers the page.
+  await vi.waitFor(() => {
+    const { left, top } = rows[0]!.getBoundingClientRect();
+    expect(rows[0]!.contains(document.elementFromPoint(left + 12, top + 12))).toBe(true);
+  });
+  expect(rows.map((row) => row.dataset.helper)).toEqual(["asks", "sub", "quiet"]);
+  expect(document.querySelector("[aria-label='Show Read the log as a card']")).toBeNull();
+  document.querySelector<HTMLElement>("[aria-label='Show Check the paint as a card']")!.click();
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-node-id]")).toHaveLength(2));
+  expect(mocks.addNode).toHaveBeenCalledWith("quiet", expect.anything());
 });

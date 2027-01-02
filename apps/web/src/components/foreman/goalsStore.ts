@@ -33,6 +33,8 @@ export interface GoalTask {
   readonly brief: string;
   readonly threadId: string | null;
   readonly temporary: boolean;
+  /** The session it helps. */
+  readonly under?: string | null;
   readonly after: readonly string[];
   readonly ownerGate: boolean;
   /** Devices it can use, best first. Null when nobody said. */
@@ -270,7 +272,7 @@ const set = (patch: Partial<State>) => {
   state = { ...state, ...patch };
   for (const listener of listeners) listener();
 };
-type Frames = Pick<NodeGraphSnapshot, "nodes" | "annotations" | "legacyMeta">;
+type Frames = Pick<NodeGraphSnapshot, "nodes" | "helpers" | "annotations" | "legacyMeta">;
 let frames: Frames | null = null;
 let rawFrames = "";
 /** Open graphs. They hand over their frames, so the panel doesn't read them again. */
@@ -280,7 +282,11 @@ const treeOf = (board: GoalBoard | null) =>
     ? goalTree(
         board.goals,
         frames.annotations,
-        threadNodes(new Set(frames.nodes.map((n) => n.nodeId)), frames.legacyMeta),
+        threadNodes(
+          new Set(frames.nodes.map((n) => n.nodeId)),
+          frames.legacyMeta,
+          frames.helpers,
+        ),
       )
     : null;
 
@@ -290,6 +296,7 @@ export function receiveFrames(graph: Frames) {
     graph.nodes.map((n) => n.nodeId),
     graph.annotations.filter((a) => a.kind === "frame"),
     graph.legacyMeta,
+    graph.helpers,
   ]);
   if (next === rawFrames) return;
   rawFrames = next;

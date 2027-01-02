@@ -22,6 +22,52 @@ afterEach(() => {
 });
 
 describe("T3NodeGraphStore", () => {
+  it("lists a helper on its lead's card, gives it a card when asked, and folds it back", () => {
+    const dir = makeTempDir();
+    const path = join(dir, "graph.sqlite");
+    const store = new T3NodeGraphStore(path, join(dir, "missing-hapi.db"));
+    const cards = () => store.getSnapshot().nodes.map((n) => n.nodeId).toSorted();
+    const frame = () => store.getSnapshot().annotations.find((a) => a.id === "f")!;
+    try {
+      store.addNode("lead", { x: 20, y: 40 });
+      store.upsertAnnotation({
+        ...{ id: "f", kind: "frame", text: "Cars", color: "blue", members: ["lead"] },
+        ...{ x: 0, y: 0, width: 240, height: 140 },
+      });
+      const before = frame();
+      store.addNode("helper", { near: ["lead"], lead: "lead" });
+      // Creating its session places it again, which changes nothing.
+      store.addNode("helper", { near: [] });
+      expect(cards()).toEqual(["lead"]);
+      expect(store.getSnapshot().helpers).toEqual({ helper: "lead" });
+      expect(frame()).toEqual(before);
+      // It still counts as on the graph, so no cleanup takes it for a forgotten session.
+      expect(store.getGraphMembershipMap().workspacesByThreadId.has("helper")).toBe(true);
+
+      store.addNode("helper", { card: true });
+      expect(cards()).toEqual(["helper", "lead"]);
+      expect(store.getSnapshot().helpers).toEqual({});
+      expect(frame().members).toContain("helper");
+      expect(() => store.foldNode("helper", "helper")).toThrow();
+      store.foldNode("helper", "lead");
+      expect(cards()).toEqual(["lead"]);
+      expect(frame().members).toEqual(["lead"]);
+
+      // A helper's own helper goes on the card that is there.
+      store.addNode("deeper", { lead: "helper" });
+      expect(store.getSnapshot().helpers).toEqual({ helper: "lead", deeper: "lead" });
+      expect(() => store.foldNode("lead", "helper")).toThrow();
+      store.addNode("other", { lead: "nowhere" });
+      expect(cards()).toEqual(["lead", "other"]);
+
+      // Nothing disappears with its lead, and an older server reads the same rows as cards.
+      store.removeNodes(["lead"]);
+      expect(cards()).toEqual(["deeper", "helper", "other"]);
+    } finally {
+      store.close();
+    }
+  });
+
   it("manages workspaces, nodes, layout, DAG edges with cycle prevention, annotations, junctions, and freeze state", () => {
     const dir = makeTempDir();
     const store = new T3NodeGraphStore(join(dir, "graph.sqlite"), join(dir, "missing-hapi.db"));

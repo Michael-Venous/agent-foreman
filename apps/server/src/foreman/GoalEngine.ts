@@ -166,6 +166,7 @@ export interface GoalRuntime extends GoalMail {
     readonly model: GoalTask["model"];
     readonly near: readonly string[];
     readonly beside: string | null;
+    readonly lead: string | null;
   }) => Effect.Effect<string, Error>;
   /** Shows a session on the node graph with the ones it belongs to, unless it has a place. */
   readonly place: (threadId: string, hints: PlaceHints) => Effect.Effect<void>;
@@ -826,6 +827,38 @@ const changedKey = (taskId: string, what: "part" | "goal") => `changed-${what}:$
 const pausedKey = (taskId: string) => `paused:${taskId}`;
 /** Set to the round of a task while its goal is paused, until its session is told to go on. */
 const restKey = (taskId: string) => `rest:${taskId}`;
+/**
+ * The session a temporary one works for: as the manager said, or else the lasting one in its goal,
+ * first one whose work it continues, or the project session its approach names. In a goal without
+ * those, the first temporary one leads. Without any it is on its own, and keeps a card.
+ */
+export function leadOf(
+  store: GoalStore,
+  goal: Goal,
+  task: GoalTask,
+  manager: string | null,
+): string | null {
+  if (task.under) return task.under;
+  const others = store
+    .listTasks(goal.id)
+    .filter(
+      (t) =>
+        t.id !== task.id &&
+        t.threadId !== null &&
+        t.threadId !== manager &&
+        t.threadId !== task.threadId &&
+        t.status !== "cancelled",
+    );
+  const lasting = others.filter((t) => !t.temporary);
+  const before = new Set(waitsFor(store, task.id));
+  return (
+    (lasting.find((t) => before.has(t.id)) ?? lasting[0])?.threadId ??
+    /\bProject session: *([\w:-]+)/.exec(goal.approach)?.[1] ??
+    others.find((t) => !t.under)?.threadId ??
+    null
+  );
+}
+
 /** The temporary session of a task that already left the graph. */
 const awayKey = (taskId: string) => `away:${taskId}`;
 /** Answers that came in meanwhile. */
@@ -2120,6 +2153,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       .map((t) => t.id)
       .filter((id) => id !== manager && id !== task.threadId);
     const near = [...(task.under ? [task.under] : []), ...others];
+    const lead = leadOf(store, goal, task, manager);
     if (task.threadId === null || session === null) {
       const like = manager ?? near[0];
       if (!like) return setWait(task, "Choose a manager session first");
@@ -2133,15 +2167,20 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           model: task.model,
           near,
           beside: manager,
+          lead,
         }),
       );
       if (threadId === null) return;
-      store.updateTask(task.id, { threadId, temporary: true, nudges: 0 });
+      store.updateTask(task.id, { threadId, temporary: true, nudges: 0, under: lead });
       return yield* begin(goal, store.getTask(task.id)!, false);
     }
 
     if (manager && manager !== task.threadId)
-      yield* runtime.place(task.threadId, { near, beside: manager });
+      yield* runtime.place(task.threadId, {
+        near,
+        beside: manager,
+        ...(task.temporary ? { lead } : {}),
+      });
 
     const context = resolveContext(store, task);
     if (context === "keep" || !session.hasHistory) return yield* begin(goal, task, false);
