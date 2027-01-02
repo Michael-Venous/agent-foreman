@@ -450,6 +450,10 @@ export const goalActionFields = {
   }),
   boundaries: text,
   approach: text,
+  managerNote: text.annotate({
+    description:
+      "Private note visible only to the owner and goals manager; never shown to worker sessions.",
+  }),
   agreed: texts.annotate({
     description: "Absolute paths (or path.md#Heading) of agreed plans kept for comparison.",
   }),
@@ -855,6 +859,8 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         return yield* refuse("A goal needs a title and a result.");
       if ((input.outcome !== undefined || input.handoff !== undefined) && !manages)
         return yield* refuse("Only the manager or owner can route the final handoff.");
+      if (input.managerNote !== undefined && !manages)
+        return yield* refuse("Only the manager or owner can edit the private manager note.");
       if (
         input.outcome !== undefined &&
         (!target ||
@@ -944,6 +950,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         result: input.result?.trim() || undefined,
         boundaries: input.boundaries,
         approach: input.approach,
+        managerNote: input.managerNote,
         check: input.check,
         after: input.after,
         place: input.place,
@@ -1681,6 +1688,7 @@ export function describeGoals(
   names: Names = new Map(),
   full = false,
   loans: ReturnType<typeof loansOf> = {},
+  forManager = false,
 ): string {
   if (views.length === 0) return "No goals yet.";
   const doneLimit = full ? 5 : 3;
@@ -1742,6 +1750,9 @@ export function describeGoals(
                 : []),
               ...(view.boundaries ? [`  Boundaries: ${view.boundaries}`] : []),
               ...(view.approach ? [`  Approach: ${view.approach}`] : []),
+              ...(forManager && view.managerNote
+                ? [`  Manager note (private): ${view.managerNote}`]
+                : []),
               `  Rank ${view.rank}${view.after.length > 0 ? `, after ${view.after.join(", ")}` : ""}`,
             ]
           : [
@@ -1749,6 +1760,9 @@ export function describeGoals(
                 ? [
                     `  ${met}/${view.doneWhen.length} done-when met${partly > 0 ? `, ${partly} on some platforms` : ""}`,
                   ]
+                : []),
+              ...(forManager && view.managerNote
+                ? [`  Manager note (private): ${cut(view.managerNote, 200)}`]
                 : []),
               ...(view.after.length > 0 ? [`  after ${view.after.join(", ")}`] : []),
             ]),
@@ -1817,7 +1831,7 @@ export function describeChange(store: GoalStore, change: Change, names: Names = 
   if (!goal) return "Done.";
   return `${goal.id} [${goal.status}] ${goal.title} · rank ${goal.rank} · ${goal.doneWhen.length} done-when${
     goal.boundaries ? " · boundaries set" : ""
-  }${goal.after.length > 0 ? ` · after ${goal.after.join(", ")}` : ""}${
+  }${goal.managerNote ? " · manager note set" : ""}${goal.after.length > 0 ? ` · after ${goal.after.join(", ")}` : ""}${
     change.note ? `\n  ${change.note}` : ""
   }`;
 }

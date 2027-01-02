@@ -304,7 +304,10 @@ export function wakeManager(
   about: readonly string[] = [],
 ): void {
   const manager = managerOf(store, goal);
-  if (manager) store.addWake(manager, `${goal.title} (${goal.id}): ${message}`, about);
+  const note = goal.managerNote.trim()
+    ? `\n  Manager note (private): ${goal.managerNote.trim()}`
+    : "";
+  if (manager) store.addWake(manager, `${goal.title} (${goal.id}): ${message}${note}`, about);
 }
 
 /** Everything a task or goal waits for: its own list and that of the goal around it. */

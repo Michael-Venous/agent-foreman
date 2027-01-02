@@ -101,17 +101,24 @@ const handlers = {
           ? yield* goalsFailure("Choose a task assigned to this session.")
           : { result };
       }
-      if (action === "board")
+      if (action === "board") {
+        const globalManager = goals.store.getMeta("manager");
+        const list = input.goalId
+          ? goals.store.listGoals({ goalId: input.goalId })
+          : goals.store.listGoals({ finished: 5 });
+        const forManager =
+          threadId === globalManager ||
+          (input.goalId !== undefined && list.some((g) => g.managerId === threadId));
         return {
           result: describeGoals(
-            input.goalId
-              ? goals.store.listGoals({ goalId: input.goalId })
-              : goals.store.listGoals({ finished: 5 }),
+            list,
             yield* goals.sessionNames,
             input.goalId !== undefined,
             loansOf(goals.store),
+            forManager,
           ),
         };
+      }
       if (action === "agreed") {
         const goal = goals.store.getGoal(input.goalId ?? "");
         return goal

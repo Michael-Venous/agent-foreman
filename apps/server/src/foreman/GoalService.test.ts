@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { applyReport, makeGoalEngine } from "./GoalEngine.ts";
+import { applyReport, makeGoalEngine, taskReferences, wakeManager } from "./GoalEngine.ts";
 import {
   describeChange,
   describeGoals,
@@ -996,4 +996,59 @@ it("caps older completed tasks and overview leftovers in describeGoals while kee
     s.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("keeps managerNote private to the owner and goals manager and hidden from worker sessions", async () => {
+  const secret = "Stretch goal: accept once compression plateaus even below 10x.";
+  const created = await act(
+    {
+      action: "save_goal",
+      title: "FWC compression",
+      result: "10x compression minimum",
+      doneWhen: ["10x smaller than VDB"],
+      managerNote: secret,
+    },
+    owner,
+  );
+  const goalId = created.goalId!;
+  await act({ action: "approve", goalId, text: "Approved" }, owner);
+  const task = await act(
+    { action: "save_task", goalId, title: "Build codec", sessionId: "worker" },
+    manager,
+  );
+  store.updateTask(task.taskId!, { status: "working" });
+  sent = [];
+
+  // Manager can update managerNote on an active approved goal without quoting owner or announcing to workers.
+  const updatedSecret = `${secret} Do not tell worker.`;
+  await act({ action: "save_goal", goalId, managerNote: updatedSecret }, manager);
+  expect(store.getGoal(goalId)!.managerNote).toBe(updatedSecret);
+  expect(sent).toEqual([]);
+
+  // Worker cannot set or overwrite managerNote.
+  await expect(
+    act({ action: "save_goal", goalId, managerNote: "hacked" }, worker),
+  ).rejects.toThrow();
+
+  // Board output hides managerNote by default (non-manager) and shows it when forManager is true.
+  const list = store.listGoals({ goalId });
+  expect(describeGoals(list, new Map(), false)).not.toContain(updatedSecret);
+  expect(describeGoals(list, new Map(), true)).not.toContain(updatedSecret);
+  expect(describeGoals(list, new Map(), false, {}, true)).toContain(
+    `Manager note (private): ${updatedSecret}`,
+  );
+  expect(describeGoals(list, new Map(), true, {}, true)).toContain(
+    `Manager note (private): ${updatedSecret}`,
+  );
+
+  // Worker task reference lookup never exposes managerNote.
+  for (const section of [undefined, "requirements", "scope", "history", "approach", "brief"]) {
+    const ref = taskReferences(store, "worker", task.taskId!, section);
+    expect(ref ?? "").not.toContain(updatedSecret);
+  }
+
+  // Manager wakes include the private note so Manager sees it even on cold wakeups.
+  wakeManager(store, store.getGoal(goalId)!, "Task plateaued.");
+  const wakes = store.listWakes();
+  expect(wakes.at(-1)?.text).toContain(`Manager note (private): ${updatedSecret}`);
 });

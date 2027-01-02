@@ -80,6 +80,8 @@ export interface Goal {
   readonly doneWhen: readonly GoalCriterion[];
   readonly boundaries: string;
   readonly approach: string;
+  /** Private note visible only to the owner and goals manager; never shown to worker sessions. */
+  readonly managerNote: string;
   readonly check: boolean;
   /** Goals that must be done before any of this one's tasks start. */
   readonly after: readonly string[];
@@ -399,6 +401,7 @@ const toGoal = (r: Row): Goal => ({
   })),
   boundaries: text(r.boundaries),
   approach: text(r.approach),
+  managerNote: text(r.manager_note),
   check: r.needs_check === 1,
   after: parse<string[]>(r.after_json, []),
   place: parse<GoalPlace | null>(r.place_json, null),
@@ -507,6 +510,7 @@ const GOAL_COLUMNS: Record<keyof GoalPatch, readonly [string, (v: never) => unkn
   doneWhen: ["done_when", (v) => JSON.stringify(v)],
   boundaries: ["boundaries", (v) => v],
   approach: ["approach", (v) => v],
+  managerNote: ["manager_note", (v) => v],
   check: ["needs_check", (v) => (v ? 1 : 0)],
   after: ["after_json", (v) => JSON.stringify(v)],
   place: ["place_json", (v) => (v === null ? null : JSON.stringify(v))],
@@ -664,6 +668,7 @@ export class GoalStore {
     this.addColumn("goal_tasks", "announced", "TEXT");
     this.addColumn("goals", "seen", "INTEGER NOT NULL DEFAULT 1");
     this.addColumn("goals", "accepted", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("goals", "manager_note", "TEXT NOT NULL DEFAULT ''");
     this.addColumn("goal_tasks", "build", "TEXT");
     this.addColumn("goal_tasks", "judge_json", "TEXT");
     this.addColumn("goal_tasks", "progress_json", "TEXT NOT NULL DEFAULT '{}'");

@@ -127,6 +127,7 @@ export interface Goal {
   readonly coverage?: Readonly<Record<string, readonly PlatformState[]>>;
   readonly boundaries: string;
   readonly approach: string;
+  readonly managerNote?: string;
   readonly check: boolean;
   /** Goals that must be done before this one starts. */
   readonly after: readonly string[];

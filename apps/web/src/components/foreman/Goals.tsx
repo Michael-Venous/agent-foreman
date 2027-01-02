@@ -626,6 +626,7 @@ export function GoalForm({
     result: goal?.result ?? "",
     boundaries: goal?.boundaries ?? "",
     approach: goal?.approach ?? "",
+    managerNote: goal?.managerNote ?? "",
   });
   // One box per requirement, so that a reworded one keeps its proof. The last box adds more.
   const [lines, setLines] = useState<ReadonlyArray<{ id: string | null; text: string }>>([
@@ -699,6 +700,11 @@ export function GoalForm({
       </Field>
       {area("boundaries", "Boundaries", "What must not happen or change")}
       {area("approach", "Suggested approach (optional)", "Ideas the session may use or ignore")}
+      {area(
+        "managerNote",
+        "Manager note (private)",
+        "Only you and the goals manager see this — hidden from worker sessions",
+      )}
       <label className="flex items-center gap-2 text-xs">
         <input type="checkbox" checked={check} onChange={(e) => setCheck(e.target.checked)} />
         Have a fresh session check the result first
@@ -943,6 +949,11 @@ export function GoalDetails({
       {goal.approach ? (
         <DetailSection label={gt`Suggested`}>
           <p className="text-sm whitespace-pre-wrap">{goal.approach}</p>
+        </DetailSection>
+      ) : null}
+      {goal.managerNote ? (
+        <DetailSection label={gt`Manager note (private)`}>
+          <p className="text-sm whitespace-pre-wrap">{goal.managerNote}</p>
         </DetailSection>
       ) : null}
       {!sessionMap && tasks.length > 0 ? (
