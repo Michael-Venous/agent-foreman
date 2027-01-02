@@ -608,7 +608,7 @@ const GoalsTool = Tool.make("goals", {
 
 const GoalReportTool = Tool.make("goal_report", {
   description:
-    "Report on your goal task. States: `ready` (prepared batch grant: minutes, devices, text), `unavailable` (after Colab teardown + `gpu drop colab`), `done` (finished & tested), `round` (measured `value` + proof; `diagnostic:true` for rejected/incomparable), `plan` (reply to reviewer change), `look` (preview while working), `idea`, `question` (needs decision; use `parts`+`change` for agreed deviations; model refusals/policy limits on agreed content use `change:\"outcome\"`—stop and never silently replace), `answered`/`changed` (quote owner's exact chat words in `text`), `withdraw` (retire superseded `about` ID with replacement), `waiting` (needs `minutes`), checkers: `failing` (first confirmed failure), `pass`/`fail`. Keep `text` 1–3 sentences, result first. " +
+    'Report on your goal task. States: `ready` (prepared batch grant: minutes, devices, text), `unavailable` (after Colab teardown + `gpu drop colab`), `done` (finished & tested), `round` (measured `value` + proof; `diagnostic:true` for rejected/incomparable), `plan` (reply to reviewer change), `look` (preview while working), `idea`, `question` (needs decision; use `parts`+`change` for agreed deviations; model refusals/policy limits on agreed content use `change:"outcome"`—stop and never silently replace), `answered`/`changed` (quote owner\'s exact chat words in `text`), `withdraw` (retire superseded `about` ID with replacement), `waiting` (needs `minutes`), checkers: `failing` (first confirmed failure), `pass`/`fail`. Keep `text` 1–3 sentences, result first. ' +
     OWNER_TEXT +
     " `look`/`done` without a choice only needs result and impact.",
   parameters: Schema.Struct({
@@ -620,7 +620,8 @@ const GoalReportTool = Tool.make("goal_report", {
         verified: TrimmedNonEmptyString,
       }),
     ).annotate({
-      description: "Blender delivery with `done`: space freed, kept files/reasons, deps & rebake checks.",
+      description:
+        "Blender delivery with `done`: space freed, kept files/reasons, deps & rebake checks.",
     }),
     diagnostic: Schema.optional(Schema.Boolean),
     state: Schema.Literals([
@@ -659,7 +660,7 @@ const GoalReportTool = Tool.make("goal_report", {
         "Proof per goal requirement (`item`: r-xxxxxx; omit for task-only points). `proof`: build/test/clip; `met`: verdict (`true` needs proof); `platform`: platform name or `all` for cross-platform.",
     }),
     extras: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description: "Extra small improvements.",
+      description: "Small improvements, added to the summary.",
     }),
     leftovers: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: "Remaining follow-ups outside done-when (`pass` requires it; [] if none).",
@@ -685,7 +686,8 @@ const GoalReportTool = Tool.make("goal_report", {
       description: "Comparison image/clip path for `look`.",
     }),
     hold: Schema.optional(Schema.Boolean).annotate({
-      description: "On `look` before >1h render: holds dependent step up to 4h; other work continues.",
+      description:
+        "On `look` before >1h render: holds dependent step up to 4h; other work continues.",
     }),
     parts: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: `On \`question\`: agreed parts that pause until owner decides. ${YES_ALLOWS}`,
@@ -703,7 +705,7 @@ const GoalReportTool = Tool.make("goal_report", {
       ),
     ).annotate({
       description:
-        "On `done`: any deviation from agreed ([] if none), plain impact + cause. `unmet`=missing/failed/blocked; `proposed`=alternative. Only owner allows either.",
+        "On `done`: each change to the agreed result, requirements, boundaries, agreed files or owner decisions ([] if none; other choices are yours), plain impact + cause. `unmet`=missing/failed/blocked; `proposed`=alternative. Only owner allows either.",
     }),
     releaseBlocked: Schema.optional(Schema.Boolean).annotate({
       description:

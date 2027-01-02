@@ -80,6 +80,10 @@ describe("concise work assignments", () => {
     expect(prompt.match(/goals\(/g)).toHaveLength(1);
     expect(taskReferences(store, "wrong", t.id)).toBeNull();
     expect(taskReferences(store, "wrong", t.id, "scope")).toBeNull();
+    // Only the manager reads the tasks of others, also finished ones its board leaves out.
+    store.setMeta("manager", "boss");
+    expect(taskReferences(store, "boss", t.id)).toContain(`${t.id} [`);
+    expect(taskReferences(store, "boss", t.id, "scope")).toContain(current.result);
     expect(taskReferences(store, "lead", t.id, "scope")).toContain(current.result);
     const criteria = taskReferences(store, "lead", t.id)!;
     expect(criteria).toContain("all approved platforms");
@@ -99,7 +103,10 @@ describe("concise work assignments", () => {
   });
 
   it("summarizes already-met criteria on concise work prompts while keeping open ones in full", () => {
-    const g = goal(["Already finished phase 1 requirement", "Still open phase 2 requirement"], false);
+    const g = goal(
+      ["Already finished phase 1 requirement", "Still open phase 2 requirement"],
+      false,
+    );
     const [doneCrit, openCrit] = g.doneWhen;
     start(g.id, "phase1");
     report("phase1", {
@@ -109,8 +116,9 @@ describe("concise work assignments", () => {
     const phase2 = start(g.id, "phase2");
     const concise = taskPrompt(store, store.getGoal(g.id)!, phase2, true, false, true);
     expect(concise).toContain(`${openCrit!.id}: Still open phase 2 requirement`);
-    expect(concise).toContain(`Already met (1): ${doneCrit!.id}.`);
-    expect(concise).not.toContain("Already finished phase 1 requirement");
+    expect(concise).toContain(
+      `Already met, so don't break these:\n- ${doneCrit!.id}: Already finished phase 1 requirement`,
+    );
     // Checkers and non-concise prompts still see every criterion in full.
     const check = start(g.id, "checker", "check");
     expect(taskPrompt(store, store.getGoal(g.id)!, check, true)).toContain(

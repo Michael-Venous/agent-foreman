@@ -1490,12 +1490,14 @@ describe("what the owner already decided isn't asked again", () => {
     store.addAgreed({ goalId: g.id, words: "Start now", parts: null });
     store.addAgreed({
       goalId: g.id,
-      words: "Full judgment and full permission. You may go in my YouTube channel and manage videos.",
+      words:
+        "Full judgment and full permission. You may go in my YouTube channel and manage videos.",
       parts: null,
     });
     store.addAgreed({
       goalId: g.id,
-      words: "Full judgment and full permission. You may go in my YouTube channel and manage videos.",
+      words:
+        "Full judgment and full permission. You may go in my YouTube channel and manage videos.",
       parts: null,
     });
     store.addAgreed({
@@ -1506,5 +1508,74 @@ describe("what the owner already decided isn't asked again", () => {
     const text = agreedText(store, g.id).join("\n");
     expect(text.match(/Full judgment and full permission/g)).toHaveLength(1);
     expect(text).toContain("Thumbnail strategy");
+  });
+
+  it("keeps two decisions that only start the same, and says where a cut one goes on", () => {
+    const start = `For every film keep the camera low and close to the cars, ${"with the same lens, ".repeat(12)}`;
+    for (const end of ["and end on the King.", "and never show the crowd."])
+      store.addAgreed({ goalId, words: start + end, parts: null });
+    const text = agreedText(store, goalId).join("\n");
+    expect(text.match(/For every film keep the camera low/g)).toHaveLength(2);
+    expect(text).toContain(`goals "agreed", goalId ${goalId}`);
+  });
+});
+
+describe("what the owner wrote on the board", () => {
+  const WORDS = "Keep the body mesh but use thinner panels";
+  const ask = (part: string) => {
+    report({ state: "question", text: `Change the ${part}?`, parts: [part] });
+    return open().at(-1)!.id;
+  };
+  const answer = async (itemId: string, text: string) => {
+    now += MINUTE;
+    await act({ action: "answer", itemId, text }, "owner");
+  };
+
+  it("counts as their words, so a report that quotes it asks nothing again", async () => {
+    await answer(ask("Body mesh"), WORDS);
+    expect(open()).toEqual([]);
+    const text = `The owner decided: "${WORDS}"`;
+    // Without the part it is an error for the session, not another card.
+    expect(() => report({ state: "changed", text })).toThrow(/Name in about/);
+    report({ state: "changed", text, about: "Body mesh" });
+    expect(open()).toEqual([]);
+  });
+
+  it("lets the manager save the edit it asks for", async () => {
+    await answer(ask("Original names"), "Yes, do original stories with their own names");
+    const result = "Ten films with original stories and own names";
+    await act({
+      action: "save_goal",
+      goalId,
+      result,
+      text: '"do original stories with their own names"',
+    });
+    expect(store.getGoal(goalId)!.result).toBe(result);
+  });
+
+  it("never lets a yes on one card answer another", async () => {
+    const [first, second] = [ask("Hood"), ask("Wing")];
+    await answer(first, "yes");
+    expect(() => report({ state: "answered", text: '"yes"', about: second })).toThrow(
+      /finds no message/,
+    );
+    await expect(act({ action: "answer", itemId: second, text: '"yes"' })).rejects.toThrow(
+      /Only the owner decides/,
+    );
+    expect(open()).toHaveLength(1);
+  });
+
+  it("isn't made of the manager's own answers", async () => {
+    const item = store.addItem({
+      goalId,
+      taskId: films().id,
+      kind: "question" as const,
+      forManager: true,
+      text: "Which panels?",
+    });
+    await act({ action: "answer", itemId: item.id, text: WORDS });
+    expect(() => report({ state: "changed", text: `"${WORDS}"`, about: "Body mesh" })).toThrow(
+      /Nothing was saved/,
+    );
   });
 });

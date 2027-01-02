@@ -77,7 +77,9 @@ const PLACES =
   "stores?|gumroad|superhive|fab|patreon|blender extensions|youtube|instagram|tiktok|reddit|discord|(web)?site|customers?";
 const PUBLISHES = [
   /\b(publish|upload|submit|announc|newsletter|go(es)? (live|public))/i,
-  /(^|\band |, |& )(re-?)?(release|launch|post|deploy|ship)\b(?!-)/i,
+  /(^|\band |, |& )(re-?)?(release|launch|deploy|ship)\b(?!-)/i,
+  // "DLSS, post, fresh 4K review" is post-processing. "Post the clip" isn't.
+  /(^|\band |, |& )(re-?)?post\b(?!-)(?!\s*(?:$|[,;&+/()•·|–—]|and\b|process|fx\b|effects?\b|work\b|passe?s?\b|production\b|grad|stack\b|chain\b))/i,
   /\b(put|push|post|list|send|release|deploy|ship|update|replace|change|swap)\b.*\b(public|live)\b/i,
   /\b(make|set)\b.*\b(public|live)$/i,
   new RegExp(
@@ -85,9 +87,11 @@ const PUBLISHES = [
     "i",
   ),
   /\b(email|message|reply|write to|contact)\b.*\b(buyers?|reviewers?)\b/i,
+  /^\W*(?:e-?mail|dm|contact|invite)\s+(?!(?:sheets?|points?|forces?|shadows?|template|field|form|solver|patch|areas?)\b)\w/i,
+  /\b(?:change|raise|lower|cut|drop|set|update|increase|reduce|discount)\b.*\b(?:pric(?:e|es|ing)|discount)\b/i,
 ];
 /** A title that starts a render or bake, not one that names the render PC or its settings. */
-const RENDERS = /(^|\band |, )(re-?)?(render|bake)\b/i;
+const RENDERS = /(^|\band |, |[•·] )(?:4k )?(re-?)?(render|bake)s?\b(?! (?:pc|review|check)s?\b)/i;
 const LONG_HOURS = 2;
 /** A kept file, or a part of one, that says what a film tells. */
 const STORY =
@@ -97,9 +101,16 @@ export const isStory = ({ path }: { readonly path: string }) =>
   PROSE.test(path) && STORY.test(path.slice(path.replace(/#.*$/, "").lastIndexOf("/") + 1));
 /** Work that turns the story into pictures, not the writing of it. */
 const PRODUCES =
-  /\b(?:(?:re-?)?(?:render|bake)|animat\w*|film|shoot|produc(?:e|tion)|scenes?|shots?|sequences?|composit\w*|final (?:cut|edit))\b/i;
+  /\b(?:(?:re-?)?(?:renders?|bake)|animat\w*|film|shoot|produc(?:e|tion)|scenes?|shots?|sequences?|composit\w*|final (?:cut|edit))\b/i;
 const WRITES = /^\W*(?:re-?)?(?:write|draft|outline|plan|review|research|storyboard)\b/i;
-const produces = (title: string) => PRODUCES.test(title) && !WRITES.test(title);
+/** Passes over pictures that are there already. They change no story, unless the title also makes some. */
+const FINISHES =
+  /\b(?:dlss|denois\w*|upscal\w*|post(?:-?process\w*)?|grad(?:e|ing)|encod\w*|audio|sound|mix|captions?|subtitles?|staging)\b/i;
+const NUMBERED = /\b(?:films?|scenes?|shots?|sequences?)\s*#?\d+/gi;
+const produces = (title: string) =>
+  PRODUCES.test(title) &&
+  !WRITES.test(title) &&
+  !(FINISHES.test(title) && !PRODUCES.test(title.replace(NUMBERED, " ")));
 const FILM = /\b(?:films?|movies?|cinematic|episodes?|short (?:film|animation)|animated short)\b/i;
 /** A film that is about to be made while the board keeps no story to compare it with. */
 export const lacksStory = (
@@ -111,6 +122,12 @@ export const lacksStory = (
   produces(task.title) &&
   FILM.test(`${goal.title} ${goal.result}`) &&
   !agreed.some(isStory);
+
+/** The reviewer's account has nothing left, so asking again soon only fails again. */
+export const outOfQuota = (error: Error) =>
+  /\b(?:hit|reached|exceeded)\b[^.]*\b(?:limit|quota)\b|\b(?:usage|rate|weekly|session) limit\b|\bcredit balance\b/i.test(
+    error.message,
+  );
 
 export type Reason = "publishes" | "story" | "renders" | "long" | "unknown";
 /** Why a task is reviewed before it starts, or null for ordinary work. */

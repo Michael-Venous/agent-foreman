@@ -501,6 +501,49 @@ const ASKING = rootsIn(
   "accepted approved shown said showed picture look card question caption view answer decided report",
 );
 
+/**
+ * What the owner wrote on this goal's board, as messages of theirs. Their chats don't have these, so
+ * without them they would be asked to repeat a decision. A bare "yes" is left out: it is about its own
+ * card, which it settled.
+ */
+export function boardWords(store: GoalStore, goalId: string): readonly Said[] {
+  const cards = store
+    .listItems(goalId)
+    .filter(
+      (i) =>
+        i.status === "closed" &&
+        i.closedAt !== null &&
+        i.answer?.trim() &&
+        store.getMeta(ownerAnsweredKey(i.id)) === "yes",
+    )
+    .map((i) => ({ id: i.id, at: i.closedAt!, text: i.answer! }));
+  const tasks = store.listTasks(goalId).map((t) => t.id);
+  const verdicts = store
+    .ownerVerdicts(goalId, tasks)
+    // The card itself already has the owner's words on a look.
+    .filter((v) => v.kind !== "look" && v.text.trim())
+    .map((v) => ({ id: `${v.subject}:${v.at}`, at: v.at, text: v.text }));
+  return [...cards, ...verdicts]
+    .filter(({ text }) => !isDirectReply(text))
+    .toSorted((a, b) => a.at - b.at)
+    .map(({ id, at, text }) => ({
+      id,
+      thread: `board:${id}`,
+      at: new Date(at).toISOString(),
+      where: "the board",
+      text,
+    }));
+}
+
+/** The same messages once each, oldest first. */
+export function mergeSaid(...lists: readonly (readonly Said[])[]): readonly Said[] {
+  const seen = new Set<string>();
+  return lists
+    .flat()
+    .filter((m) => m.id === undefined || (!seen.has(m.id) && seen.add(m.id)))
+    .toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
 export interface Prior {
   /** Where the owner decided it. */
   readonly on: string;
@@ -651,14 +694,17 @@ export function heldText(store: GoalStore, goalId: string): readonly string[] {
       ];
 }
 
-/** Drop earlier decisions whose text is already contained in a newer decision for the same/broader scope. */
-function dedupeDecisions<T extends { readonly words: string; readonly parts: readonly string[] | null }>(
-  items: readonly T[],
-): readonly T[] {
+/** How much of one decision a session's message shows. */
+const DECISION_SHOWN = 260;
+
+/** Drops a decision only when what is shown of a newer one, on the same or more parts, has all of it. */
+function dedupeDecisions<
+  T extends { readonly words: string; readonly parts: readonly string[] | null },
+>(items: readonly T[]): readonly T[] {
   const kept: T[] = [];
   const norm = items.map((v) => ({
     full: plain(v.words),
-    head: plain(cut(v.words, 240)),
+    shown: plain(cut(v.words, DECISION_SHOWN)),
     parts: v.parts ? new Set(v.parts.map(plain)) : null,
   }));
   const covers = (later: ReadonlySet<string> | null, earlier: ReadonlySet<string> | null) =>
@@ -669,10 +715,7 @@ function dedupeDecisions<T extends { readonly words: string; readonly parts: rea
     for (let j = i + 1; j < items.length; j++) {
       const nxt = norm[j]!;
       if (!covers(nxt.parts, cur.parts)) continue;
-      if (
-        (cur.full.length > 0 && nxt.full.includes(cur.full)) ||
-        (cur.head.length >= 60 && nxt.full.includes(cur.head))
-      ) {
+      if (cur.full.length > 0 && ` ${nxt.shown} `.includes(` ${cur.full} `)) {
         superseded = true;
         break;
       }
@@ -687,15 +730,21 @@ export function agreedText(store: GoalStore, goalId: string): readonly string[] 
   const versions = store.listAgreed(goalId);
   const now = versions.at(-1);
   if (!now) return heldText(store, goalId);
-  const decided = dedupeDecisions(decisionsSince(store, goalId)).map(
-    (v) => `- ${v.parts ? `${cut(v.parts.join(", "), 100)}: ` : ""}“${cut(v.words, 260)}”`,
+  const kept = dedupeDecisions(decisionsSince(store, goalId));
+  const decided = kept.map(
+    (v) =>
+      `- ${v.parts ? `${cut(v.parts.join(", "), 100)}: ` : ""}“${cut(v.words, DECISION_SHOWN)}”`,
   );
+  if (kept.some((v) => v.words.length > DECISION_SHOWN))
+    decided.push(`- Cut off with “…”: read the rest with goals "agreed", goalId ${goalId}.`);
   return [
     [
       `The agreed result is version ${now.version}. Ask first (goal_report "question", \`parts\`, \`change\`) before differing; "done" needs \`version\` and \`deviations\`.`,
       ...(decided.length > 0 ? [`Owner decisions since approval:\n${decided.join("\n")}`] : []),
       ...(now.files.length > 0
-        ? [`Agreed files: ${now.files.map(({ path }) => path).join(", ")} (goals "agreed", goalId ${goalId}).`]
+        ? [
+            `Agreed files: ${now.files.map(({ path }) => path).join(", ")} (goals "agreed", goalId ${goalId}).`,
+          ]
         : []),
     ].join("\n"),
     ...heldText(store, goalId),

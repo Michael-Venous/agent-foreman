@@ -213,7 +213,7 @@ live(
     yield* plan(["7600"], true);
     const left = yield* board;
     assert.lengthOf(left, 1);
-    assert.include(left[0], "lets you share the 7600");
+    assert.include(left[0], "share the 7600");
     assert.notInclude(left[0], "3090");
   }),
 );
@@ -234,7 +234,7 @@ live(
     assert.lengthOf(left, 1);
     assert.include(left[0], "waiting for the 3080");
     yield* plan([]);
-    assert.include((yield* board).join(), "this task has no device");
+    assert.include((yield* board).join(), "has no device");
     assert.lengthOf(yield* board, 1);
   }),
 );
@@ -307,7 +307,12 @@ live(
   "takes hardware back once the task is done, and leaves answers alone",
   Effect.gen(function* () {
     const { store, engine, goal, task, plan, board } = yield* setup();
-    applyReport(store, "session", { state: "question", ask: "owner", text: "Red or blue?" }, Date.now());
+    applyReport(
+      store,
+      "session",
+      { state: "question", ask: "owner", text: "Red or blue?" },
+      Date.now(),
+    );
     yield* engine.answer(store.listItems(goal.id)[0]!.id, "Blue");
     yield* plan(["3090"]);
     assert.lengthOf(yield* board, 2);

@@ -95,6 +95,8 @@ const task = async (title: string, sessionId: string, more: Partial<GoalActionIn
     (await act({ action: "save_task", goalId, title, sessionId, brief: title, ...more }))!.taskId!,
   )!;
 const status = (id: string) => store.getTask(id)!.status;
+/** Its idle session soon counts as stuck, so this asks only whether it got the work. */
+const started = (id: string) => store.getTask(id)!.startedAt !== null;
 const wakes = () => store.listWakes().map((w) => w.text);
 const alone = () => store.setMeta("manager", "");
 
@@ -483,18 +485,46 @@ describe("the agreed story", () => {
     expect(reviews).toBe(1);
   });
 
-  it("holds without any verdict too, and an edited brief is reviewed again", async () => {
+  it("doesn't hold story work because the reviewer failed", async () => {
     await film();
     verdict = new Error("offline");
     const render = await task("Render the crash", "a");
     for (let i = 0; i < 4; i++) await wait(MINUTE);
+    await wait(16 * MINUTE);
+    expect(started(render.id)).toBe(true);
+  });
+
+  it("keeps the owner's story decision when a second look fails", async () => {
+    await film();
+    verdict = "The ending is another one.\nVERDICT: ASK OWNER";
+    const render = await task("Render the crash", "a");
+    await wait(0);
+    verdict = new Error("You've hit your weekly limit · resets Jan 5");
+    await act({ action: "save_task", taskId: render.id, brief: "Another ending, shorter" });
+    await wait(MINUTE);
     await wait(5 * HOUR);
     expect(status(render.id)).toBe("waiting");
-    expect(open()).toMatchObject([{ kind: "review" }]);
     verdict = "VERDICT: GO";
     await act({ action: "save_task", taskId: render.id, brief: "The King wins, as agreed" });
+    await wait(31 * MINUTE);
+    await wait(MINUTE);
+    expect(started(render.id)).toBe(true);
+  });
+
+  it("asks a reviewer without quota once, and only publishing waits for it", async () => {
+    verdict = new Error("You've hit your weekly limit · resets Jan 5");
+    const render = await task("Render the crash", "a");
     await wait(0);
-    expect(status(render.id)).toBe("working");
+    expect(started(render.id)).toBe(true);
+    const bake = await task("Bake the clouds", "b");
+    const upload = await task("Upload the film", "c");
+    await wait(MINUTE);
+    await wait(MINUTE);
+    expect(started(bake.id)).toBe(true);
+    expect(status(upload.id)).toBe("waiting");
+    expect(reviews).toBe(1);
+    await wait(5 * HOUR);
+    expect(status(upload.id)).toBe("waiting");
   });
 
   it("starts ordinary renders after the review's time, as before", async () => {

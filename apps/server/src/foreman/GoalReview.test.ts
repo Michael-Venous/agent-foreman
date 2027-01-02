@@ -46,6 +46,12 @@ describe("which work is reviewed", () => {
       "Add the reel to the website",
       "Email customers the update",
       "Reply to the Superhive reviewer",
+      "Post the clip",
+      "Render and post it on Reddit",
+      "Change prices on both stores",
+      "Lower the price of Aquaris",
+      "Email Alice",
+      "Contact the studio",
     ])
       expect(why(title, 0.5)).toBe("publishes");
     for (const title of [
@@ -56,6 +62,12 @@ describe("which work is reviewed", () => {
       "Add live preview to the viewport",
       "Make the live link faster",
       "Set up public variables",
+      "Film 22 DLSS, post, fresh 4K review",
+      "Denoise, post and audio",
+      "Fix grading, post fx",
+      "Contact sheet of the looks",
+      "Contact shadows on the tyres",
+      "Fix the email template",
     ])
       expect(why(title, 1)).toBeNull();
   });
@@ -63,6 +75,7 @@ describe("which work is reviewed", () => {
   it("takes renders and bakes, but not work on the computer that does them", () => {
     expect(why("Render the large-scale hero shot", 1)).toBe("renders");
     expect(why("Light, rebake and render the film", 1)).toBe("renders");
+    expect(why("Cars R2 • 4K renders, post & fresh 4K reviews (Films 29, 30)", 1)).toBe("renders");
     expect(why("Clean the render PC, Mac and laptop", 1)).toBeNull();
   });
 
@@ -87,6 +100,11 @@ describe("which work is reviewed", () => {
     expect(needsReview({ ...task, title: "Publish Part B" })).toBe("publishes");
     expect(needsReview({ ...task, title: "Bake clouds" })).toBe("renders");
     expect(needsReview({ ...task, title: "Film 30" }, [{ path: "story.md" }])).toBe("story");
+    // Passes over finished pictures change no story. Making pictures may.
+    const story = (title: string) => needsReview({ ...task, title }, [{ path: "story.md" }]);
+    expect(story("Film 22 DLSS, post, fresh 4K review")).toBeNull();
+    expect(story("Film 30 audio mix and captions")).toBeNull();
+    expect(story("Animate and grade scene 3")).toBe("story");
     expect(why("Fix a label", 1)).toBeNull();
     expect(why("Publish it", 6, "check")).toBeNull();
   });

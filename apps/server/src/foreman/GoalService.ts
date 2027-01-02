@@ -434,14 +434,16 @@ export const goalActionFields = {
   title: text,
   result: text,
   handoff: Schema.optional(Schema.Boolean).annotate({
-    description: "On save_goal: route admin handoff to manager before owner card (grants no approval). Clear with false.",
+    description:
+      "On save_goal: route admin handoff to manager before owner card (grants no approval). Clear with false.",
   }),
   outcome: text.annotate({
     description: "Plain-language outcome with unresolved work & owner; units on all numbers.",
   }),
   doneWhen: texts,
   platforms: texts.annotate({
-    description: "2+ platforms per doneWhen line; each gets a verdict plus `all` after comparison. [] clears.",
+    description:
+      "2+ platforms per doneWhen line; each gets a verdict plus `all` after comparison. [] clears.",
   }),
   requirements: texts.annotate({
     description: "With platforms: target doneWhen IDs (omit for all).",
@@ -456,7 +458,8 @@ export const goalActionFields = {
   }),
   rank: Schema.optional(Schema.Finite).annotate({ description: "Lower runs first." }),
   brief: Schema.optional(Schema.String).annotate({
-    description: "Aim for <=300c: deliverable, unique limits, input paths (no methods; goal/judge/hardware separate). “Admin:”=bookkeeping.",
+    description:
+      "Aim for <=300c: deliverable, unique limits, input paths (no methods; goal/judge/hardware separate). “Admin:”=bookkeeping.",
   }),
   phase: text.annotate({
     description: "Display heading under goal (empty clears).",
@@ -469,13 +472,16 @@ export const goalActionFields = {
   after: texts,
   ownerGate: Schema.optional(Schema.Boolean),
   devices: Schema.optional(Schema.Array(Schema.Literals(goalDevices))).annotate({
-    description: "Best first; []=no device. Include colab only for approved portable non-profiling batches (L4 first).",
+    description:
+      "Best first; []=no device. Include colab only for approved portable non-profiling batches (L4 first).",
   }),
   projectCleanup: Schema.optional(Schema.Boolean).annotate({
-    description: "True for Blender delivery (default for .blend outputs); false exempts read-only audits.",
+    description:
+      "True for Blender delivery (default for .blend outputs); false exempts read-only audits.",
   }),
   qualification: Schema.optional(Schema.Boolean).annotate({
-    description: "Release QA: lets failed full suites report done+releaseBlocked, keeping release blocked until passing.",
+    description:
+      "Release QA: lets failed full suites report done+releaseBlocked, keeping release blocked until passing.",
   }),
   minFreeGiB: Schema.optional(Schema.NullOr(Schema.Finite)).annotate({
     description: "Min free host RAM before starting single-host task; recheck under lock.",
@@ -493,13 +499,15 @@ export const goalActionFields = {
       }),
     ),
   ).annotate({
-    description: "Repeat batch grant (devices, minutes, scope; portable required for colab; validMinutes ignored; null revokes). Start with devices [].",
+    description:
+      "Repeat batch grant (devices, minutes, scope; portable required for colab; validMinutes ignored; null revokes). Start with devices [].",
   }),
   resetScore: Schema.optional(Schema.Boolean).annotate({
     description: "With judge: start new comparison series, keeping prior evidence.",
   }),
   maxDevices: Schema.optional(Schema.Int).annotate({
-    description: "Up to N free exclusive devices (default 1; idle extras yield; not with allDevices/batchGrant).",
+    description:
+      "Up to N free exclusive devices (default 1; idle extras yield; not with allDevices/batchGrant).",
   }),
   allDevices: Schema.optional(Schema.Boolean).annotate({
     description: "Wait until all listed devices are free together.",
@@ -522,7 +530,8 @@ export const goalActionFields = {
       lower: Schema.optional(Schema.Boolean),
     }),
   ).annotate({
-    description: "Work >1h: short values with units (<=250c total): measure, reference, now, target, minimum, hours, fallback, lower.",
+    description:
+      "Work >1h: short values with units (<=250c total): measure, reference, now, target, minimum, hours, fallback, lower.",
   }),
   provider: text.annotate({
     description: "New temp session provider.",
@@ -532,7 +541,8 @@ export const goalActionFields = {
   }),
   text,
   until: text.annotate({
-    description: "Required on hold (optional on task pause): task/goal/item ID, job:<id>, or `owner`. Wakes once when met.",
+    description:
+      "Required on hold (optional on task pause): task/goal/item ID, job:<id>, or `owner`. Wakes once when met.",
   }),
   askOwner: Schema.optional(Schema.Boolean).annotate({
     description: `Escalate question to owner in text. ${OWNER_TEXT} Agreed parts: ${YES_ALLOWS}`,
@@ -552,7 +562,8 @@ export const goalActionFields = {
     description: "With askOwner: other open question IDs on same task settled by this card.",
   }),
   holdScope: Schema.optional(Schema.Literals(["task", "goal"])).annotate({
-    description: "On hold(itemId): `task` holds only that task+dependents; `goal` holds goal. Not for outcome/criteria changes.",
+    description:
+      "On hold(itemId): `task` holds only that task+dependents; `goal` holds goal. Not for outcome/criteria changes.",
   }),
   shownParts: texts.annotate({
     description: "Board UI: parts displayed on card.",
@@ -776,15 +787,25 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
     said = input.text?.trim() ?? "",
   ) => store.addVerdict({ kind, subject, accepted, by: owner ? "owner" : "manager", text: said });
   /** The owner's words in the manager's chat and those of the goal's sessions. */
-  const said = (goalId: string) =>
-    attempt(() =>
-      goals.said([
-        ...new Set([
-          ...(owner ? [] : [actor.threadId]),
-          ...store.listTasks(goalId).flatMap((t) => t.threadId ?? []),
-        ]),
-      ]),
-    );
+  const chatsOf = (goalId: string) => [
+    ...new Set([
+      ...(owner ? [] : [actor.threadId]),
+      ...store.listTasks(goalId).flatMap((t) => t.threadId ?? []),
+    ]),
+  ];
+  /** Also the chats that passed something on to this one, and the owner's words on the board. */
+  const saidAnywhere = (goalId: string, since: number) =>
+    attempt(() => {
+      const chats = chatsOf(goalId);
+      const senders = owner ? [] : (goals.sendersTo?.(actor.threadId, since) ?? []);
+      const more = senders.filter((id) => !chats.includes(id));
+      // Apart, so that many other chats can't crowd out these ones.
+      return goalRules.mergeSaid(
+        goals.said(chats),
+        more.length > 0 ? goals.said(more, since) : [],
+        goalRules.boardWords(store, goalId),
+      );
+    });
   /** Only the owner releases what they still have to decide. */
   const undecided = (goalId: string, of?: string) => {
     const holds = owner ? [] : goalRules.openHolds(store, goalId, of);
@@ -796,7 +817,20 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
   };
   /** Quotes in the manager's text that code finds in the owner's messages, or doesn't. */
   const quotes = (goalId: string) =>
-    Effect.map(said(goalId), (all) => goalRules.ownerQuotes(all, input.text ?? "", Date.now()));
+    attempt(() => {
+      const now = Date.now();
+      const { found, missed } = goalRules.ownerQuotes(
+        goals.said(chatsOf(goalId)),
+        input.text ?? "",
+        now,
+      );
+      // The board already acted on what the owner wrote there, so that isn't taken in again.
+      const board = goalRules.boardWords(store, goalId);
+      const unheard = missed.filter(
+        (q) => goalRules.ownerQuotes(board, `“${q}”`, now).found.length === 0,
+      );
+      return { found, missed: unheard };
+    });
   const unknown = (missed: readonly string[]) =>
     !owner && missed.length > 0 && /\bowner\b/i.test(input.text ?? "")
       ? `Code finds no message where the owner said ${missed.map((q) => `“${cut(q, 80)}”`).join(", ")}, so the session gets it as your words.`
@@ -877,7 +911,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         // Boundaries often quote the owner themselves, which is as good.
         const quoted = [input.text, input.result, input.boundaries, ...(input.doneWhen ?? [])];
         const found = goalRules.quotedFrom(
-          yield* said(target.id),
+          yield* saidAnywhere(target.id, target.createdAt),
           quoted.filter(Boolean).join("\n"),
           target.createdAt,
         );
@@ -1432,15 +1466,7 @@ const applyGoalAction = Effect.fn("foreman.goalAction")(function* (
         note = "Its goal is paused, so its session gets this when it goes on.";
       if (item.parts !== null && !owner) {
         // They may have answered in a chat that passed it on, such as the one that watches the board.
-        const found = yield* attempt(() =>
-          goals.said([
-            ...new Set([
-              actor.threadId!,
-              ...store.listTasks(item.goalId).flatMap((t) => t.threadId ?? []),
-              ...(goals.sendersTo?.(actor.threadId!, item.createdAt) ?? []),
-            ]),
-          ]),
-        );
+        const found = yield* saidAnywhere(item.goalId, item.createdAt);
         const asker = (item.taskId ? store.getTask(item.taskId)?.threadId : null) ?? null;
         const soleHold = item.taskId
           ? goalRules.openHolds(store, item.goalId, item.taskId).length === 1
@@ -1753,9 +1779,7 @@ export function describeGoals(
           ...(full && !FINISHED.has(t.status) && t.progress.verdict
             ? [`    Reviewer: ${t.progress.verdict}`]
             : []),
-          ...(full && !FINISHED.has(t.status) && t.note
-            ? [`    Change requested: ${t.note}`]
-            : []),
+          ...(full && !FINISHED.has(t.status) && t.note ? [`    Change requested: ${t.note}`] : []),
         ]),
         ...(hiddenDone > 0
           ? [

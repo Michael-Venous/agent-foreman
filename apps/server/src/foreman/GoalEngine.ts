@@ -212,8 +212,11 @@ const LOOK_HOLD_MS = 4 * 3_600_000;
 const REVIEW_MS = 15 * 60_000;
 /** The manager is reminded once of a question it left this long. */
 const MANAGER_MS = 15 * 60_000;
-/** A story is only the owner's to change. So work on one waits for a clear go, however long it takes. */
-const storyHeld = (verdict: string | null) => verdict === null || verdict === "ask owner";
+/** A story is only the owner's to change, so a reviewer's question about one waits for their answer.
+ * A reviewer that couldn't answer found nothing, and code still compares the agreed files. */
+const storyHeld = (verdict: string | null) => verdict === "ask owner";
+/** How long nobody asks a reviewer whose account has nothing left. */
+const REVIEWER_OUT_MS = 30 * 60_000;
 /** Each takes some memory and usage, and several goals can become ready at once. */
 const REVIEWS_AT_ONCE = 3;
 const REVIEW_TRIES = 3;
@@ -537,6 +540,25 @@ const otherWork = (store: GoalStore, task: GoalTask) =>
     .filter((t) => t.id !== task.id && t.kind === "work" && !FINISHED.has(t.status))
     .map((t) => t.title);
 
+/** Enough of a met requirement to keep to it. The full text is one lookup away. */
+const MET_SHOWN = 120;
+
+/** What came of one task, for the manager. Its board view leaves out older finished ones. */
+function taskRecord(store: GoalStore, goal: Goal, task: GoalTask): string {
+  const proofs = latestProofs({ ...goal, proofs: store.listProofs(goal.id) }).filter(
+    (p) => p.taskId === task.id,
+  );
+  return [
+    `${task.id} [${task.status}] ${task.title}`,
+    ...(task.threadId ? [`Session: ${task.threadId}`] : []),
+    ...(task.brief ? [`Brief: ${task.brief}`] : []),
+    ...(task.judge ? [`Judged on: ${goalRules.judgeLine(task.judge)}`] : []),
+    ...(task.summary ? [`Result: ${task.summary}`] : []),
+    ...facts([task]),
+    ...proofs.map((p) => `${p.criterionId ?? "Proof"}${proofPlace(p)}: ${proofLine(p)}`),
+  ].join("\n");
+}
+
 /** Exact project references on demand, without unrelated board tasks or the assignment again. */
 export function taskReferences(
   store: GoalStore,
@@ -545,9 +567,11 @@ export function taskReferences(
   section?: string,
 ) {
   const task = store.getTask(taskId);
-  if (!task || task.threadId !== threadId) return null;
-  const goal = store.getGoal(task.goalId);
-  if (!goal) return null;
+  const goal = task && store.getGoal(task.goalId);
+  if (!task || !goal) return null;
+  const manages = threadId === store.getMeta("manager") || threadId === goal.managerId;
+  if (task.threadId !== threadId && !manages) return null;
+  if (manages && !section?.trim()) return taskRecord(store, goal, task);
   switch (section?.trim().toLowerCase()) {
     case "scope":
       return [
@@ -637,7 +661,8 @@ export function taskPrompt(
             (c) =>
               `- ${c.id}: ${c.text}${c.platforms ? `\n  Judged on each platform: ${c.platforms.join(", ")}` : ""}`,
           ),
-          `Already met (${metCriteria.length}): ${metCriteria.map((c) => c.id).join(", ")}.`,
+          "Already met, so don't break these:",
+          ...metCriteria.map((c) => `- ${c.id}: ${goalRules.cut(c.text, MET_SHOWN)}`),
         ]
       : lines;
   return [
@@ -663,7 +688,7 @@ export function taskPrompt(
     task.note && `Change requested: ${task.note}`,
     dependents(store, task).length && PASSED_ON,
     defer && "Use the supplied brief and criteria directly. Look up only missing details.",
-    "Ask before changing agreed outcomes (even after refusal). Owner approval required for publish/pricing/spend/outreach. After testing, goal_report done (result, evidence by ID, leftovers); save decisions in project notes.",
+    "Choices that keep the result, requirements, boundaries, agreed files and owner decisions are yours: don't ask or report them. Ask before changing any of those (even after refusal). Owner approval required for publish/pricing/spend/outreach. After testing, goal_report done (result, evidence by ID, leftovers); save decisions in project notes.",
     ...platformProof(openCriteria),
     !goal.check && openCriteria.length && "Include met for each requirement you cover.",
   ]
@@ -1113,7 +1138,7 @@ function reportDeviations(
   wakeManager(
     store,
     goal,
-    `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${settled.length > 0 ? `Don't ask the owner again about ${settled.join("; ")}. ` : ""}${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}.${
+    `“${task.title}” (${task.id}) can't finish, ${id}. ${text}\n${settled.length > 0 ? `Don't ask the owner again about ${settled.join("; ")}. ` : ""}${NOT_WAIVED} Answer ${id} with the next step, or give the missing work a task with itemId ${id}. If a part changes no requirement, boundary, agreed file or owner decision, it isn't a deviation: say so, and the session reports done without it.${
       unmet
         ? ""
         : ` If only the owner can choose, answer it with askOwner: true and your own text for them, not this report. ${OWNER_TEXT} ${YES_ALLOWS} Your own answer approves nothing.`
@@ -1217,11 +1242,12 @@ function notAsAgreed(
   }
   const deviations = (report.deviations ?? []).filter((d) => d.part.trim());
   const settled: string[] = [];
+  const heard = goalRules.mergeSaid(said, goalRules.boardWords(store, task.goalId));
   const open = deviations.flatMap(({ part, ...how }) =>
     goalRules.splitParts([part]).flatMap((one) => {
       const { text } = how;
       if (goalRules.allowed(store, task.goalId, one) !== null) return [];
-      const words = goalRules.decisionOn(said, text, one, task.startedAt ?? 0);
+      const words = goalRules.decisionOn(heard, text, one, task.startedAt ?? 0);
       if (words === null) {
         const prior = goalRules.decidedBefore(store, task, { part: one, ...how }, said);
         if (!prior) return [{ part: one, ...how }];
@@ -1265,7 +1291,7 @@ function notAsAgreed(
   if (!now || report.state !== "done") return null;
   if (report.version !== now.version || !report.deviations)
     throw new Error(
-      `Nothing was saved. Compare your result with the agreed one, then add version: ${now.version} and deviations: each part that isn't as agreed, with kind "unmet" when it is missing or failed or "proposed" when it is made another way, and how; [] for none.\n\n${goalRules.agreedText(store, task.goalId).join("\n\n")}`,
+      `Nothing was saved. Compare your result with the agreed one, then add version: ${now.version} and deviations: each part that isn't as agreed, with kind "unmet" when it is missing or failed or "proposed" when it is made another way, and how; [] for none. Choices that keep the result, requirements, boundaries, agreed files and owner decisions aren't deviations.\n\n${goalRules.agreedText(store, task.goalId).join("\n\n")}`,
     );
   const edited = goalRules.editedFiles(store, task.goalId);
   if (edited.length > 0)
@@ -1726,7 +1752,8 @@ function record(
     case "changed": {
       const since = task.startedAt ?? 0;
       const parts = goalRules.splitParts(report.about ? [report.about] : []);
-      const found = goalRules.quotedFrom(said, report.text, since);
+      const heard = goalRules.mergeSaid(said, goalRules.boardWords(store, goal.id));
+      const found = goalRules.quotedFrom(heard, report.text, since);
       if (parts.length && !found.length && /["“][^"”]+["”]/.test(report.text))
         throw new Error(
           "Nothing was saved and no hold was opened. Quote the owner's exact change, or use update_brief for progress. Ask with question and parts before departing from the agreement.",
@@ -1745,7 +1772,7 @@ function record(
       )
         return "Already recorded. Keep the current agreement. Ask separately before any departure.";
       const decided = parts.flatMap((part) => {
-        const words = goalRules.decisionOn(said, report.text, part, since);
+        const words = goalRules.decisionOn(heard, report.text, part, since);
         return words === null ? [] : [{ part, words }];
       });
       const open = parts.filter((part) => !decided.some((d) => d.part === part));
@@ -1814,6 +1841,7 @@ function record(
         report.text,
         ...(failed.length > 0 ? [`The release stays blocked: ${failed.join(", ")} not met.`] : []),
         ...differences,
+        ...(report.extras?.length ? [`Also improved: ${report.extras.join("; ")}`] : []),
       ];
       if (receipt)
         summary.push(
@@ -1831,8 +1859,6 @@ function record(
         wait: null,
       });
       store.setMeta(`saved:${threadId}`, String(now));
-      for (const extra of report.extras ?? [])
-        store.addItem({ goalId: goal.id, taskId: task.id, kind: "extra", text: extra });
       store.updateGoal(goal.id, { summary: summary.join("\n") });
       if (failed.length > 0)
         wakeManager(
@@ -2166,6 +2192,9 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
   /** Tasks whose reviewer still runs, also when its answer isn't wanted any more. */
   const underway = new Set<string>();
   const reviewTries = new Map<string, number>();
+  /** Why the reviewer can't be asked now, and until when nobody tries. */
+  let reviewerOut: { readonly error: Error; readonly until: number } | null = null;
+  const reviewerIsOut = () => reviewerOut !== null && runtime.now() < reviewerOut.until;
   /** When a task first lacked nothing but its review. */
   const readySince = new Map<string, number>();
 
@@ -2466,9 +2495,11 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     const { id, threadId } = task;
     // One at a time for each task, so a brief that changes often doesn't start many.
     if (underway.has(id) || underway.size >= REVIEWS_AT_ONCE) return;
-    underway.add(id);
     const asked = runtime.now();
     const rounds = goalRules.bestOf(task)?.rounds ?? 0;
+    if (reviewerIsOut())
+      return void reviews.set(id, { task, asked, about, rounds, result: reviewerOut!.error });
+    underway.add(id);
     const settled = (result: Review | Error) => {
       if (reviews.get(id)?.about === about) reviews.set(id, { task, asked, about, rounds, result });
     };
@@ -2477,14 +2508,17 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
       (result) => {
         underway.delete(id);
         reviewTries.delete(id);
+        reviewerOut = null;
         if (reviews.get(id)?.about === about) settled(result);
         else late.push({ task, result });
       },
       (error: unknown) => {
         underway.delete(id);
+        const out = error instanceof Error && goalRules.outOfQuota(error);
+        if (out) reviewerOut = { error, until: runtime.now() + REVIEWER_OUT_MS };
         const tries = (reviewTries.get(id) ?? 0) + 1;
         reviewTries.set(id, tries);
-        if (tries < REVIEW_TRIES) {
+        if (!out && tries < REVIEW_TRIES) {
           if (reviews.get(id)?.about === about) reviews.delete(id);
           return;
         }
@@ -2542,9 +2576,13 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
     if (!review || review.result === null) return;
     const task = store.getTask(taskId)!;
     reviews.delete(taskId);
-    const { at, verdict, said } = yield* logged(task, "before start", review.result);
+    const { at, verdict: given, said } = yield* logged(task, "before start", review.result);
     const reason = runtime.needsReview(task);
     const publishes = reason === "publishes";
+    // A failed second look doesn't settle what the first one left to the owner.
+    const verdict =
+      given ??
+      (reason === "story" && storyHeld(task.progress.start?.verdict ?? null) ? "ask owner" : null);
     const story = reason === "story" && storyHeld(verdict);
     const strict = publishes || story;
     if (review.about !== planOf(store, goal, task, publishes))
@@ -2641,6 +2679,15 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
         reviewed = true;
       }
     }
+    // Advice that can't come holds nothing back. Publishing and the owner's open story choice still wait.
+    if (
+      !reviewed &&
+      !publishes &&
+      !reviews.has(taskId) &&
+      reviewerIsOut() &&
+      !(story && storyHeld(past?.verdict ?? null))
+    )
+      return null;
     if (!reviewed && !reviews.has(taskId))
       askReviewer(
         goal,
@@ -3831,6 +3878,7 @@ export const makeGoalEngine = (store: GoalStore, runtime: GoalRuntime) => {
           store.setProgress(taskId, { asked: true });
         return;
       case "read":
+        if (reviewerIsOut()) return;
         askReviewer(
           goal,
           task,
